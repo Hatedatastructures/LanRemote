@@ -1,0 +1,132 @@
+# ==============================================================================
+# LanRemote 仓库忽略规则（参考 Prism 仓库边界规范）
+# 原则：只保留手写源码、构建/打包脚本与正式文档；
+# 屏蔽一切编译中间物、离线工具链、发布包、IDE/代理本地状态、运行日志与敏感凭据。
+# ==============================================================================
+
+# --- 本地离线工具链、构建输出与发布产物 ---
+/.deps/
+/out/
+/dist/
+/build/
+/build*/
+/cmake-build-*/
+/outputs/
+/logs/
+/TaskWorkspace/
+compile_commands.json
+CMakeUserPresets.json
+
+# --- C++ / MSVC / MinGW / CMake 中间产物 ---
+*.obj
+*.o
+*.os
+*.pdb
+*.ilk
+*.idb
+*.ipdb
+*.iobj
+*.exp
+*.lib
+*.a
+*.so
+*.dll
+*.dylib
+*.exe
+*.msi
+*.msix
+*.appx
+*.zip
+*.7z
+*.tar.gz
+*.nupkg
+*.vsix
+*.whl
+*.apk
+*.aab
+*.ipa
+*.dmp
+vgcore.*
+*.gcov
+*.gcov.json.gz
+*.gcda
+*.gcno
+*.profraw
+*.profdata
+
+# --- Python 字节码与虚拟环境 ---
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.ruff_cache/
+
+# --- Flutter / Dart / Android / iOS / Linux / Windows 本地生成物与缓存 ---
+/Apps/CrossPlatform/.dart_tool/
+/Apps/CrossPlatform/.flutter-plugins
+/Apps/CrossPlatform/.flutter-plugins-dependencies
+/Apps/CrossPlatform/.packages
+/Apps/CrossPlatform/.widget_preview/
+/Apps/CrossPlatform/build/
+/Apps/CrossPlatform/windows/flutter/ephemeral/
+/Apps/CrossPlatform/linux/flutter/ephemeral/
+/Apps/CrossPlatform/ios/Flutter/ephemeral/
+/Apps/CrossPlatform/android/.gradle/
+/Apps/CrossPlatform/android/.kotlin/
+/Apps/CrossPlatform/android/.cxx/
+/Apps/CrossPlatform/android/local.properties
+/Apps/CrossPlatform/android/captures/
+/Apps/CrossPlatform/android/key.properties
+*.iml
+*.jks
+*.keystore
+
+# --- 历史验收原始证据（含海量截图/原始日志/本机路径与内网 IP）---
+# 参照 Prism 规范：默认屏蔽机器生成的原始运行证据，仅白名单放行正式书面报告
+/Docs/Evidence/*
+!/Docs/Evidence/advanced-media-20261121.md
+!/Docs/Evidence/media-local-20261121.md
+
+# --- 运行日志、临时文件与操作系统垃圾 ---
+*.log
+*.tmp
+*.bak
+*.orig
+*~
+\#*\#
+Thumbs.db
+Desktop.ini
+.DS_Store
+*.swp
+*.swo
+
+# --- IDE / 编辑器 / AI 代理本机缓存与状态 ---
+/.vs/
+.vscode/
+.idea/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+.cache/
+.codegraph/
+.workbuddy/
+.claude/settings.local.json
+.claude/plan/
+.claude/worktrees/
+.claude/scheduled_tasks.lock
+.codex/
+.opencode/
+
+# --- 敏感凭据与私钥（防止误提交）---
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+*.crt
+*.cer
+secrets.json
+credentials.json

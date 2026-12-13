@@ -1,0 +1,136 @@
+---
+Language: Cpp
+BasedOnStyle: LLVM
+FixNamespaceComments: true
+
+# ═══════════════════════════════════════════════════════════════
+# 缩进与间距
+# ═══════════════════════════════════════════════════════════════
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+AccessModifierOffset: -4
+NamespaceIndentation: All
+IndentCaseLabels: false
+IndentCaseBlocks: false
+
+# ═══════════════════════════════════════════════════════════════
+# 行宽
+# ═══════════════════════════════════════════════════════════════
+ColumnLimit: 110
+ReflowComments: false
+
+# ═══════════════════════════════════════════════════════════════
+# 大括号风格
+# 函数/类/枚举/命名空间/控制语句：左大括号独占一行
+# ═══════════════════════════════════════════════════════════════
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterFunction: true
+  AfterControlStatement: Always
+  AfterStruct: true
+  AfterClass: true
+  AfterNamespace: true
+  AfterEnum: true
+  AfterUnion: true
+  AfterExternBlock: true
+  BeforeCatch: true
+  BeforeElse: true
+  BeforeLambdaBody: true
+  BeforeWhile: true
+  IndentBraces: false
+  SplitEmptyFunction: true
+  SplitEmptyRecord: true
+  SplitEmptyNamespace: true
+
+# ═══════════════════════════════════════════════════════════════
+# 对齐
+# 多行续行使用固定缩进，避免受前一行长度影响
+# ═══════════════════════════════════════════════════════════════
+AlignAfterOpenBracket: DontAlign
+AlignOperands: DontAlign
+AlignTrailingComments:
+  Kind: Always
+  OverEmptyLines: 0
+AlignConsecutiveAssignments: None
+AlignConsecutiveDeclarations: None
+AlignEscapedNewlines: Right
+
+# ═══════════════════════════════════════════════════════════════
+# 短函数/短 if 风格
+# 所有函数体换行，不放在单行
+# ═══════════════════════════════════════════════════════════════
+AllowShortFunctionsOnASingleLine: None
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortBlocksOnASingleLine: Never
+AllowShortCaseLabelsOnASingleLine: false
+AllowShortEnumsOnASingleLine: false
+
+# ═══════════════════════════════════════════════════════════════
+# 指针与引用贴近类型（const string& Value）
+# ═══════════════════════════════════════════════════════════════
+PointerAlignment: Left
+ReferenceAlignment: Left
+DerivePointerAlignment: false
+
+# ═══════════════════════════════════════════════════════════════
+# 空格
+# ═══════════════════════════════════════════════════════════════
+SpaceAfterCStyleCast: false
+SpaceAfterLogicalNot: false
+SpaceAfterTemplateKeyword: true
+SpaceBeforeAssignmentOperators: true
+SpaceBeforeParens: ControlStatements
+SpaceBeforeRangeBasedForLoopColon: true
+SpaceInEmptyBlock: false
+SpaceInEmptyParentheses: false
+SpacesBeforeTrailingComments: 1
+SpacesInAngles: Never
+SpacesInCStyleCastParentheses: false
+SpacesInConditionalStatement: false
+SpacesInParentheses: false
+SpacesInSquareBrackets: false
+BitFieldColonSpacing: Both
+
+# ═══════════════════════════════════════════════════════════════
+# 换行策略
+# 短参数同行，超宽参数按固定缩进换行
+# clang-format 会按行宽处理尾随返回类型。
+# Prism 要求 -> 固定另起一行，格式化后按 LanRemote 编码规范 复核。
+# ═══════════════════════════════════════════════════════════════
+AlwaysBreakTemplateDeclarations: Yes
+AlwaysBreakBeforeMultilineStrings: false
+BinPackParameters: true
+BinPackArguments: true
+AllowAllParametersOfDeclarationOnNextLine: false
+AllowAllArgumentsOnNextLine: false
+BreakBeforeBinaryOperators: None
+BreakBeforeTernaryOperators: true
+BreakConstructorInitializers: BeforeColon
+BreakInheritanceList: BeforeColon
+ConstructorInitializerIndentWidth: 4
+ContinuationIndentWidth: 4
+
+# ═══════════════════════════════════════════════════════════════
+# Include 顺序按各平台头文件的构建契约保留。
+SortIncludes: Never
+IncludeBlocks: Preserve
+
+# ═══════════════════════════════════════════════════════════════
+# 杂项
+# ═══════════════════════════════════════════════════════════════
+KeepEmptyLinesAtTheStartOfBlocks: false
+MaxEmptyLinesToKeep: 1
+# 自动分隔定义块，连续函数声明的空行按编码规范复核。
+SeparateDefinitionBlocks: Always
+Standard: Latest
+InsertBraces: false
+EmptyLineAfterAccessModifier: Never
+EmptyLineBeforeAccessModifier: LogicalBlock
+AttributeMacros:
+  - NODISCARD
+  - DEPRECATED
+StatementMacros:
+  - co_return
+  - co_yield

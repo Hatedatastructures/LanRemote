@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 右侧浅蓝圆角菱环 -->
+    <group
+        android:translateX="61.6"
+        android:translateY="54"
+        android:rotation="45">
+        <path
+            android:fillType="evenOdd"
+            android:pathData="M-7.1,-15.8 H7.1 A8.7,8.7 0 0,1 15.8,-7.1 V7.1 A8.7,8.7 0 0,1 7.1,15.8 H-7.1 A8.7,8.7 0 0,1 -15.8,7.1 V-7.1 A8.7,8.7 0 0,1 -7.1,-15.8 Z M-5.6,-8.6 H5.6 A3.0,3.0 0 0,1 8.6,-5.6 V5.6 A3.0,3.0 0 0,1 5.6,8.6 H-5.6 A3.0,3.0 0 0,1 -8.6,5.6 V-5.6 A3.0,3.0 0 0,1 -5.6,-8.6 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="-15.8"
+                    android:startY="15.8"
+                    android:endX="15.8"
+                    android:endY="-15.8"
+                    android:startColor="#FF2AB6FF"
+                    android:endColor="#FF7CE2FF" />
+            </aapt:attr>
+        </path>
+    </group>
+
+    <!-- 左侧深蓝圆角菱环 -->
+    <group
+        android:translateX="46.4"
+        android:translateY="54"
+        android:rotation="45">
+        <path
+            android:fillType="evenOdd"
+            android:pathData="M-7.1,-15.8 H7.1 A8.7,8.7 0 0,1 15.8,-7.1 V7.1 A8.7,8.7 0 0,1 7.1,15.8 H-7.1 A8.7,8.7 0 0,1 -15.8,7.1 V-7.1 A8.7,8.7 0 0,1 -7.1,-15.8 Z M-5.6,-8.6 H5.6 A3.0,3.0 0 0,1 8.6,-5.6 V5.6 A3.0,3.0 0 0,1 5.6,8.6 H-5.6 A3.0,3.0 0 0,1 -8.6,5.6 V-5.6 A3.0,3.0 0 0,1 -5.6,-8.6 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="-15.8"
+                    android:startY="-15.8"
+                    android:endX="15.8"
+                    android:endY="15.8"
+                    android:startColor="#FF2076FF"
+                    android:endColor="#FF0A44E8" />
+            </aapt:attr>
+        </path>
+    </group>
+
+    <!-- 上半区浅蓝交织穿插（形成上下真实互扣层次） -->
+    <group>
+        <clip-path android:pathData="M0,0 H108 V54 H0 Z" />
+        <group
+            android:translateX="61.6"
+            android:translateY="54"
+            android:rotation="45">
+            <path
+                android:fillType="evenOdd"
+                android:pathData="M-7.1,-15.8 H7.1 A8.7,8.7 0 0,1 15.8,-7.1 V7.1 A8.7,8.7 0 0,1 7.1,15.8 H-7.1 A8.7,8.7 0 0,1 -15.8,7.1 V-7.1 A8.7,8.7 0 0,1 -7.1,-15.8 Z M-5.6,-8.6 H5.6 A3.0,3.0 0 0,1 8.6,-5.6 V5.6 A3.0,3.0 0 0,1 5.6,8.6 H-5.6 A3.0,3.0 0 0,1 -8.6,5.6 V-5.6 A3.0,3.0 0 0,1 -5.6,-8.6 Z">
+                <aapt:attr name="android:fillColor">
+                    <gradient
+                        android:type="linear"
+                        android:startX="-15.8"
+                        android:startY="15.8"
+                        android:endX="15.8"
+                        android:endY="-15.8"
+                        android:startColor="#FF2AB6FF"
+                        android:endColor="#FF7CE2FF" />
+                </aapt:attr>
+            </path>
+        </group>
+    </group>
+</vector>

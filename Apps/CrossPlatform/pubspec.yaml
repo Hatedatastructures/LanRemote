@@ -1,0 +1,42 @@
+name: lanremote_workspace
+description: LanRemote desktop and mobile workspace.
+publish_to: none
+version: 0.6.51+1
+
+environment:
+  sdk: '>=3.10.0 <4.0.0'
+
+dependencies:
+  async: ^2.13.1
+  basic_utils: ^5.8.2
+  crypto: ^3.0.8
+  file_selector_android: ^0.5.2+11
+  file_selector_ios: ^0.5.3+7
+  file_selector_platform_interface: ^2.7.0
+  fluent_ui: ^4.18.1
+  flutter:
+    sdk: flutter
+  local_auth_android: ^2.3.2
+  local_auth_darwin: ^2.1.0
+  local_auth_platform_interface: ^1.1.0
+  material_ui: ^1.1.0
+  mobile_scanner: ^7.5.0
+  nsd_android: ^2.2.0
+  nsd_ios: ^3.0.1
+  nsd_platform_interface: ^2.2.0
+  qr: ^4.0.1
+  webview_flutter: ^4.14.1
+  webview_flutter_android: ^4.14.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/desktop/
+    - assets/terminal/
+    - assets/terminal/vendor/xterm-6.0.0/
+    - assets/terminal/vendor/addon-fit-0.11.0/
+    - assets/terminal/vendor/addon-search-0.16.0/

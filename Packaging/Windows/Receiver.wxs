@@ -1,0 +1,135 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:firewall="http://wixtoolset.org/schemas/v4/wxs/firewall"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Package Name="LanRemote" Manufacturer="LanRemote" Version="$(var.ProductVersion)"
+           ProductCode="$(var.ProductCode)"
+           UpgradeCode="6EA3712D-EB56-4D28-8EC4-9F034263FF01" Scope="perMachine" InstallerVersion="500">
+    <!-- 自动覆盖升级（含同版本重装/覆盖更新），先彻底卸载旧版文件再安装新版，同时保留 ReceiverData 配对数据 -->
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer LanRemote version is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="low" />
+    <!-- 跳过耗时的系统还原点创建并减少进度刷新开销，将 MSI 安装耗时压缩至数秒内 -->
+    <Property Id="MSIFASTINSTALL" Value="7" />
+
+    <!-- 安装/更新/卸载前自动优雅关闭正在运行的 LanRemote（含托盘与绿色版），超时强退且绝不提示重启电脑 -->
+    <util:CloseApplication Id="CloseLanRemoteApp" Target="LanRemote.exe" CloseMessage="yes"
+                           TerminateProcess="0" Timeout="2" RebootPrompt="no" />
+    <util:CloseApplication Id="CloseLanRemoteAgent" Target="LanRemoteReceiverAgent.exe" CloseMessage="no"
+                           TerminateProcess="0" Timeout="1" RebootPrompt="no" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="LanRemoteInstall" Name="LanRemote">
+        <Component Id="ProgramAcl" Guid="DCB5BD98-9968-4FC4-AE77-9B80F3A6D936">
+          <CreateFolder>
+            <PermissionEx Sddl="O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)" />
+          </CreateFolder>
+        </Component>
+        <Directory Id="ReceiverData" Name="ReceiverData">
+          <Component Id="ReceiverDataAcl" Guid="74A880A1-9C6E-43E7-B273-78B695277C50">
+            <CreateFolder>
+              <PermissionEx Sddl="O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" />
+            </CreateFolder>
+          </Component>
+        </Directory>
+        <Component Id="ReceiverOwnerProvisioning" Guid="C2496E83-3222-4B60-806A-98961CB47D0D">
+          <RegistryValue Root="HKLM" Key="SOFTWARE\LanRemote\Receiver" Name="ProvisionConsoleOwner"
+              Type="integer" Value="1" KeyPath="yes" />
+        </Component>
+        <Component Id="DesktopApplication" Guid="*">
+          <File Id="LanRemoteExecutable" Source="$(var.PayloadDir)\LanRemote.exe" KeyPath="yes">
+            <firewall:FirewallException Id="ControlLan" Name="LanRemote control (local subnet)"
+                Protocol="tcp" Port="45861-45862" Profile="all" Scope="localSubnet" />
+            <firewall:FirewallException Id="DiscoveryLan" Name="LanRemote discovery (local subnet)"
+                Protocol="udp" Port="45863" Profile="all" Scope="localSubnet" />
+            <firewall:FirewallException Id="MediaLan" Name="LanRemote media"
+                Protocol="udp" Profile="all" Scope="any" />
+            <firewall:FirewallException Id="DirectMediaLan" Name="LanRemote direct media (local subnet)"
+                Protocol="tcp" Port="45900-45931" Profile="all" Scope="localSubnet" />
+          </File>
+          <RegistryValue Root="HKLM" Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Run" Name="LanRemote"
+              Type="string" Value="&quot;[#LanRemoteExecutable]&quot; --auto-run" />
+        </Component>
+        <Component Id="ReceiverService" Guid="*">
+          <File Id="ReceiverServiceExecutable" Source="$(var.PayloadDir)\LanRemoteReceiverService.exe" KeyPath="yes" />
+          <ServiceInstall Id="InstallReceiverService" Name="LanRemoteReceiver" DisplayName="LanRemote Receiver"
+              Description="Runs the LanRemote receiver in the active console session."
+              Type="ownProcess" Start="auto" ErrorControl="normal" Account="LocalSystem" Vital="yes">
+            <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart"
+                ThirdFailureActionType="restart" ResetPeriodInDays="1" RestartServiceDelayInSeconds="5" />
+          </ServiceInstall>
+          <ServiceControl Id="ControlReceiverService" Name="LanRemoteReceiver" Start="install" Stop="both"
+              Remove="uninstall" Wait="yes" />
+        </Component>
+        <Component Id="ReceiverAgent" Guid="*">
+          <File Id="ReceiverAgentExecutable" Source="$(var.PayloadDir)\LanRemoteReceiverAgent.exe" KeyPath="yes">
+            <firewall:FirewallException Id="ReceiverControlLan" Name="LanRemote receiver control (local subnet)"
+                Protocol="tcp" Port="45861-45862" Profile="all" Scope="localSubnet" />
+            <firewall:FirewallException Id="ReceiverDiscoveryLan" Name="LanRemote receiver discovery (local subnet)"
+                Protocol="udp" Port="45863" Profile="all" Scope="localSubnet" />
+            <firewall:FirewallException Id="ReceiverMediaLan" Name="LanRemote receiver media"
+                Protocol="udp" Profile="all" Scope="any" />
+            <firewall:FirewallException Id="ReceiverDirectMediaLan" Name="LanRemote receiver direct media (local subnet)"
+                Protocol="tcp" Port="45900-45931" Profile="all" Scope="localSubnet" />
+          </File>
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="LanRemoteShortcut" Guid="324D12B7-2F79-4EBF-82F4-0437BEEAA70F">
+        <Shortcut Id="StartLanRemote" Name="LanRemote" Target="[#LanRemoteExecutable]" WorkingDirectory="LanRemoteInstall" />
+        <RegistryValue Root="HKCU" Key="Software\LanRemote" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+    <StandardDirectory Id="DesktopFolder">
+      <Component Id="LanRemoteDesktopShortcut" Guid="9B7E4F32-6C15-4D88-B9F2-1E3A5C7D8901">
+        <Shortcut Id="DesktopLanRemote" Name="LanRemote" Target="[#LanRemoteExecutable]" WorkingDirectory="LanRemoteInstall" />
+        <RegistryValue Root="HKCU" Key="Software\LanRemote" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+    <Feature Id="LanRemoteProduct" Title="LanRemote">
+      <ComponentRef Id="ProgramAcl" />
+      <ComponentRef Id="ReceiverDataAcl" />
+      <ComponentRef Id="ReceiverOwnerProvisioning" />
+      <ComponentRef Id="DesktopApplication" />
+      <ComponentRef Id="ReceiverService" />
+      <ComponentRef Id="ReceiverAgent" />
+      <ComponentRef Id="LanRemoteShortcut" />
+      <ComponentRef Id="LanRemoteDesktopShortcut" />
+      <ComponentGroupRef Id="Payload" />
+    </Feature>
+
+    <!-- 覆盖升级前彻底兜底停止旧服务与残留进程，防止占端口或锁 DLL -->
+    <SetProperty Id="CleanupOldLanRemoteProcesses"
+        Value="&quot;[System64Folder]cmd.exe&quot; /c sc stop LanRemoteReceiver &amp; ping -n 2 127.0.0.1 &gt;nul &amp; taskkill /F /IM LanRemote.exe /IM LanRemoteReceiverAgent.exe /IM LanRemoteReceiverService.exe /T"
+        Before="CleanupOldLanRemoteProcesses" Sequence="execute" />
+    <CustomAction Id="CleanupOldLanRemoteProcesses" BinaryRef="Wix4UtilCA_X86" DllEntry="WixQuietExec64"
+        Execute="deferred" Impersonate="no" Return="ignore" />
+
+    <!-- 无论新装、同版本覆盖升级还是双击同包修复，结束后都确保后台接收服务已启动就绪 -->
+    <SetProperty Id="EnsureReceiverServiceRunning"
+        Value="&quot;[System64Folder]cmd.exe&quot; /c sc config LanRemoteReceiver start= auto &amp; sc start LanRemoteReceiver"
+        Before="EnsureReceiverServiceRunning" Sequence="execute" />
+    <CustomAction Id="EnsureReceiverServiceRunning" BinaryRef="Wix4UtilCA_X86" DllEntry="WixQuietExec64"
+        Execute="deferred" Impersonate="no" Return="ignore" />
+
+    <SetProperty Id="InstallVirtualDisplayDriver"
+        Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File &quot;[LanRemoteInstall]Install-VirtualDisplayDriver.ps1&quot; -DriverDir &quot;[LanRemoteInstall]drivers\SudoVDA&quot;"
+        Before="InstallVirtualDisplayDriver" Sequence="execute" />
+    <CustomAction Id="InstallVirtualDisplayDriver" BinaryRef="Wix4UtilCA_X86" DllEntry="WixQuietExec64"
+        Execute="deferred" Impersonate="no" Return="ignore" />
+
+    <!-- 交互式安装/更新完成后自动以当前桌面用户身份打开新版 LanRemote（静默安装不弹窗） -->
+    <CustomAction Id="LaunchLanRemote" FileRef="LanRemoteExecutable" ExeCommand=""
+        Execute="immediate" Impersonate="yes" Return="asyncNoWait" />
+
+    <InstallExecuteSequence>
+      <Custom Action="CleanupOldLanRemoteProcesses" After="InstallInitialize" Condition="NOT REMOVE OR UPGRADINGPRODUCTCODE" />
+      <Custom Action="InstallVirtualDisplayDriver" After="InstallFiles"
+          Condition="NOT REMOVE" />
+      <Custom Action="EnsureReceiverServiceRunning" After="StartServices"
+          Condition="NOT REMOVE" />
+      <Custom Action="LaunchLanRemote" After="InstallFinalize"
+          Condition="NOT REMOVE AND UILevel &gt;= 3" />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>

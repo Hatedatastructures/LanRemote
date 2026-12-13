@@ -1,0 +1,53 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "windows-x64",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/out/windows-x64",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreadedDLL",
+        "LR_GST_ROOT": "$env{LR_GST_ROOT}",
+        "LR_BOOST_INCLUDE": "$env{LR_BOOST_INCLUDE}",
+        "OPENSSL_ROOT_DIR": "$env{OPENSSL_ROOT_DIR}"
+      }
+    },
+    {
+      "name": "windows-x64-shell",
+      "inherits": "windows-x64",
+      "generator": "NMake Makefiles",
+      "architecture": { "value": "x64", "strategy": "external" },
+      "binaryDir": "${sourceDir}/out/windows-x64-nmake"
+    },
+    {
+      "name": "core",
+      "binaryDir": "${sourceDir}/out/core",
+      "cacheVariables": { "LR_WINDOWS": "OFF", "LR_MEDIA": "OFF", "LR_SIGNALING": "OFF" }
+    },
+    {
+      "name": "signaling",
+      "inherits": "core",
+      "binaryDir": "${sourceDir}/out/signaling",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "LR_SIGNALING": "ON",
+        "LR_BOOST_INCLUDE": "$env{LR_BOOST_INCLUDE}",
+        "OPENSSL_ROOT_DIR": "$env{OPENSSL_ROOT_DIR}"
+      }
+    }
+  ],
+  "buildPresets": [
+    {"name":"windows-x64","configurePreset":"windows-x64","configuration":"Release"},
+    {"name":"windows-x64-shell","configurePreset":"windows-x64-shell"},
+    {"name":"core","configurePreset":"core"},
+    {"name":"signaling","configurePreset":"signaling","configuration":"Release"}
+  ],
+  "testPresets": [
+    {"name":"windows-x64","configurePreset":"windows-x64","configuration":"Release","output":{"outputOnFailure":true}},
+    {"name":"windows-x64-shell","configurePreset":"windows-x64-shell","output":{"outputOnFailure":true}},
+    {"name":"core","configurePreset":"core","output":{"outputOnFailure":true}},
+    {"name":"signaling","configurePreset":"signaling","configuration":"Release","output":{"outputOnFailure":true}}
+  ]
+}

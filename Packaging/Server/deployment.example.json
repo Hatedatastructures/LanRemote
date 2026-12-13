@@ -1,0 +1,18 @@
+{
+  "certificate_name": "remote.example.net",
+  "public_ipv4": "203.0.113.15",
+  "listen_ipv4": "0.0.0.0",
+  "hub_port": 443,
+  "udp_port": 3478,
+  "turn_tcp_port": 3479,
+  "min_port": 49160,
+  "max_port": 49259,
+  "max_mbps": 100,
+  "max_connections": 64,
+  "user_quota": 4,
+  "credential_ttl_seconds": 600,
+  "ticket_ttl_seconds": 30,
+  "devices": [],
+  "accounts": false,
+  "guest_admission": "off"
+}

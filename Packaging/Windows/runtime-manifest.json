@@ -1,0 +1,25 @@
+{
+  "product": "LanRemote",
+  "version": "0.4.0",
+  "architecture": "x64",
+  "windows": {
+    "minimum": "10.0.22621.0",
+    "deployment": "unpackaged-self-contained"
+  },
+  "tls": {
+    "minimumVersion": "3.5.9",
+    "library": "OpenSSL 3 shared x64"
+  },
+  "media": {
+    "gstreamer": "MSVC x86_64",
+    "version": "1.28.9",
+    "plugins": [
+      "gstapp.dll", "gstcoreelements.dll", "gstd3d11.dll", "gstdtls.dll",
+      "gstnice.dll", "gstnvcodec.dll", "gstopenh264.dll", "gstrsrtp.dll", "gstrtp.dll", "gstrtpmanager.dll",
+      "gstsctp.dll", "gstsrtp.dll", "gstvideoconvertscale.dll", "gstvideoparsersbad.dll",
+      "gstwebrtc.dll", "gstaudioconvert.dll", "gstaudioresample.dll", "gstopus.dll", "gstwasapi2.dll",
+      "gstisomp4.dll"
+    ]
+  },
+  "licenses": "licenses"
+}

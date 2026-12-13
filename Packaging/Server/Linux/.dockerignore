@@ -1,0 +1,5 @@
+**
+!Dockerfile
+!Services/
+!Services/Hub/
+!Services/Hub/**

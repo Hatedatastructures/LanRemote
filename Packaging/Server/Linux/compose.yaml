@@ -1,0 +1,59 @@
+name: lanremote-server
+x-turn: &turn
+  image: lanremote-coturn:__LANREMOTE_SERVER_VERSION__
+  build:
+    context: .
+    target: coturn
+  network_mode: service:hub
+  user: "${LANREMOTE_UID:?}:${LANREMOTE_GID:?}"
+  read_only: true
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=16m
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 96
+  ulimits:
+    nofile: {soft: 8192, hard: 8192}
+  restart: unless-stopped
+services:
+  hub:
+    image: lanremote-hub:__LANREMOTE_SERVER_VERSION__
+    build:
+      context: .
+      target: hub
+    user: "${LANREMOTE_UID:?}:${LANREMOTE_GID:?}"
+    networks:
+      default:
+        ipv4_address: "${LANREMOTE_BRIDGE_IP:?}"
+    ports:
+      - "${LANREMOTE_PUBLISH_IP:?}:${LANREMOTE_PUBLIC_PORT:?}:${LANREMOTE_HUB_PORT:?}/tcp"
+      - "${LANREMOTE_PUBLISH_IP:?}:${LANREMOTE_UDP_PORT:?}:${LANREMOTE_UDP_PORT:?}/udp"
+      - "${LANREMOTE_PUBLISH_IP:?}:${LANREMOTE_RELAY_MIN:?}-${LANREMOTE_RELAY_MAX:?}:${LANREMOTE_RELAY_MIN:?}-${LANREMOTE_RELAY_MAX:?}/udp"
+    volumes:
+      - "${LANREMOTE_CONFIG:?}/hub.conf:/etc/lanremote/hub.conf:ro"
+      - "${LANREMOTE_CONFIG:?}/identity:/etc/lanremote/identity:ro"
+      - "${LANREMOTE_CONFIG:?}/state:/etc/lanremote/state:rw"
+    command: ["--config", "/etc/lanremote/hub.conf"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 96
+    restart: unless-stopped
+  turn-udp:
+    <<: *turn
+    volumes:
+      - "${LANREMOTE_CONFIG:?}/turn-udp.conf:/etc/lanremote/turn.conf:ro"
+      - "${LANREMOTE_CONFIG:?}/turn.sqlite:/etc/lanremote/turn.sqlite:ro"
+    command: ["-c", "/etc/lanremote/turn.conf"]
+  turn-tcp:
+    <<: *turn
+    volumes:
+      - "${LANREMOTE_CONFIG:?}/turn-tcp.conf:/etc/lanremote/turn.conf:ro"
+      - "${LANREMOTE_CONFIG:?}/turn.sqlite:/etc/lanremote/turn.sqlite:ro"
+    command: ["-c", "/etc/lanremote/turn.conf"]
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: "${LANREMOTE_SUBNET:?}"
+
