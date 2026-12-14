@@ -571,13 +571,18 @@ namespace lr::phone::detail
             if (Telemetry_.Connected && Telemetry_.VideoWidth >= 64)
             {
                 std::wstring MainText = Telemetry_.ScreenOff ? L"真息屏" : L"亮屏中";
-                std::wstring Meta = L"  ·  原生 " + std::to_wstring(Telemetry_.VideoWidth) + L"×" +
-                    std::to_wstring(Telemetry_.VideoHeight);
+                std::wstring Meta;
+                const float AvailW = TextRight - TextLeft;
+                if (AvailW >= 340.0f)
+                {
+                    Meta = L" · 原生 " + std::to_wstring(Telemetry_.VideoWidth) + L"×" +
+                        std::to_wstring(Telemetry_.VideoHeight);
+                }
                 if (Telemetry_.Fps >= 0.5)
                 {
                     Meta += L" · " + std::to_wstring(static_cast<int>(Telemetry_.Fps + 0.5)) + L" fps";
                 }
-                if (Telemetry_.BitrateMbps >= 0.1)
+                if (AvailW >= 260.0f && Telemetry_.BitrateMbps >= 0.1)
                 {
                     Meta += L" · " + FormatFixed1(Telemetry_.BitrateMbps) + L" Mbps";
                 }
@@ -585,7 +590,10 @@ namespace lr::phone::detail
                 {
                     Meta += L" · " + std::to_wstring(Telemetry_.RttMs) + L" ms";
                 }
-                Meta += Telemetry_.IsHevc ? L" · HEVC" : L" · H.264";
+                if (AvailW >= 390.0f)
+                {
+                    Meta += Telemetry_.IsHevc ? L" · HEVC" : L" · H.264";
+                }
 
                 const std::wstring Full = MainText + Meta;
                 if (TextMain_)
@@ -729,37 +737,125 @@ namespace lr::phone::detail
             }
         }
 
+        auto ComputeChromeOverhead(HWND Parent) const
+            -> std::pair<int, int>
+        {
+            const DWORD Style = static_cast<DWORD>(GetWindowLongPtrW(Parent, GWL_STYLE));
+            const DWORD ExStyle = static_cast<DWORD>(GetWindowLongPtrW(Parent, GWL_EXSTYLE));
+            RECT Frame{0, 0, 100, 100};
+            if (!AdjustWindowRectExForDpi(&Frame, Style, FALSE, ExStyle, Dpi_))
+            {
+                AdjustWindowRectEx(&Frame, Style, FALSE, ExStyle);
+            }
+            const int NcW = (Frame.right - Frame.left) - 100;
+            const int NcH = (Frame.bottom - Frame.top) - 100;
+            return {NcW, NcH + ScalePx(BaseTopBarH) + ScalePx(BaseDockH)};
+        }
+
         auto FitAspectForVideo(HWND Parent, unsigned VideoW, unsigned VideoH)
             -> void
         {
-            if (VideoW < 64 || VideoH < 64) return;
-            const bool Landscape = VideoW > VideoH;
-            if (FittedOnce_ && LastLandscape_ == Landscape) return;
+            if (VideoW < 64 || VideoH < 64 || IsZoomed(Parent) || IsIconic(Parent)) return;
+            const double Aspect = static_cast<double>(VideoW) / static_cast<double>(VideoH);
+            if (FittedOnce_ && std::abs(Aspect - LastFittedAspect_) < 0.015) return;
             FittedOnce_ = true;
-            LastLandscape_ = Landscape;
+            LastFittedAspect_ = Aspect;
+
+            MONITORINFO Mi{sizeof(Mi)};
             RECT Work{};
-            SystemParametersInfoW(SPI_GETWORKAREA, 0, &Work, 0);
-            const int TopH = ScalePx(BaseTopBarH);
-            const int DockH = ScalePx(BaseDockH);
-            const int MaxH = std::max(520, static_cast<int>((Work.bottom - Work.top) * 0.86));
-            const int MaxW = std::max(460, static_cast<int>((Work.right - Work.left) * 0.84));
-            int TargetStageH = Landscape
-                ? std::min(ScalePx(620), MaxH - TopH - DockH)
-                : std::min(ScalePx(820), MaxH - TopH - DockH);
-            int TargetStageW = static_cast<int>(std::round(
-                static_cast<double>(TargetStageH) * static_cast<double>(VideoW) / static_cast<double>(VideoH)));
-            if (TargetStageW > MaxW)
+            if (HMONITOR Mon = MonitorFromWindow(Parent, MONITOR_DEFAULTTONEAREST);
+                Mon && GetMonitorInfoW(Mon, &Mi))
             {
-                TargetStageW = MaxW;
-                TargetStageH = static_cast<int>(std::round(
-                    static_cast<double>(TargetStageW) * static_cast<double>(VideoH) / static_cast<double>(VideoW)));
+                Work = Mi.rcWork;
             }
-            TargetStageW = std::max(ScalePx(420), TargetStageW);
-            TargetStageH = std::max(ScalePx(300), TargetStageH);
-            RECT Frame{0, 0, TargetStageW, TargetStageH + TopH + DockH};
-            AdjustWindowRectEx(&Frame, static_cast<DWORD>(GetWindowLongPtrW(Parent, GWL_STYLE)), FALSE, 0);
-            SetWindowPos(Parent, nullptr, 0, 0, Frame.right - Frame.left, Frame.bottom - Frame.top,
-                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            else
+            {
+                SystemParametersInfoW(SPI_GETWORKAREA, 0, &Work, 0);
+            }
+
+            const auto [ExtraW, ExtraH] = ComputeChromeOverhead(Parent);
+            const int WorkW = std::max(480, static_cast<int>(Work.right - Work.left));
+            const int WorkH = std::max(480, static_cast<int>(Work.bottom - Work.top));
+            const int MaxStageW = std::max(260, static_cast<int>(WorkW * 0.86) - ExtraW);
+            const int MaxStageH = std::max(260, static_cast<int>(WorkH * 0.86) - ExtraH);
+
+            const bool Landscape = VideoW > VideoH;
+            int TargetStageH = Landscape
+                ? std::min(ScalePx(660), MaxStageH)
+                : std::min(ScalePx(840), MaxStageH);
+            int TargetStageW = static_cast<int>(std::lround(static_cast<double>(TargetStageH) * Aspect));
+            if (TargetStageW > MaxStageW)
+            {
+                TargetStageW = MaxStageW;
+                TargetStageH = static_cast<int>(std::lround(static_cast<double>(TargetStageW) / Aspect));
+            }
+            // 窄屏竖屏手机按真实画面比例等比放大到刚好容纳底部导航栏，彻底消除左右黑边！
+            const int MinClientW = ScalePx(340);
+            if (TargetStageW < MinClientW)
+            {
+                const int ScaledH = static_cast<int>(std::lround(static_cast<double>(MinClientW) / Aspect));
+                if (ScaledH <= MaxStageH)
+                {
+                    TargetStageW = MinClientW;
+                    TargetStageH = ScaledH;
+                }
+            }
+
+            const int NewW = TargetStageW + ExtraW;
+            const int NewH = TargetStageH + ExtraH;
+            RECT Cur{};
+            GetWindowRect(Parent, &Cur);
+            const int CenterX = (Cur.left + Cur.right) / 2;
+            const int CenterY = (Cur.top + Cur.bottom) / 2;
+            int NewX = CenterX - NewW / 2;
+            int NewY = CenterY - NewH / 2;
+            NewX = std::clamp(NewX, static_cast<int>(Work.left), std::max<int>(Work.left, Work.right - NewW));
+            NewY = std::clamp(NewY, static_cast<int>(Work.top), std::max<int>(Work.top, Work.bottom - NewH));
+            SetWindowPos(Parent, nullptr, NewX, NewY, NewW, NewH, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+
+        auto SnapSizingRect(HWND Parent, WPARAM Edge, RECT* Rc) const
+            -> void
+        {
+            if (!Rc || Telemetry_.VideoWidth < 64 || Telemetry_.VideoHeight < 64) return;
+            const double Aspect = static_cast<double>(Telemetry_.VideoWidth) / static_cast<double>(Telemetry_.VideoHeight);
+            const auto [ExtraW, ExtraH] = ComputeChromeOverhead(Parent);
+            const int MinStageW = ScalePx(280);
+            const int MinStageH = ScalePx(220);
+
+            int StageW = std::max(MinStageW, static_cast<int>(Rc->right - Rc->left) - ExtraW);
+            int StageH = std::max(MinStageH, static_cast<int>(Rc->bottom - Rc->top) - ExtraH);
+            const bool WidthDriven = Edge == WMSZ_LEFT || Edge == WMSZ_RIGHT;
+            if (WidthDriven)
+            {
+                StageH = std::max(MinStageH, static_cast<int>(std::lround(static_cast<double>(StageW) / Aspect)));
+            }
+            else
+            {
+                StageW = std::max(MinStageW, static_cast<int>(std::lround(static_cast<double>(StageH) * Aspect)));
+                if (StageW == MinStageW)
+                {
+                    StageH = std::max(MinStageH, static_cast<int>(std::lround(static_cast<double>(StageW) / Aspect)));
+                }
+            }
+            const int TotalW = StageW + ExtraW;
+            const int TotalH = StageH + ExtraH;
+            if (Edge == WMSZ_LEFT || Edge == WMSZ_TOPLEFT || Edge == WMSZ_BOTTOMLEFT)
+            {
+                Rc->left = Rc->right - TotalW;
+            }
+            else
+            {
+                Rc->right = Rc->left + TotalW;
+            }
+            if (Edge == WMSZ_TOP || Edge == WMSZ_TOPLEFT || Edge == WMSZ_TOPRIGHT)
+            {
+                Rc->top = Rc->bottom - TotalH;
+            }
+            else
+            {
+                Rc->bottom = Rc->top + TotalH;
+            }
         }
 
         auto MapStagePoint(int ClientX, int ClientY) const
@@ -903,6 +999,18 @@ namespace lr::phone::detail
             case WM_TIMER:
                 if (WParam == 1) Self->PassThroughRendererInput();
                 return 0;
+            case WM_SIZING:
+                Self->SnapSizingRect(Hwnd, WParam, reinterpret_cast<RECT*>(LParam));
+                return TRUE;
+            case WM_GETMINMAXINFO:
+            {
+                if (auto* Mmi = reinterpret_cast<MINMAXINFO*>(LParam))
+                {
+                    Mmi->ptMinTrackSize.x = Self->ScalePx(300);
+                    Mmi->ptMinTrackSize.y = Self->ScalePx(320);
+                }
+                return 0;
+            }
             case WM_SIZE:
                 Self->Layout(Hwnd);
                 return 0;
@@ -1042,7 +1150,7 @@ namespace lr::phone::detail
         bool TrackingMouse_ = false;
         bool PointerDown_ = false;
         bool FittedOnce_ = false;
-        bool LastLandscape_ = false;
+        double LastFittedAspect_ = 0.0;
     };
 
     auto CreatePhoneWindow(std::wstring Title, bool DarkTheme, PhoneWindowCallbacks Callbacks)

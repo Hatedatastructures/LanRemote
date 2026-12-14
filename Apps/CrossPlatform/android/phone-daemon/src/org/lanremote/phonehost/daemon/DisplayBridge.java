@@ -292,22 +292,27 @@ final class DisplayBridge {
         }
     }
 
-    static void injectTouch(int action, int pointerId, float x, float y, long downTime) {
-        long now = SystemClock.uptimeMillis();
-        MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[1];
-        props[0] = new MotionEvent.PointerProperties();
-        props[0].id = pointerId;
-        props[0].toolType = MotionEvent.TOOL_TYPE_FINGER;
+    private static final MotionEvent.PointerProperties[] TOUCH_PROPS = new MotionEvent.PointerProperties[]{
+            new MotionEvent.PointerProperties()
+    };
+    private static final MotionEvent.PointerCoords[] TOUCH_COORDS = new MotionEvent.PointerCoords[]{
+            new MotionEvent.PointerCoords()
+    };
 
-        MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[1];
-        coords[0] = new MotionEvent.PointerCoords();
-        coords[0].x = x;
-        coords[0].y = y;
-        coords[0].pressure = (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) ? 0.0f : 1.0f;
-        coords[0].size = 1.0f;
+    static synchronized void injectTouch(int action, int pointerId, float x, float y, long downTime) {
+        long now = SystemClock.uptimeMillis();
+        TOUCH_PROPS[0].clear();
+        TOUCH_PROPS[0].id = pointerId;
+        TOUCH_PROPS[0].toolType = MotionEvent.TOOL_TYPE_FINGER;
+
+        TOUCH_COORDS[0].clear();
+        TOUCH_COORDS[0].x = x;
+        TOUCH_COORDS[0].y = y;
+        TOUCH_COORDS[0].pressure = (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) ? 0.0f : 1.0f;
+        TOUCH_COORDS[0].size = 1.0f;
 
         MotionEvent ev = MotionEvent.obtain(
-                downTime, now, action, 1, props, coords,
+                downTime, now, action, 1, TOUCH_PROPS, TOUCH_COORDS,
                 0, 0, 1.0f, 1.0f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
         try {
             injectEvent(ev);

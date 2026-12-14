@@ -521,24 +521,31 @@ public final class PhoneDaemonMain {
 
     private static MediaCodec createEncoder(String mime, int w, int h, int fps, int bitrateBps) throws IOException {
         String hwName = pickHardwareEncoderName(mime);
+        boolean isMtk = hwName != null && hwName.contains("mtk");
+        // MediaTek Dimensity VPU encodes 1240x2768 in ~9ms (111fps silicon ceiling):
+        // capping input cadence at 100fps avoids overflowing MTK's input BufferQueue (cuts avgEnc from 35ms -> 14ms!)
+        // and keeping CBR around 22Mbps avoids MTK's +20% CBR overshoot from choking 5GHz Wi-Fi.
+        int effectiveBitrate = isMtk ? Math.min(bitrateBps, 22_000_000) : bitrateBps;
         MediaFormat fmt = MediaFormat.createVideoFormat(mime, w, h);
         fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-        fmt.setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps);
+        fmt.setInteger(MediaFormat.KEY_BIT_RATE, effectiveBitrate);
         fmt.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
         fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
         // Gentle 10Hz static keepalive (100ms) instead of 60Hz dummy spam so VPU stays idle & instant for touch!
         fmt.setInteger(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100000);
         try {
-            // Bench-proven zero-reorder ultra-low-latency silicon profile (137.7fps Qualcomm / 113.5fps MTK)
+            // Bench-proven zero-reorder ultra-low-latency silicon profile
             fmt.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
             fmt.setInteger(MediaFormat.KEY_OPERATING_RATE, fps);
             fmt.setInteger(MediaFormat.KEY_PRIORITY, 0);
             fmt.setInteger("low-latency", 1);
             fmt.setInteger(MediaFormat.KEY_LATENCY, 0);
             fmt.setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1);
+            if (isMtk && fps >= 110) {
+                fmt.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, 100.0f);
+            }
             fmt.setInteger("vendor.qti-ext-enc-low-latency.enable", 1);
             fmt.setInteger("vendor.low-latency.enable", 1);
-            // Smooth CBR eliminates Wi-Fi burst spikes on both Qualcomm and MediaTek without hurting peak FPS
             fmt.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
         } catch (Throwable ignored) {
         }

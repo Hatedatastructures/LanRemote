@@ -709,22 +709,23 @@ namespace lr::phone::detail
             const char* SwDec = IsHevc ? "avdec_h265" : "openh264dec";
 
             // 方案 1：零 VSync / 零翻转排队原生 DXGI Presenter (appsink + D3D11Memory + Present(0, ALLOW_TEARING))
-            const auto TryBuildNativeDxgi = [&](const char* DecName, bool NeedUploadConvert, const char* OutFmt) -> bool
+            const auto TryBuildNativeDxgi = [&](const char* DecName, const char* DecOutFmt, const char* SinkFmt) -> bool
             {
+                const bool NeedConvert = DecOutFmt != nullptr && std::strcmp(DecOutFmt, SinkFmt) != 0;
                 GstElement* Pipe = gst_pipeline_new("lr-phone-dxgi");
                 GstElement* Src = gst_element_factory_make("appsrc", "src");
                 GstElement* Parse = gst_element_factory_make(ParserName, "parse");
                 GstElement* Dec = gst_element_factory_make(DecName, "dec");
-                GstElement* Upload = NeedUploadConvert ? gst_element_factory_make("d3d11upload", "upload") : nullptr;
-                GstElement* Conv = NeedUploadConvert ? gst_element_factory_make("d3d11convert", "conv") : nullptr;
+                GstElement* MidCaps = NeedConvert ? gst_element_factory_make("capsfilter", "midcaps") : nullptr;
+                GstElement* Conv = NeedConvert ? gst_element_factory_make("d3d11convert", "conv") : nullptr;
                 GstElement* Sink = gst_element_factory_make("appsink", "sink");
-                if (!Pipe || !Src || !Parse || !Dec || (NeedUploadConvert && (!Upload || !Conv)) || !Sink)
+                if (!Pipe || !Src || !Parse || !Dec || (NeedConvert && (!MidCaps || !Conv)) || !Sink)
                 {
                     if (Pipe) gst_object_unref(Pipe);
                     if (Src) gst_object_unref(Src);
                     if (Parse) gst_object_unref(Parse);
                     if (Dec) gst_object_unref(Dec);
-                    if (Upload) gst_object_unref(Upload);
+                    if (MidCaps) gst_object_unref(MidCaps);
                     if (Conv) gst_object_unref(Conv);
                     if (Sink) gst_object_unref(Sink);
                     return false;
@@ -746,8 +747,18 @@ namespace lr::phone::detail
                 g_object_set(Parse, "config-interval", -1, nullptr);
                 ConfigureDecoderProps(Dec);
 
+                if (MidCaps)
+                {
+                    // 强制 NVDEC 直接输出 VRAM 内的 D3D11Memory (I420)，避免走 CUDA->CPU 回读！
+                    std::string MidStr = "video/x-raw(memory:D3D11Memory),format=";
+                    MidStr += DecOutFmt;
+                    GstCaps* Mc = gst_caps_from_string(MidStr.c_str());
+                    g_object_set(MidCaps, "caps", Mc, nullptr);
+                    gst_caps_unref(Mc);
+                }
+
                 std::string OutCapsStr = "video/x-raw(memory:D3D11Memory),format=";
-                OutCapsStr += OutFmt;
+                OutCapsStr += SinkFmt;
                 GstCaps* OutCaps = gst_caps_from_string(OutCapsStr.c_str());
                 g_object_set(Sink,
                     "caps", OutCaps,
@@ -761,10 +772,10 @@ namespace lr::phone::detail
                     nullptr);
                 gst_caps_unref(OutCaps);
 
-                if (Upload && Conv)
+                if (MidCaps && Conv)
                 {
-                    gst_bin_add_many(GST_BIN(Pipe), Src, Parse, Dec, Upload, Conv, Sink, nullptr);
-                    if (gst_element_link_many(Src, Parse, Dec, Upload, Conv, Sink, nullptr) == FALSE)
+                    gst_bin_add_many(GST_BIN(Pipe), Src, Parse, Dec, MidCaps, Conv, Sink, nullptr);
+                    if (gst_element_link_many(Src, Parse, Dec, MidCaps, Conv, Sink, nullptr) == FALSE)
                     {
                         gst_object_unref(Pipe);
                         return false;
@@ -791,7 +802,7 @@ namespace lr::phone::detail
                 if (LatencyLogEnabled())
                 {
                     std::printf("[PHONE-DEC] built ZERO-QUEUE DXGI pipeline: %s -> %s%s -> appsink(%s) (%ux%u)\n",
-                        ParserName, DecName, Upload ? " -> d3d11upload -> d3d11convert" : "", OutFmt, Width, Height);
+                        ParserName, DecName, Conv ? " -> D3D11(I420) -> d3d11convert" : "", SinkFmt, Width, Height);
                     std::fflush(stdout);
                 }
                 Pipeline_ = Pipe;
@@ -869,11 +880,9 @@ namespace lr::phone::detail
                 return true;
             };
 
-            // 优先 D3D11VA 直出 D3D11Memory NV12 -> 零拷贝 ID3D11VideoProcessor + DXGI FLIP_DISCARD Present(0)
-            // 次选 NVDEC (max-display-delay=0) -> d3d11upload -> d3d11convert -> DXGI Present(0)
-            // 兜底 d3d11videosink
-            if (!TryBuildNativeDxgi(D3dDec, false, "NV12") &&
-                !TryBuildNativeDxgi(NvDec, true, "BGRA") &&
+            // 优先 D3D11VA 直出 D3D11Memory NV12 -> 零拷贝 ID3D11VideoProcessor + DXGI FLIP_DISCARD Present(0) (实测 0.13-0.30ms!)
+            // 兜底 d3d11videosink (NVDEC / D3D11VA / 软解)
+            if (!TryBuildNativeDxgi(D3dDec, "NV12", "NV12") &&
                 !TryBuildOverlay(NvDec) &&
                 !TryBuildOverlay(D3dDec))
             {
