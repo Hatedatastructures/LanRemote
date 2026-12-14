@@ -55,3 +55,7 @@ ctest --test-dir out/windows-x64-nmake --output-on-failure
 | [媒体后端设计](Docs/MediaBackend.md) | [发行包校验与实测验收](Docs/Acceptance.md) |
 | [Flutter 工作区界面](Docs/FlutterUi.md) | [8K/高刷媒体探针记录](Docs/Evidence/advanced-media-20261121.md) |
 | [产品路线图](Docs/Roadmap.md) | [移动端交付说明](Docs/MobileDelivery.md) |
+
+## 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源，第三方运行时与组件许可说明见 [THIRD-PARTY-NOTICES.md](Packaging/Windows/THIRD-PARTY-NOTICES.md)。
