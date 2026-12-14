@@ -147,7 +147,14 @@ internal class DesktopTransportClient(
 
     fun SendInputPacket(Packet5: ByteArray) {
         val Udp = UdpFec
-        if (Udp != null && Udp.active.get() && Udp.sendInput(Packet5)) return
+        if (Udp != null && Udp.active.get()) {
+            val Sent = if (DesktopWireProtocol.IsCoalescableMove(Packet5)) {
+                Udp.sendInput(Packet5)
+            } else {
+                Udp.sendReliableInput(Packet5)
+            }
+            if (Sent) return
+        }
         synchronized(SendLock) {
             val Stream = Out ?: return
             if (!Running.get()) return
@@ -200,6 +207,11 @@ internal class DesktopTransportClient(
         val PingBuf = ByteArray(9)
         try {
             while (Running.get()) {
+                // UDP 通道激活时由 UDP 250ms Ping 统一测速，暂停冗余 TCP Ping 防止双链路 RTT 抖动串扰。
+                if (UdpFec?.active?.get() == true) {
+                    Thread.sleep(500)
+                    continue
+                }
                 DesktopWireProtocol.EncodePingInto(System.nanoTime() / 1000L, PingBuf)
                 SendEncrypted(PingBuf)
                 Thread.sleep(200)

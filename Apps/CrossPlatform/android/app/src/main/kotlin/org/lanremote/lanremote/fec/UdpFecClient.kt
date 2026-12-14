@@ -34,6 +34,7 @@ internal class UdpFecClient(
         private const val KindVideoShard: Byte = 1
         private const val KindAudioAdpcm: Byte = 2
         private const val KindPong: Byte = 3
+        private const val KindInputAck: Byte = 5
         private const val KindClientHello: Byte = 0x10
         private const val KindClientInput: Byte = 0x11
         private const val KindClientNack: Byte = 0x12
@@ -41,7 +42,20 @@ internal class UdpFecClient(
         private const val KindClientPing: Byte = 0x14
         private const val KindClientVoice: Byte = 0x15
         private const val KindClientKeyframe: Byte = 0x16
+        private const val KindClientReliableInput: Byte = 0x17
+        private const val ReliableRetryNs = 15_000_000L
+        private const val ReliableMaxRetries = 8
+
+        private fun slotKey(frameId: Int, sliceIdx: Int): Long =
+            (frameId.toLong() shl 4) or (sliceIdx.toLong() and 0x0FL)
     }
+
+    private class PendingReliableInput(
+        val seq: Int,
+        val payload9: ByteArray,
+        var lastSendNs: Long,
+        var retries: Int = 0,
+    )
 
     private val keySpec = SecretKeySpec(keyBytes, "AES")
     private val sipKey0 = SipHash13.readKeyPart(keyBytes, 0)
@@ -52,6 +66,9 @@ internal class UdpFecClient(
     private val rxBytesWindow = AtomicLong(0)
     private val lostShardsWindow = AtomicInteger(0)
     private val totalShardsWindow = AtomicInteger(0)
+    private val reliableSeq = AtomicInteger(0)
+    private val reliableLock = Any()
+    private val pendingReliableInputs = ArrayList<PendingReliableInput>(16)
     @Volatile private var lastRttUs: Int = 1000
     @Volatile private var socket: DatagramSocket? = null
     @Volatile private var peerAddr: InetAddress? = null
@@ -102,7 +119,7 @@ internal class UdpFecClient(
                 stop()
                 return false
             }
-            sock.soTimeout = 100
+            sock.soTimeout = 15
             ioThread = Thread({ runRecvLoop(sock) }, "LrUdpFecIo").apply { start() }
             feedbackThread = Thread({ runFeedbackLoop() }, "LrUdpFecFb").apply { start() }
             Log.i(Tag, "UDP+RS-FEC+NACK channel active -> $host:$udpPort")
@@ -116,6 +133,58 @@ internal class UdpFecClient(
 
     fun sendInput(packet5: ByteArray): Boolean =
         if (!active.get()) false else { sendControl(KindClientInput, packet5); true }
+
+    /** 可靠 UDP 离散输入通道：附带单调序号与 15ms 选择性重传直到收到主机 ACK，杜绝无线丢包粘键/丢抬起。 */
+    fun sendReliableInput(packet5: ByteArray): Boolean {
+        if (!active.get() || packet5.size != 5) return false
+        val seq = reliableSeq.incrementAndGet()
+        val payload = ByteArray(9)
+        SipHash13.writeBe32(payload, 0, seq)
+        System.arraycopy(packet5, 0, payload, 4, 5)
+        val nowNs = System.nanoTime()
+        synchronized(reliableLock) {
+            while (pendingReliableInputs.size >= 32) {
+                pendingReliableInputs.removeAt(0)
+            }
+            pendingReliableInputs.add(PendingReliableInput(seq, payload, nowNs))
+        }
+        sendControl(KindClientReliableInput, payload)
+        return true
+    }
+
+    private fun ackReliableInput(seq: Int) {
+        synchronized(reliableLock) {
+            val iter = pendingReliableInputs.iterator()
+            while (iter.hasNext()) {
+                if (iter.next().seq == seq) {
+                    iter.remove()
+                    break
+                }
+            }
+        }
+    }
+
+    private fun retransmitPendingInputs(nowNs: Long) {
+        var toResend: MutableList<ByteArray>? = null
+        synchronized(reliableLock) {
+            if (pendingReliableInputs.isEmpty()) return
+            val iter = pendingReliableInputs.iterator()
+            while (iter.hasNext()) {
+                val item = iter.next()
+                if (nowNs - item.lastSendNs >= ReliableRetryNs) {
+                    if (item.retries >= ReliableMaxRetries) {
+                        iter.remove()
+                    } else {
+                        item.retries++
+                        item.lastSendNs = nowNs
+                        val list = toResend ?: ArrayList<ByteArray>(4).also { toResend = it }
+                        list.add(item.payload9)
+                    }
+                }
+            }
+        }
+        toResend?.forEach { sendControl(KindClientReliableInput, it) }
+    }
 
     fun sendVoice(adpcm: ByteArray): Boolean =
         if (!active.get()) false else { sendControl(KindClientVoice, adpcm); true }
@@ -152,16 +221,20 @@ internal class UdpFecClient(
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY)
         val buf = ByteArray(2048)
         val pkt = DatagramPacket(buf, buf.size)
-        val slots = LinkedHashMap<Int, FecFrameSlot>(8)
+        val slots = LinkedHashMap<Long, FecFrameSlot>(24)
         var lastDeliveredFrame = -1
         var lastNackCheckNs = 0L
+        var lastRetryCheckNs = 0L
 
         while (running.get() && active.get()) {
             try {
                 sock.receive(pkt)
             } catch (_: SocketTimeoutException) {
-                lastNackCheckNs = System.nanoTime()
+                val nowNs = System.nanoTime()
+                lastNackCheckNs = nowNs
+                lastRetryCheckNs = nowNs
                 checkPendingNacks(slots)
+                retransmitPendingInputs(nowNs)
                 continue
             } catch (_: Throwable) {
                 if (!running.get()) break
@@ -175,6 +248,9 @@ internal class UdpFecClient(
                     val rttUs = (System.nanoTime() / 1000L - SipHash13.readBe64(buf, 4)).coerceIn(50L, 5_000_000L)
                     lastRttUs = rttUs.toInt()
                     onRttMs(rttUs / 1000.0)
+                }
+                KindInputAck -> if (len == 16 && SipHash13.verifyTrailingMac(sipKey0, sipKey1, buf, 8)) {
+                    ackReliableInput(SipHash13.readBe32(buf, 4))
                 }
                 KindAudioAdpcm -> if (len > 12 && SipHash13.verifyTrailingMac(sipKey0, sipKey1, buf, len - 8)) {
                     onAudioAdpcm(buf, 4, len - 12)
@@ -192,12 +268,17 @@ internal class UdpFecClient(
                     }
                 }
             }
+            val nowNs = System.nanoTime()
+            if (nowNs - lastRetryCheckNs >= ReliableRetryNs) {
+                lastRetryCheckNs = nowNs
+                retransmitPendingInputs(nowNs)
+            }
         }
     }
 
     /** 返回新交付帧号；返回 -2 表示分片已入槽待收齐（可触发 NACK 检查）；其余返回 [lastDeliveredFrame]。 */
     private fun ingestVideoShard(
-        buf: ByteArray, len: Int, slots: LinkedHashMap<Int, FecFrameSlot>, lastDeliveredFrame: Int,
+        buf: ByteArray, len: Int, slots: LinkedHashMap<Long, FecFrameSlot>, lastDeliveredFrame: Int,
     ): Int {
         if (len <= HeaderSize) return lastDeliveredFrame
         val shardSize = len - HeaderSize
@@ -206,28 +287,56 @@ internal class UdpFecClient(
         val shardIdx = buf[8].toInt() and 0xFF
         val dataShards = buf[9].toInt() and 0xFF
         val parityShards = buf[10].toInt() and 0xFF
-        val frameBytes = SipHash13.readBe32(buf, 12)
-        if (dataShards <= 0 || shardIdx >= dataShards + parityShards || frameBytes <= 28 || frameId <= lastDeliveredFrame) {
+        val sliceInfo = buf[11].toInt() and 0xFF
+        val sliceCount = if (sliceInfo == 0) 1 else ((sliceInfo ushr 4) and 0x0F)
+        val sliceIdx = if (sliceInfo == 0) 0 else (sliceInfo and 0x0F)
+        val sliceBytes = SipHash13.readBe32(buf, 12)
+        val minSliceBytes = if (sliceCount == 1) 29 else 1
+        if (sliceCount < 1 || sliceCount > 15 || sliceIdx >= sliceCount ||
+            dataShards <= 0 || shardIdx >= dataShards + parityShards ||
+            sliceBytes < minSliceBytes || frameId <= lastDeliveredFrame
+        ) {
             return lastDeliveredFrame
         }
         totalShardsWindow.incrementAndGet()
-        val slot = slots[frameId] ?: run {
-            while (slots.size >= 8) {
+        val key = slotKey(frameId, sliceIdx)
+        val slot = slots[key] ?: run {
+            while (slots.size >= 36) {
                 slots.remove(slots.keys.first())?.takeIf { !it.completed }?.let { lostShardsWindow.addAndGet(it.missingDataCount()) }
             }
-            FecFrameSlot(frameId, dataShards, parityShards, frameBytes, shardSize, (buf[3].toInt() and 1) != 0, System.nanoTime())
-                .also { slots[frameId] = it }
+            FecFrameSlot(
+                frameId, dataShards, parityShards, sliceBytes, shardSize,
+                (buf[3].toInt() and 1) != 0, System.nanoTime(), sliceIdx, sliceCount,
+            ).also { slots[key] = it }
         }
         if (!slot.insertShard(shardIdx, buf, HeaderSize)) return lastDeliveredFrame
         if (slot.present < slot.dataShards) return -2
         // 若存在尚未收齐的更早关键帧，禁止后续 P 帧提前推进 lastDeliveredFrame 扼杀该关键帧
         if (!slot.isKey && slots.values.any { it.isKey && !it.completed && it.frameId < frameId }) return lastDeliveredFrame
         slot.completed = true
+        if (sliceCount > 1) {
+            for (idx in 0 until sliceCount) {
+                val sibling = slots[slotKey(frameId, idx)]
+                if (sibling == null || !sibling.completed) return -2
+            }
+            val ordered = Array(sliceCount) { idx -> slots[slotKey(frameId, idx)]!! }
+            val newDelivered = maxOf(lastDeliveredFrame, frameId)
+            val iter = slots.entries.iterator()
+            while (iter.hasNext()) {
+                val entry = iter.next()
+                if (entry.value.frameId <= newDelivered) {
+                    if (!entry.value.completed) lostShardsWindow.addAndGet(entry.value.missingDataCount())
+                    iter.remove()
+                }
+            }
+            runCatching { computePool.execute { deliverMultiSliceOnCompute(ordered) } }
+            return newDelivered
+        }
         val newDelivered = maxOf(lastDeliveredFrame, frameId)
         val iter = slots.entries.iterator()
         while (iter.hasNext()) {
             val entry = iter.next()
-            if (entry.key <= newDelivered) {
+            if (entry.value.frameId <= newDelivered) {
                 if (entry.value !== slot && !entry.value.completed) lostShardsWindow.addAndGet(entry.value.missingDataCount())
                 iter.remove()
             }
@@ -237,25 +346,34 @@ internal class UdpFecClient(
         return newDelivered
     }
 
-    private fun checkPendingNacks(slots: LinkedHashMap<Int, FecFrameSlot>) {
+    private fun checkPendingNacks(slots: LinkedHashMap<Long, FecFrameSlot>) {
         val nowNs = System.nanoTime()
-        val nackThresholdNs = maxOf(8_000_000L, (lastRttUs.toLong() * 3L) / 2L * 1000L)
+        val nackThresholdNs = maxOf(6_000_000L, (lastRttUs.toLong() * 3L) / 2L * 1000L)
         val iter = slots.entries.iterator()
         while (iter.hasNext()) {
             val slot = iter.next().value
-            if (slot.completed) continue
             val ageNs = nowNs - slot.createdNs
-            if (ageNs >= 90_000_000L) {
-                lostShardsWindow.addAndGet(slot.missingDataCount())
+            val maxAgeNs = if (slot.isKey && slot.sliceCount > 1) 140_000_000L else 90_000_000L
+            if (ageNs >= maxAgeNs) {
+                if (!slot.completed) lostShardsWindow.addAndGet(slot.missingDataCount())
                 iter.remove()
                 continue
             }
+            if (slot.completed) continue
             if (!slot.nackSent && ageNs >= nackThresholdNs && slot.present < slot.dataShards) {
                 val mask = slot.buildNackMask()
                 if (mask != 0L) {
-                    val nack = ByteArray(12).also {
-                        SipHash13.writeBe32(it, 0, slot.frameId)
-                        SipHash13.writeBe64(it, 4, mask)
+                    val nack = if (slot.sliceCount > 1) {
+                        ByteArray(13).also {
+                            SipHash13.writeBe32(it, 0, slot.frameId)
+                            SipHash13.writeBe64(it, 4, mask)
+                            it[12] = slot.sliceIdx.toByte()
+                        }
+                    } else {
+                        ByteArray(12).also {
+                            SipHash13.writeBe32(it, 0, slot.frameId)
+                            SipHash13.writeBe64(it, 4, mask)
+                        }
                     }
                     sendControl(KindClientNack, nack)
                     slot.nackSent = true
@@ -264,29 +382,52 @@ internal class UdpFecClient(
         }
     }
 
+    private fun decryptAndDeliverCipherFrame(cipherLen: Int) {
+        if (cipherLen < 28) return
+        try {
+            frameCipher.init(Cipher.DECRYPT_MODE, keySpec, GCMParameterSpec(128, reusableCipherFrame, 0, 12))
+            val expectedPlain = cipherLen - 28
+            if (reusablePlainFrame.size < expectedPlain + 32) {
+                reusablePlainFrame = ByteArray(maxOf(expectedPlain + 32, reusablePlainFrame.size * 2))
+            }
+            val plainLen = frameCipher.doFinal(reusableCipherFrame, 12, cipherLen - 12, reusablePlainFrame, 0)
+            onPlainPacket(reusablePlainFrame, plainLen)
+        } catch (_: Throwable) {}
+    }
+
     private fun deliverSlotOnCompute(slot: FecFrameSlot) {
         if (!running.get()) return
         if (!ReedSolomonGf256.recoverSlot(slot) { missing -> lostShardsWindow.addAndGet(missing) }) return
         if (reusableCipherFrame.size < slot.frameBytes) {
             reusableCipherFrame = ByteArray(maxOf(slot.frameBytes, reusableCipherFrame.size * 2))
         }
-        val written = ReedSolomonGf256.assembleDataShards(slot, reusableCipherFrame)
-        if (written < 28) return
-        try {
-            frameCipher.init(Cipher.DECRYPT_MODE, keySpec, GCMParameterSpec(128, reusableCipherFrame, 0, 12))
-            val expectedPlain = written - 28
-            if (reusablePlainFrame.size < expectedPlain + 32) {
-                reusablePlainFrame = ByteArray(maxOf(expectedPlain + 32, reusablePlainFrame.size * 2))
-            }
-            val plainLen = frameCipher.doFinal(reusableCipherFrame, 12, written - 12, reusablePlainFrame, 0)
-            onPlainPacket(reusablePlainFrame, plainLen)
-        } catch (_: Throwable) {}
+        val written = ReedSolomonGf256.assembleDataShards(slot, reusableCipherFrame, 0)
+        decryptAndDeliverCipherFrame(written)
+    }
+
+    private fun deliverMultiSliceOnCompute(ordered: Array<FecFrameSlot>) {
+        if (!running.get()) return
+        var totalCipherBytes = 0
+        for (slice in ordered) totalCipherBytes += slice.frameBytes
+        if (totalCipherBytes < 28) return
+        if (reusableCipherFrame.size < totalCipherBytes) {
+            reusableCipherFrame = ByteArray(maxOf(totalCipherBytes, reusableCipherFrame.size * 2))
+        }
+        var offset = 0
+        for (slice in ordered) {
+            if (!ReedSolomonGf256.recoverSlot(slice) { missing -> lostShardsWindow.addAndGet(missing) }) return
+            val written = ReedSolomonGf256.assembleDataShards(slice, reusableCipherFrame, offset)
+            if (written != slice.frameBytes) return
+            offset += written
+        }
+        decryptAndDeliverCipherFrame(offset)
     }
 
     fun stop() {
         closed.set(true)
         running.set(false)
         active.set(false)
+        synchronized(reliableLock) { pendingReliableInputs.clear() }
         runCatching { socket?.close() }
         socket = null
         ioThread?.interrupt()

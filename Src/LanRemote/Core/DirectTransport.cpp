@@ -318,7 +318,7 @@ namespace lr
     }
 
     auto DirectVideoReassembler::PushShardInto(std::span<const std::uint8_t> Packet,
-        AssembledVideoFrame& Output)
+        AssembledVideoFrame& Output, std::uint64_t ArrivalUs)
         -> bool
     {
         const auto Header = DecodeDirectShardHeader(Packet);
@@ -405,6 +405,8 @@ namespace lr
             Target->ShardSize = ShardPayload.size();
             Target->Stride = Stride;
             Target->ReceivedCount = 0;
+            Target->FirstSeenUs = ArrivalUs;
+            Target->NackSent = false;
             std::fill_n(Target->Present.begin(), TotalShards, false);
         }
         auto& Slot = *Target;
@@ -544,6 +546,35 @@ namespace lr
             return {};
         }
         return Output;
+    }
+
+    auto DirectVideoReassembler::CollectNackRequests(std::uint64_t NowUs, std::uint64_t MinAgeUs,
+        std::vector<DirectNackRequest>& Out)
+        -> void
+    {
+        Out.clear();
+        for (auto& Slot : Slots_)
+        {
+            if (!Slot.Active || Slot.NackSent || Slot.FirstSeenUs == 0 ||
+                Slot.ReceivedCount >= Slot.DataShards || NowUs < Slot.FirstSeenUs + MinAgeUs)
+            {
+                continue;
+            }
+            std::uint64_t Mask = 0;
+            const std::size_t Limit = std::min<std::size_t>(Slot.DataShards, 64u);
+            for (std::size_t I = 0; I < Limit; ++I)
+            {
+                if (!Slot.Present[I])
+                {
+                    Mask |= (std::uint64_t{1} << I);
+                }
+            }
+            if (Mask != 0)
+            {
+                Slot.NackSent = true;
+                Out.push_back(DirectNackRequest{Slot.FrameId, Mask});
+            }
+        }
     }
 
     auto DirectVideoReassembler::Reset()

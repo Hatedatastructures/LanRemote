@@ -427,6 +427,7 @@ namespace lr::media
                 std::uint64_t LastFbBytes = 0;
                 auto LastFbTime = Clock::now();
                 auto NextPing = Clock::now();
+                auto LastNackCheck = Clock::now();
                 Clock::time_point LastKeyframeReq{};
                 bool GotKeyframe = false;
 
@@ -538,19 +539,32 @@ namespace lr::media
                         }
                         NextPing = Now + std::chrono::milliseconds(200);
                     }
+                    if (Now - LastNackCheck >= std::chrono::milliseconds(3))
+                    {
+                        LastNackCheck = Now;
+                        (void)DirectTransport->SendPendingNacks();
+                    }
                     // 静态桌面残缺尾帧超时检测：超过 max(18ms, 3*RTT) 仍未收齐分块立即驱逐并重请 IDR。
+                    bool HasPendingAu = false;
                     const auto SlotTimeoutMs = std::clamp<std::int64_t>(
                         CurRttMs > 0.0 ? static_cast<std::int64_t>(CurRttMs * 3.0 + 12.0) : 20, 18, 80);
                     for (auto& Slot : AuSlots)
                     {
-                        if (Slot.Active &&
-                            std::chrono::duration_cast<std::chrono::milliseconds>(Now - Slot.FirstSeen)
-                                    .count() >= SlotTimeoutMs)
+                        if (!Slot.Active)
+                        {
+                            continue;
+                        }
+                        if (std::chrono::duration_cast<std::chrono::milliseconds>(Now - Slot.FirstSeen)
+                                .count() >= SlotTimeoutMs)
                         {
                             Slot.Active = false;
                             GotKeyframe = false;
                             DirectDropped.fetch_add(1, std::memory_order_relaxed);
                             RequestKeyframeNow();
+                        }
+                        else
+                        {
+                            HasPendingAu = true;
                         }
                     }
                     // RTT 自适应关键帧冷却（40~150ms），加速 1% Low 帧恢复。
@@ -566,7 +580,7 @@ namespace lr::media
                             LastKeyframeReq = Now;
                         }
                     }
-                    if (!DirectTransport->WaitReadableOrEvent(DirectSampleEvent, 12))
+                    if (!DirectTransport->WaitReadableOrEvent(DirectSampleEvent, HasPendingAu ? 3 : 12))
                     {
                         continue;
                     }

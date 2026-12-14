@@ -34,7 +34,16 @@ namespace lr
         /** @brief 亚毫秒 RTT 探测响应。 */
         Pong = 7,
         /** @brief 接收端 BBR 拥塞/丢帧遥测反馈（用于零缓冲膨胀动态码率与微步调发送）。 */
-        Feedback = 8
+        Feedback = 8,
+        /** @brief 接收端选择性缺片 NACK 请求（丢包超出 RS-FEC 冗余时 <3ms 补发缺失分片）。 */
+        Nack = 9
+    };
+
+    /** @brief 单帧选择性 NACK 请求（帧号 + 缺失数据分片 64 位位图）。 */
+    struct DirectNackRequest
+    {
+        std::uint32_t FrameId = 0;
+        std::uint64_t MissingMask = 0;
     };
 
     /** @brief 16 字节固定头部的直连视频分片元信息。 */
@@ -226,8 +235,14 @@ namespace lr
          * @param Output 复用的帧输出对象（复用其 Payload 容量）。
          * @return 本次恰好集齐完整帧时返回真。
          */
-        [[nodiscard]] auto PushShardInto(std::span<const std::uint8_t> Packet, AssembledVideoFrame& Output)
+        [[nodiscard]] auto PushShardInto(std::span<const std::uint8_t> Packet, AssembledVideoFrame& Output,
+            std::uint64_t ArrivalUs = 0)
             -> bool;
+
+        /** @brief 收集超时未集齐分片的活跃槽位 NACK 位图，每槽仅触发一次选择性补发。 */
+        auto CollectNackRequests(std::uint64_t NowUs, std::uint64_t MinAgeUs,
+            std::vector<DirectNackRequest>& Out)
+            -> void;
 
         /** @brief 返回因无法凑齐而被新帧淘汰的丢帧总数。 */
         [[nodiscard]] auto DroppedFrames() const noexcept
@@ -269,6 +284,8 @@ namespace lr
             std::size_t ShardSize = 0;
             std::size_t Stride = 0;
             std::size_t ReceivedCount = 0;
+            std::uint64_t FirstSeenUs = 0;
+            bool NackSent = false;
             std::vector<std::uint8_t> Slab;
             std::array<bool, ReedSolomonFec::MaxDataShards + ReedSolomonFec::MaxParityShards> Present{};
         };

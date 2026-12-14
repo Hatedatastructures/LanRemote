@@ -342,6 +342,35 @@ try
         Check(Delivered && WeakOut.RecoveredByFec && WeakOut.Payload == Frame40K,
             "extreme 25% weak-network loss recovery failed");
     }
+    // 验证选择性 NACK 请求生成：丢弃超出 FEC 冗余的分片后，CollectNackRequests 精确上报缺失数据分片并补齐恢复。
+    {
+        DirectFragmenter NackFrag;
+        const auto TotalShards = NackFrag.Fragment(90001u, Frame40K, false, 1000u, 10u);
+        Check(TotalShards >= 10, "NACK test fragmentation failed");
+        DirectVideoReassembler NackReasm;
+        AssembledVideoFrame NackOut;
+        const std::size_t DropCount = 8; // 故意丢弃 8 片，远超 10% 冗余，仅靠 RS-FEC 无法恢复
+        for (std::size_t S = DropCount; S < TotalShards; ++S)
+        {
+            Check(!NackReasm.PushShardInto(NackFrag.PacketAt(S), NackOut, 100000ull),
+                "unexpected early assembly despite heavy shard drop");
+        }
+        std::vector<DirectNackRequest> Nacks;
+        NackReasm.CollectNackRequests(105000ull, 4000ull, Nacks);
+        Check(Nacks.size() == 1 && Nacks[0].FrameId == 90001u && (Nacks[0].MissingMask & 0xFFull) == 0xFFull,
+            "CollectNackRequests missing expected shard bitmask");
+        bool RecoveredAfterNack = false;
+        for (std::size_t S = 0; S < DropCount && !RecoveredAfterNack; ++S)
+        {
+            if ((Nacks[0].MissingMask & (std::uint64_t{1} << S)) != 0 &&
+                NackReasm.PushShardInto(NackFrag.PacketAt(S), NackOut, 106000ull))
+            {
+                RecoveredAfterNack = true;
+            }
+        }
+        Check(RecoveredAfterNack && NackOut.Payload == Frame40K,
+            "selective NACK shard retransmission did not reconstruct frame");
+    }
     Host.TrimMemory();
     Viewer.TrimMemory();
     const auto TrimmedMemBytes = Host.ReadStats().MemoryBytes;

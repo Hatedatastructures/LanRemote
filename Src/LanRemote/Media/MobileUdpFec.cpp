@@ -160,6 +160,51 @@ namespace lr::media
                     }
                 }
             }
+            else if (Kind == detail::UdpKindClientReliableInput &&
+                Payload.size() == 4u + InputPacket{}.size())
+            {
+                const std::uint32_t Seq = lr::detail::ReadBe32(Payload.data());
+                // 立即回送 4B Seq ACK，即便重复到达也要确认以终止客户端重传。
+                SendUdpControlOrAudio(detail::UdpKindInputAck, Payload.first(4));
+                bool IsFresh = false;
+                if (!UdpReliableInit_)
+                {
+                    UdpReliableInit_ = true;
+                    UdpReliableHighestSeq_ = Seq;
+                    UdpReliableMask_ = 1ull;
+                    IsFresh = true;
+                }
+                else
+                {
+                    const std::uint32_t Forward = Seq - UdpReliableHighestSeq_;
+                    if (Forward != 0 && Forward < 0x80000000u)
+                    {
+                        UdpReliableMask_ =
+                            Forward >= 64u ? 1ull : ((UdpReliableMask_ << Forward) | 1ull);
+                        UdpReliableHighestSeq_ = Seq;
+                        IsFresh = true;
+                    }
+                    else if (Forward != 0)
+                    {
+                        const std::uint32_t Back = UdpReliableHighestSeq_ - Seq;
+                        if (Back < 64u && (UdpReliableMask_ & (1ull << Back)) == 0)
+                        {
+                            UdpReliableMask_ |= (1ull << Back);
+                            IsFresh = true;
+                        }
+                    }
+                }
+                if (IsFresh)
+                {
+                    if (const auto Event = DecodeInput(Payload.subspan(4, InputPacket{}.size())))
+                    {
+                        if (Options_.OnInput)
+                        {
+                            Options_.OnInput(*Event);
+                        }
+                    }
+                }
+            }
             else if (Kind == detail::UdpKindClientPing && Payload.size() == 8)
             {
                 SendUdpControlOrAudio(detail::UdpKindPong, Payload);
@@ -179,7 +224,8 @@ namespace lr::media
             {
                 const std::uint32_t FrameId = lr::detail::ReadBe32(Payload.data());
                 const std::uint64_t MissingMask = lr::detail::ReadBe64(Payload.data() + 4);
-                RetransmitNackShards(FrameId, MissingMask);
+                const std::uint8_t SliceIdx = Payload.size() >= 13 ? Payload[12] : 0u;
+                RetransmitNackShards(FrameId, SliceIdx, MissingMask);
             }
             else if (Kind == detail::UdpKindClientFeedback && Payload.size() >= 10)
             {
@@ -211,7 +257,7 @@ namespace lr::media
     }
 
     auto MobileDirectHost::Impl::RetransmitNackShards(std::uint32_t FrameId,
-        std::uint64_t MissingMask)
+        std::uint8_t SliceIdx, std::uint64_t MissingMask)
         -> void
     {
         if (!UdpSocket_ || !UdpStrand_ || !UdpClientActive_.load(std::memory_order_acquire))
@@ -228,7 +274,7 @@ namespace lr::media
             std::scoped_lock Guard(UdpNackMutex_);
             for (const auto& Entry : UdpNackRing_)
             {
-                if (Entry.FrameId == FrameId)
+                if (Entry.FrameId == FrameId && Entry.SliceIdx == SliceIdx)
                 {
                     CachedShards = Entry.Shards;
                     break;
@@ -311,7 +357,7 @@ namespace lr::media
         }
         const std::size_t PlainLen = Header.size() + Payload.size();
         const std::size_t CipherLen = detail::AeadNonceSize + PlainLen + detail::AeadTagSize;
-        if (CipherLen > lr::ReedSolomonFec::MaxDataShards * detail::UdpMaxShardPayload)
+        if (CipherLen > detail::MaxUdpFrameSlices * detail::UdpMaxSliceBytes)
         {
             return false;
         }
@@ -362,94 +408,113 @@ namespace lr::media
                     return;
                 }
                 const std::size_t TotalLen = CipherFrame->size();
-                const std::size_t DataShards = std::clamp<std::size_t>(
-                    (TotalLen + detail::UdpMaxShardPayload - 1) / detail::UdpMaxShardPayload, 1u,
-                    lr::ReedSolomonFec::MaxDataShards);
-                const std::size_t ShardSize = (TotalLen + DataShards - 1) / DataShards;
-                const std::size_t ParityShards = std::clamp<std::size_t>(
-                    (DataShards * FecPct + 99u) / 100u, 1u, lr::ReedSolomonFec::MaxParityShards);
-
-                const std::size_t TotalShards = DataShards + ParityShards;
-                auto Shards = std::make_shared<std::vector<std::vector<std::uint8_t>>>();
-                Shards->resize(TotalShards);
-                std::vector<std::span<const std::uint8_t>> DataViews;
-                std::vector<std::span<std::uint8_t>> ParityViews;
-                DataViews.reserve(DataShards);
-                ParityViews.reserve(ParityShards);
-
-                for (std::size_t I = 0; I < TotalShards; ++I)
+                const std::size_t SliceCount = std::clamp<std::size_t>(
+                    (TotalLen + detail::UdpMaxSliceBytes - 1u) / detail::UdpMaxSliceBytes, 1u,
+                    detail::MaxUdpFrameSlices);
+                for (std::size_t SliceIdx = 0; SliceIdx < SliceCount; ++SliceIdx)
                 {
-                    auto& Pkt = (*Shards)[I];
-                    Pkt.assign(detail::UdpShardHeaderSize + ShardSize, 0);
-                    Pkt[0] = 'L';
-                    Pkt[1] = 'U';
-                    Pkt[2] = detail::UdpKindVideoShard;
-                    Pkt[3] =
-                        static_cast<std::uint8_t>((IsKey ? 1u : 0u) | (I >= DataShards ? 2u : 0u));
-                    lr::detail::WriteBe32(Pkt.data() + 4, FrameId);
-                    Pkt[8] = static_cast<std::uint8_t>(I);
-                    Pkt[9] = static_cast<std::uint8_t>(DataShards);
-                    Pkt[10] = static_cast<std::uint8_t>(ParityShards);
-                    Pkt[11] = 0;
-                    lr::detail::WriteBe32(Pkt.data() + 12, static_cast<std::uint32_t>(TotalLen));
-                    lr::detail::WriteBe32(Pkt.data() + 16, TsUs32);
-                    if (I < DataShards)
+                    const std::size_t SliceBegin = (TotalLen * SliceIdx) / SliceCount;
+                    const std::size_t SliceEnd = (TotalLen * (SliceIdx + 1u)) / SliceCount;
+                    const std::size_t SliceLen = SliceEnd - SliceBegin;
+                    if (SliceLen == 0)
                     {
-                        const std::size_t Offset = I * ShardSize;
-                        if (Offset < TotalLen)
-                        {
-                            const std::size_t CopyLen = std::min(ShardSize, TotalLen - Offset);
-                            std::memcpy(Pkt.data() + detail::UdpShardHeaderSize,
-                                CipherFrame->data() + Offset, CopyLen);
-                        }
-                        DataViews.emplace_back(Pkt.data() + detail::UdpShardHeaderSize, ShardSize);
+                        continue;
                     }
-                    else
+                    const std::size_t DataShards = std::clamp<std::size_t>(
+                        (SliceLen + detail::UdpMaxShardPayload - 1u) / detail::UdpMaxShardPayload, 1u,
+                        lr::ReedSolomonFec::MaxDataShards);
+                    const std::size_t ShardSize = (SliceLen + DataShards - 1u) / DataShards;
+                    const std::size_t ParityShards = std::clamp<std::size_t>(
+                        (DataShards * FecPct + 99u) / 100u, 1u, lr::ReedSolomonFec::MaxParityShards);
+                    const std::uint8_t SliceInfo = SliceCount > 1u
+                        ? static_cast<std::uint8_t>((SliceCount << 4) | (SliceIdx & 0x0Fu))
+                        : 0u;
+
+                    const std::size_t TotalShards = DataShards + ParityShards;
+                    auto Shards = std::make_shared<std::vector<std::vector<std::uint8_t>>>();
+                    Shards->resize(TotalShards);
+                    std::vector<std::span<const std::uint8_t>> DataViews;
+                    std::vector<std::span<std::uint8_t>> ParityViews;
+                    DataViews.reserve(DataShards);
+                    ParityViews.reserve(ParityShards);
+
+                    for (std::size_t I = 0; I < TotalShards; ++I)
                     {
-                        ParityViews.emplace_back(Pkt.data() + detail::UdpShardHeaderSize, ShardSize);
-                    }
-                }
-
-                const auto& Fec = lr::ReedSolomonFec::Cached(DataShards, ParityShards);
-                (void)Fec.Encode(DataViews, ParityViews);
-
-                // 为每个分片写入 64 位 SipHash-1-3 认证标签（覆盖头部前 20B + 分片载荷）
-                for (std::size_t I = 0; I < TotalShards; ++I)
-                {
-                    auto& Pkt = (*Shards)[I];
-                    std::uint64_t Mac =
-                        lr::SipHash13(K0, K1, std::span<const std::uint8_t>(Pkt.data(), 20));
-                    Mac ^= lr::SipHash13(K0 ^ 0x9E3779B97F4A7C15ull, K1,
-                        std::span<const std::uint8_t>(
-                            Pkt.data() + detail::UdpShardHeaderSize, ShardSize));
-                    lr::detail::WriteBe64(Pkt.data() + 20, Mac);
-                }
-
-                // 零拷贝共享存入 NACK 环形缓存供丢包选择性补发
-                std::shared_ptr<const std::vector<std::vector<std::uint8_t>>> ConstShards = Shards;
-                {
-                    std::scoped_lock Guard(Self->UdpNackMutex_);
-                    if (Self->UdpNackRing_.size() >= detail::UdpNackHistoryFrames)
-                    {
-                        Self->UdpNackRing_.erase(Self->UdpNackRing_.begin());
-                    }
-                    Self->UdpNackRing_.push_back(UdpFrameCacheEntry{FrameId, ConstShards});
-                }
-
-                // 3) 投递回 Boost.Asio 网络 strand 有序非阻塞发送
-                boost::asio::post(Strand,
-                    [Sock, Alive, Peer, ConstShards]()
-                    {
-                        if (!Alive->load(std::memory_order_acquire) || !Sock->is_open())
+                        auto& Pkt = (*Shards)[I];
+                        Pkt.assign(detail::UdpShardHeaderSize + ShardSize, 0);
+                        Pkt[0] = 'L';
+                        Pkt[1] = 'U';
+                        Pkt[2] = detail::UdpKindVideoShard;
+                        Pkt[3] = static_cast<std::uint8_t>(
+                            (IsKey ? 1u : 0u) | (I >= DataShards ? 2u : 0u));
+                        lr::detail::WriteBe32(Pkt.data() + 4, FrameId);
+                        Pkt[8] = static_cast<std::uint8_t>(I);
+                        Pkt[9] = static_cast<std::uint8_t>(DataShards);
+                        Pkt[10] = static_cast<std::uint8_t>(ParityShards);
+                        Pkt[11] = SliceInfo;
+                        lr::detail::WriteBe32(Pkt.data() + 12, static_cast<std::uint32_t>(SliceLen));
+                        lr::detail::WriteBe32(Pkt.data() + 16, TsUs32);
+                        if (I < DataShards)
                         {
-                            return;
+                            const std::size_t Offset = I * ShardSize;
+                            if (Offset < SliceLen)
+                            {
+                                const std::size_t CopyLen = std::min(ShardSize, SliceLen - Offset);
+                                std::memcpy(Pkt.data() + detail::UdpShardHeaderSize,
+                                    CipherFrame->data() + SliceBegin + Offset, CopyLen);
+                            }
+                            DataViews.emplace_back(
+                                Pkt.data() + detail::UdpShardHeaderSize, ShardSize);
                         }
-                        boost::system::error_code Ec;
-                        for (const auto& Pkt : *ConstShards)
+                        else
                         {
-                            Sock->send_to(boost::asio::buffer(Pkt), Peer, 0, Ec);
+                            ParityViews.emplace_back(
+                                Pkt.data() + detail::UdpShardHeaderSize, ShardSize);
                         }
-                    });
+                    }
+
+                    const auto& Fec = lr::ReedSolomonFec::Cached(DataShards, ParityShards);
+                    (void)Fec.Encode(DataViews, ParityViews);
+
+                    // 为每个分片写入 64 位 SipHash-1-3 认证标签（覆盖头部前 20B + 分片载荷）
+                    for (std::size_t I = 0; I < TotalShards; ++I)
+                    {
+                        auto& Pkt = (*Shards)[I];
+                        std::uint64_t Mac =
+                            lr::SipHash13(K0, K1, std::span<const std::uint8_t>(Pkt.data(), 20));
+                        Mac ^= lr::SipHash13(K0 ^ 0x9E3779B97F4A7C15ull, K1,
+                            std::span<const std::uint8_t>(
+                                Pkt.data() + detail::UdpShardHeaderSize, ShardSize));
+                        lr::detail::WriteBe64(Pkt.data() + 20, Mac);
+                    }
+
+                    // 零拷贝共享存入 NACK 环形缓存供丢包选择性补发
+                    std::shared_ptr<const std::vector<std::vector<std::uint8_t>>> ConstShards = Shards;
+                    {
+                        std::scoped_lock Guard(Self->UdpNackMutex_);
+                        if (Self->UdpNackRing_.size() >= detail::UdpNackHistoryFrames)
+                        {
+                            Self->UdpNackRing_.erase(Self->UdpNackRing_.begin());
+                        }
+                        Self->UdpNackRing_.push_back(UdpFrameCacheEntry{
+                            FrameId, static_cast<std::uint8_t>(SliceIdx), ConstShards});
+                    }
+
+                    // 3) 投递回 Boost.Asio 网络 strand 有序非阻塞发送
+                    boost::asio::post(Strand,
+                        [Sock, Alive, Peer, ConstShards]()
+                        {
+                            if (!Alive->load(std::memory_order_acquire) || !Sock->is_open())
+                            {
+                                return;
+                            }
+                            boost::system::error_code Ec;
+                            for (const auto& Pkt : *ConstShards)
+                            {
+                                Sock->send_to(boost::asio::buffer(Pkt), Peer, 0, Ec);
+                            }
+                        });
+                }
             });
         return true;
     }

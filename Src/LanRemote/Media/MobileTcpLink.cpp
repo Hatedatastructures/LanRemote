@@ -404,7 +404,7 @@ namespace lr::media
         OutSendUs = 0;
         OutUsedTcp = false;
         constexpr std::size_t MaxUdpCipherFrameBytes =
-            lr::ReedSolomonFec::MaxDataShards * detail::UdpMaxShardPayload;
+            detail::MaxUdpFrameSlices * detail::UdpMaxSliceBytes;
         const std::size_t CipherLen =
             detail::AeadNonceSize + VideoHeader.size() + Payload.size() + detail::AeadTagSize;
         if (UdpClientActive_.load(std::memory_order_acquire) && CipherLen <= MaxUdpCipherFrameBytes)

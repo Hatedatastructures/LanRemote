@@ -192,6 +192,10 @@ namespace lr::media
         [[nodiscard]] auto SendKeyframeRequest()
             -> bool;
 
+        /** @brief 检查超时未集齐的接收分片槽位并发送选择性 NACK 请求（传 0 自动按 RTT 计算阈值）。 */
+        [[nodiscard]] auto SendPendingNacks(std::uint64_t MinAgeUs = 0)
+            -> std::size_t;
+
         /** @brief 发送亚毫秒级单调微秒时间戳 Ping 探测包。 */
         [[nodiscard]] auto SendPing(std::uint64_t TimestampUs)
             -> bool;

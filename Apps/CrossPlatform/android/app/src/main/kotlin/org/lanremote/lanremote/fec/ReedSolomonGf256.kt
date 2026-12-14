@@ -11,6 +11,8 @@ internal class FecFrameSlot(
     val shardSize: Int,
     val isKey: Boolean,
     val createdNs: Long,
+    val sliceIdx: Int = 0,
+    val sliceCount: Int = 1,
 ) {
     val shards = arrayOfNulls<ByteArray>(dataShards + parityShards)
     var present = 0
@@ -175,14 +177,14 @@ internal object ReedSolomonGf256 {
         return slot.parityShards > 0 && reconstruct(slot.dataShards, slot.parityShards, slot.shards, slot.shardSize)
     }
 
-    /** 将 [slot] 的所有数据分片连续拼装进 [dst]，返回写入字节数；缺失分片返回 -1。 */
-    fun assembleDataShards(slot: FecFrameSlot, dst: ByteArray): Int {
+    /** 将 [slot] 的所有数据分片连续拼装进 [dst]（从 [dstOffset] 起），返回写入字节数；缺失分片返回 -1。 */
+    fun assembleDataShards(slot: FecFrameSlot, dst: ByteArray, dstOffset: Int = 0): Int {
         var written = 0
         for (i in 0 until slot.dataShards) {
             val shard = slot.shards[i] ?: return -1
             val take = minOf(shard.size, slot.frameBytes - written)
             if (take <= 0) break
-            System.arraycopy(shard, 0, dst, written, take)
+            System.arraycopy(shard, 0, dst, dstOffset + written, take)
             written += take
         }
         return written

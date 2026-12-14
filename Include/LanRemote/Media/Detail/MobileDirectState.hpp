@@ -5,6 +5,7 @@
  */
 
 #include <LanRemote/Media/MobileDirectHost.hpp>
+#include <LanRemote/Core/Fec.hpp>
 #include <LanRemote/Core/Detail/WireCodec.hpp>
 #include "AeadFrame.hpp"
 #include "WinThreadPolicy.hpp"
@@ -62,14 +63,18 @@ namespace lr::media
 
         // UDP + AVX2 RS-FEC 分片包头（28 字节）：
         // [0..1] "LU" | [2] Kind | [3] Flags(bit0=Key,bit1=Parity)
-        // [4..7] FrameId | [8] ShardIdx | [9] DataShards | [10] ParityShards | [11] Reserved
-        // [12..15] CipherFrameBytes | [16..19] TimestampUs | [20..27] SipHash-1-3(20B header + payload)
+        // [4..7] FrameId | [8] ShardIdx | [9] DataShards | [10] ParityShards | [11] SliceInfo(0=单切片, 否则高4位SliceCount|低4位SliceIdx)
+        // [12..15] SliceBytes | [16..19] TimestampUs | [20..27] SipHash-1-3(20B header + payload)
         inline constexpr std::size_t UdpShardHeaderSize = 28u;
         inline constexpr std::size_t UdpMaxShardPayload = 1320u;
+        inline constexpr std::size_t MaxUdpFrameSlices = 15u;
+        inline constexpr std::size_t UdpMaxSliceBytes =
+            lr::ReedSolomonFec::MaxDataShards * UdpMaxShardPayload;
         inline constexpr std::uint8_t UdpKindVideoShard = 1u;
         inline constexpr std::uint8_t UdpKindAudioAdpcm = 2u;
         inline constexpr std::uint8_t UdpKindPong = 3u;
         inline constexpr std::uint8_t UdpKindDisplayChanged = 4u;
+        inline constexpr std::uint8_t UdpKindInputAck = 5u;
         inline constexpr std::uint8_t UdpKindClientHello = 0x10u;
         inline constexpr std::uint8_t UdpKindClientInput = 0x11u;
         inline constexpr std::uint8_t UdpKindClientNack = 0x12u;
@@ -77,7 +82,8 @@ namespace lr::media
         inline constexpr std::uint8_t UdpKindClientPing = 0x14u;
         inline constexpr std::uint8_t UdpKindClientVoice = 0x15u;
         inline constexpr std::uint8_t UdpKindClientKeyframe = 0x16u;
-        inline constexpr std::size_t UdpNackHistoryFrames = 10u;
+        inline constexpr std::uint8_t UdpKindClientReliableInput = 0x17u;
+        inline constexpr std::size_t UdpNackHistoryFrames = 32u;
 
         inline constexpr unsigned AudioTargetRate = 48000u;
         inline constexpr std::size_t AudioChunkFrames = 480u; // 10ms @ 48kHz stereo: PCM 1920B -> IMA-ADPCM 485B
@@ -111,6 +117,7 @@ namespace lr::media
         struct UdpFrameCacheEntry
         {
             std::uint32_t FrameId = 0;
+            std::uint8_t SliceIdx = 0;
             std::shared_ptr<const std::vector<std::vector<std::uint8_t>>> Shards;
         };
 
@@ -175,7 +182,8 @@ namespace lr::media
             std::shared_ptr<std::atomic_bool> Alive) -> boost::asio::awaitable<void>;
 
         /** @brief 依据客户端 64-bit 缺片位图从环形缓存选择性补发 RS-FEC 分片。 */
-        auto RetransmitNackShards(std::uint32_t FrameId, std::uint64_t MissingMask) -> void;
+        auto RetransmitNackShards(std::uint32_t FrameId, std::uint8_t SliceIdx,
+            std::uint64_t MissingMask) -> void;
 
         /** @brief 发送经 SipHash-1-3 认证的 UDP 控制包或 10ms IMA-ADPCM 音频包。 */
         auto SendUdpControlOrAudio(std::uint8_t Kind, std::span<const std::uint8_t> Payload) -> void;
@@ -263,6 +271,9 @@ namespace lr::media
             nullptr, EVP_CIPHER_CTX_free};
         std::mutex UdpNackMutex_;
         std::vector<UdpFrameCacheEntry> UdpNackRing_;
+        bool UdpReliableInit_ = false;
+        std::uint32_t UdpReliableHighestSeq_ = 0;
+        std::uint64_t UdpReliableMask_ = 0;
 #ifdef _WIN32
         std::optional<ScopedHighResTimer> HighResTimer_;
         std::mutex SockMutex_;

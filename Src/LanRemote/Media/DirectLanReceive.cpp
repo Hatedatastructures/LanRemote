@@ -171,6 +171,12 @@ namespace lr::media
                 }
                 return false;
             }
+            if (Kind == DirectPacketKind::Nack && Plain.size() >= 16)
+            {
+                RetransmitNack(
+                    lr::detail::ReadBe32(Plain.data() + 4), lr::detail::ReadBe64(Plain.data() + 8));
+                return false;
+            }
             return OnPlaintext(Plain, false);
         }
         return false;
@@ -346,11 +352,14 @@ namespace lr::media
         -> bool
     {
         bool Delivered = false;
+        const auto NowUs = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch())
+                .count());
         State_->DrainDatagrams(MaxPackets,
             [&](std::span<const std::uint8_t> Plain, bool FrameLevelEncrypted) -> bool
             {
                 if (!Delivered && static_cast<DirectPacketKind>(Plain[2]) == DirectPacketKind::VideoShard &&
-                    State_->Reassembler_.PushShardInto(Plain, Output))
+                    State_->Reassembler_.PushShardInto(Plain, Output, NowUs))
                 {
                     if (FrameLevelEncrypted && !State_->DecryptWholeFrameInPlace(Output.Payload))
                     {
@@ -375,22 +384,26 @@ namespace lr::media
         -> PollResult
     {
         PollResult Result;
+        const auto NowUs = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch())
+                .count());
         State_->DrainDatagrams(MaxPackets,
             [&](std::span<const std::uint8_t> Plain, bool FrameLevelEncrypted) -> bool
             {
                 const auto Kind = static_cast<DirectPacketKind>(Plain[2]);
                 if (Kind == DirectPacketKind::VideoShard)
                 {
-                    if (auto Frame = State_->Reassembler_.PushShard(Plain))
+                    AssembledVideoFrame Frame;
+                    if (State_->Reassembler_.PushShardInto(Plain, Frame, NowUs))
                     {
-                        if (!FrameLevelEncrypted || State_->DecryptWholeFrameInPlace(Frame->Payload))
+                        if (!FrameLevelEncrypted || State_->DecryptWholeFrameInPlace(Frame.Payload))
                         {
-                            if (Frame->SliceCount > 1)
+                            if (Frame.SliceCount > 1)
                             {
-                                Frame->FrameId >>= 2;
+                                Frame.FrameId >>= 2;
                             }
                             ++State_->Stats_.VideoFramesDelivered;
-                            Result.VideoFrames.push_back(std::move(*Frame));
+                            Result.VideoFrames.push_back(std::move(Frame));
                         }
                     }
                 }

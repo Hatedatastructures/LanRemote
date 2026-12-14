@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstring>
 #include <stdexcept>
 #include <utility>
@@ -470,6 +471,10 @@ namespace lr::media
         State_->ApplyKey(Key, SenderDirection);
         State_->Reassembler_.Reset();
         State_->PointerTracker_.Reset();
+        for (auto& Slot : State_->SendNackRing_)
+        {
+            Slot.Valid = false;
+        }
     }
 
     auto DirectLanTransport::SendVideoFrame(std::uint32_t FrameId, std::span<const std::uint8_t> Payload,
@@ -517,7 +522,64 @@ namespace lr::media
             State_->StampFastShard(State_->Fragmenter_.PacketAt(I),
                 State_->BatchTxSlab_.data() + I * WireBytes);
         }
+        // 缓存预封装分片至 8 帧定长环，供突发丢包超出 RS-FEC 时 <20µs 选择性 NACK 补发（稳态 0 次堆分配）。
+        if (TotalBatchBytes <= 96u * 1024u)
+        {
+            auto& Cache = State_->SendNackRing_[State_->SendNackCursor_];
+            State_->SendNackCursor_ = (State_->SendNackCursor_ + 1u) % State_->SendNackRing_.size();
+            if (Cache.WireSlab.size() < TotalBatchBytes)
+            {
+                Cache.WireSlab.resize(TotalBatchBytes);
+            }
+            std::memcpy(Cache.WireSlab.data(), State_->BatchTxSlab_.data(), TotalBatchBytes);
+            Cache.FrameId = WireFrameId;
+            Cache.Count = Count;
+            Cache.WireBytes = WireBytes;
+            Cache.Valid = true;
+        }
         return State_->SendEncryptedBatch(Count, WireBytes);
+    }
+
+    auto DirectLanTransport::TransportState::RetransmitNack(
+        std::uint32_t FrameId, std::uint64_t MissingMask)
+        -> void
+    {
+#ifdef _WIN32
+        if (!HasPeer_ || MissingMask == 0 || Socket_ == INVALID_SOCKET)
+        {
+            return;
+        }
+        for (const auto& Slot : SendNackRing_)
+        {
+            if (!Slot.Valid || Slot.FrameId != FrameId || Slot.WireBytes == 0)
+            {
+                continue;
+            }
+            const std::size_t Limit = std::min<std::size_t>(Slot.Count, 64u);
+            std::size_t SentBurst = 0;
+            for (std::size_t I = 0; I < Limit && SentBurst < 16u; ++I)
+            {
+                if ((MissingMask & (std::uint64_t{1} << I)) == 0)
+                {
+                    continue;
+                }
+                const auto* Ptr = Slot.WireSlab.data() + I * Slot.WireBytes;
+                const int Sent = sendto(Socket_, reinterpret_cast<const char*>(Ptr),
+                    static_cast<int>(Slot.WireBytes), 0,
+                    reinterpret_cast<const sockaddr*>(&PeerAddr_), sizeof(PeerAddr_));
+                if (Sent == static_cast<int>(Slot.WireBytes))
+                {
+                    ++SentBurst;
+                    ++Stats_.PacketsSent;
+                    BytesSent_ += Slot.WireBytes;
+                }
+            }
+            return;
+        }
+#else
+        (void)FrameId;
+        (void)MissingMask;
+#endif
     }
 
     auto DirectLanTransport::SendFastInput(const FastInputDatagram& Datagram)
@@ -573,6 +635,43 @@ namespace lr::media
                 Slab->shrink_to_fit();
             }
         }
+        for (auto& Slot : State_->SendNackRing_)
+        {
+            Slot.Valid = false;
+            Slot.WireSlab.clear();
+            Slot.WireSlab.shrink_to_fit();
+        }
+    }
+
+    auto DirectLanTransport::SendPendingNacks(std::uint64_t MinAgeUs)
+        -> std::size_t
+    {
+        const auto NowUs = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch())
+                .count());
+        const auto ThresholdUs = MinAgeUs != 0
+            ? MinAgeUs
+            : std::clamp<std::uint64_t>(State_->LastRttMs_ > 0.0
+                      ? static_cast<std::uint64_t>(State_->LastRttMs_ * 1500.0 + 2500.0)
+                      : 4500ull,
+                  3500ull, 18000ull);
+        State_->Reassembler_.CollectNackRequests(NowUs, ThresholdUs, State_->NackScratch_);
+        std::size_t SentCount = 0;
+        for (const auto& Req : State_->NackScratch_)
+        {
+            std::array<std::uint8_t, 16> Packet{};
+            Packet[0] = 'L';
+            Packet[1] = 'R';
+            Packet[2] = static_cast<std::uint8_t>(DirectPacketKind::Nack);
+            Packet[3] = 0;
+            lr::detail::WriteBe32(Packet.data() + 4, Req.FrameId);
+            lr::detail::WriteBe64(Packet.data() + 8, Req.MissingMask);
+            if (State_->SendEncrypted(Packet))
+            {
+                ++SentCount;
+            }
+        }
+        return SentCount;
     }
 
     auto DirectLanTransport::SendKeyframeRequest()

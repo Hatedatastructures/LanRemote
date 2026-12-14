@@ -85,6 +85,10 @@ namespace lr::media
         auto SendEncryptedBatch(std::size_t SegmentCount, std::size_t SegmentBytes)
             -> std::size_t;
 
+        /** @brief 根据对端 NACK 位图从预封装环形缓存直接零拷贝重传缺失分片。 */
+        auto RetransmitNack(std::uint32_t FrameId, std::uint64_t MissingMask)
+            -> void;
+
         /** @brief 解密并校验单包 AEAD 数据报，明文写入 PlainScratch_。 */
         auto DecryptPacket(std::span<const std::uint8_t> Wire, std::size_t& PlainLen) noexcept
             -> bool;
@@ -130,6 +134,18 @@ namespace lr::media
         std::array<std::uint8_t, detail::DirectLanMaxDatagramSize> SendScratch_{};
         std::array<std::uint8_t, detail::DirectLanMaxDatagramSize> RecvScratch_{};
         std::array<std::uint8_t, detail::DirectLanMaxDatagramSize> PlainScratch_{};
+        struct NackCacheSlot
+        {
+            std::uint32_t FrameId = 0;
+            std::size_t Count = 0;
+            std::size_t WireBytes = 0;
+            bool Valid = false;
+            std::vector<std::uint8_t> WireSlab;
+        };
+
+        std::array<NackCacheSlot, 8> SendNackRing_{};
+        std::size_t SendNackCursor_ = 0;
+        std::vector<DirectNackRequest> NackScratch_;
         DirectVideoReassembler Reassembler_;
         CumulativePointerTracker PointerTracker_;
         NetworkAdaptationController Adaptation_{500, 50000, 20000, StreamProfile::Auto};
