@@ -145,7 +145,13 @@ namespace lr::media
                     std::scoped_lock Guard(UdpPeerMutex_);
                     UdpPeerEndpoint_ = Sender;
                 }
-                UdpClientActive_.store(true, std::memory_order_release);
+                // 首次从 TCP 切入 UDP 时先置位 UdpNeedFirstKey_ 再激活 UDP，确保 UDP 首帧必为完整 IDR，
+                // 彻底杜绝首帧前的孤立 P 帧抢跑导致解码器花屏。
+                if (!UdpClientActive_.load(std::memory_order_acquire))
+                {
+                    UdpNeedFirstKey_.store(true, std::memory_order_release);
+                    UdpClientActive_.store(true, std::memory_order_release);
+                }
                 UdpForceKeyPending_.store(true, std::memory_order_release);
                 // 回发 Pong 确认 UDP+FEC 通道握手成功
                 SendUdpControlOrAudio(detail::UdpKindPong, Payload);
@@ -229,27 +235,39 @@ namespace lr::media
             }
             else if (Kind == detail::UdpKindClientFeedback && Payload.size() >= 10)
             {
-                // [RttUs(4) + LossPermille(2) + RxKbps(4)] -> 自适应 RS-FEC 冗余度与动态码率平滑升降
+                // [RttUs(4) + LossPermille(2) + RxKbps(4)] -> 自适应 RS-FEC 冗余度与防抖动态码率控制
                 const std::uint32_t RttUs = lr::detail::ReadBe32(Payload.data());
                 const std::uint16_t LossPermille = lr::detail::ReadBe16(Payload.data() + 4);
+                const std::uint32_t RxKbps = lr::detail::ReadBe32(Payload.data() + 6);
                 const unsigned TargetFec = LossPermille == 0
                     ? 8u
-                    : std::clamp<unsigned>(10u + (LossPermille / 8u), 12u, 40u);
+                    : std::clamp<unsigned>(12u + (LossPermille / 6u), 14u, 45u);
                 AdaptiveFecPercent_.store(TargetFec, std::memory_order_relaxed);
                 const unsigned Cur = CurrentBitrateKbps_.load(std::memory_order_relaxed);
                 const unsigned Target = TargetBitrateKbps_.load(std::memory_order_relaxed);
-                if (LossPermille >= 25u || RttUs > 25000u)
+                if (FullBitrate_.load(std::memory_order_acquire))
                 {
-                    const unsigned Floor = std::min(6000u, Target);
+                    if (Cur < Target)
+                    {
+                        UdpPendingBitrateKbps_.store(Target, std::memory_order_release);
+                    }
+                    continue;
+                }
+                // 避免低流量偶发无线丢包将码率误杀至 6Mbps 导致拖拽瞬间糊屏：
+                // 仅在 RTT 真实膨胀（>25ms）或高吞吐持续丢包（>=3% 且 >=25Mbps）时温和降码率，并保留 20Mbps 局域网软底线。
+                if (RttUs > 25000u || (LossPermille >= 30u && RxKbps >= 25000u))
+                {
+                    const unsigned Floor =
+                        RttUs > 25000u ? std::min(8000u, Target) : std::min(20000u, Target);
                     const unsigned Next = std::max(Floor, (Cur * 85u) / 100u);
                     if (Next < Cur)
                     {
                         UdpPendingBitrateKbps_.store(Next, std::memory_order_release);
                     }
                 }
-                else if (LossPermille == 0 && RttUs < 8000u && Cur < Target)
+                else if (LossPermille == 0 && RttUs < 10000u && Cur < Target)
                 {
-                    const unsigned Next = std::min(Target, Cur + std::max(1500u, Cur / 10u));
+                    const unsigned Next = std::min(Target, Cur + std::max(3000u, Cur / 8u));
                     UdpPendingBitrateKbps_.store(Next, std::memory_order_release);
                 }
             }
@@ -500,13 +518,23 @@ namespace lr::media
                             FrameId, static_cast<std::uint8_t>(SliceIdx), ConstShards});
                     }
 
-                    // 3) 投递回 Boost.Asio 网络 strand 有序非阻塞发送
+                    // 3) 投递回 Boost.Asio 网络 strand 有序非阻塞发送；超大多切片关键帧施加轻微微平滑，避免突发撑爆 Wi-Fi AP 队列
+                    const bool PaceMultiSlice = SliceCount >= 3u && SliceIdx > 0u;
                     boost::asio::post(Strand,
-                        [Sock, Alive, Peer, ConstShards]()
+                        [Sock, Alive, Peer, ConstShards, PaceMultiSlice]()
                         {
                             if (!Alive->load(std::memory_order_acquire) || !Sock->is_open())
                             {
                                 return;
+                            }
+                            if (PaceMultiSlice)
+                            {
+                                const auto TargetTime =
+                                    std::chrono::steady_clock::now() + std::chrono::microseconds(200);
+                                while (std::chrono::steady_clock::now() < TargetTime)
+                                {
+                                    std::this_thread::yield();
+                                }
                             }
                             boost::system::error_code Ec;
                             for (const auto& Pkt : *ConstShards)

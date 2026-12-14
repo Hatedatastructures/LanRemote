@@ -70,6 +70,12 @@ extension _DesktopWebSession on _MobileDesktopPageState {
                   (SavedBitrate >= 2000 && SavedBitrate <= 500000))) {
             _BitrateKbps = SavedBitrate;
           }
+          if (Stored['perfFullFps'] is bool) {
+            _PerfFullFps = Stored['perfFullFps'] as bool;
+          }
+          if (Stored['perfFullBitrate'] is bool) {
+            _PerfFullBitrate = Stored['perfFullBitrate'] as bool;
+          }
           if (Stored['preferHevc'] is bool) {
             _PreferHevc = Stored['preferHevc'] as bool;
           }

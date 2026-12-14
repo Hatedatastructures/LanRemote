@@ -52,6 +52,7 @@ namespace lr::media
         [[nodiscard]] auto IsHdr10() const noexcept -> bool;
 
         void SetBitrateKbps(unsigned Kbps);
+        void SetStreamPerformance(bool FullFps, bool FullBitrate);
         void ForceKeyframe();
         void SwitchMonitor(std::uintptr_t Monitor, unsigned Width, unsigned Height, unsigned DisplayId);
         void Close();

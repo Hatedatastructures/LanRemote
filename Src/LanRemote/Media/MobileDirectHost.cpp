@@ -30,22 +30,25 @@ namespace lr::media
         [[nodiscard]] auto ComputeNvencVbvKbits(unsigned Kbps, unsigned Fps) noexcept
             -> unsigned
         {
-            // 单帧紧致 VBV（上限 20000 kbits 完整覆盖 500 Mbps @ 30/60/120/144fps 无码率瓶颈）
+            // 3 帧弹性 VBV 缓冲（下限 1500 kbits、上限 24000 kbits），
+            // 彻底避免窗口拖拽/快速滚动瞬间 VBV 撞顶引发 QP 暴涨糊屏，同时保持超低端到端延迟。
             const unsigned ClampedFps = std::clamp(Fps, 30u, 144u);
-            return std::clamp(Kbps / ClampedFps, 128u, 20000u);
+            return std::clamp((Kbps * 3u) / ClampedFps, 1500u, 24000u);
         }
 
-        [[nodiscard]] auto FormatNvencElement(const char* ElementName, unsigned Kbps, unsigned Fps)
+        [[nodiscard]] auto FormatNvencElement(const char* ElementName, unsigned Kbps, unsigned Fps,
+            bool FullBitrate)
             -> std::string
         {
-            // 限顶低延迟 VBR（rc-mode=vbr + max-bitrate）：静止/常规画面仅发 1~10 KB（<0.2ms 空口），
-            // 彻底消除 CBR 恒定填充撑爆 Wi-Fi 队列导致的 10~30ms 延迟膨胀。
+            // 默认限顶低延迟 VBR（rc-mode=vbr + qp-max-i=28/qp-max-p=30）：静止省流且拖拽绝不糊屏；
+            // 开启「码率实时打满」时热切 rc-mode=cbr，保持满码率无波动输出。
             const unsigned VbvKbits = ComputeNvencVbvKbits(Kbps, Fps);
             return std::string(ElementName) +
-                " name=encoder preset=p1 tune=ultra-low-latency rc-mode=vbr "
-                "multi-pass=disabled spatial-aq=false temporal-aq=false strict-gop=true "
+                " name=encoder preset=p1 tune=ultra-low-latency rc-mode=" +
+                (FullBitrate ? "cbr" : "vbr") +
+                " multi-pass=disabled spatial-aq=false temporal-aq=false strict-gop=true "
                 "zerolatency=true bframes=0 gop-size=-1 repeat-sequence-header=true aud=false "
-                "bitrate=" +
+                "qp-max-i=28 qp-max-p=30 bitrate=" +
                 std::to_string(Kbps) + " max-bitrate=" + std::to_string(Kbps) +
                 " vbv-buffer-size=" + std::to_string(VbvKbits);
         }
@@ -214,9 +217,10 @@ namespace lr::media
             "/1,pixel-aspect-ratio=1/1 ! queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 "
             "leaky=downstream ! ";
 
+        const bool FullBitrate = FullBitrate_.load(std::memory_order_acquire);
         if (HasNvencHevc)
         {
-            Desc += FormatNvencElement("nvd3d11h265enc", Kbps, Fps) +
+            Desc += FormatNvencElement("nvd3d11h265enc", Kbps, Fps, FullBitrate) +
                 (Hdr10 ? " ! video/x-h265,stream-format=byte-stream,alignment=au,profile=main-10 ! "
                        : " ! video/x-h265,stream-format=byte-stream,alignment=au ! ");
             Codec_ = "h265";
@@ -224,7 +228,7 @@ namespace lr::media
         }
         else if (HasNvencAvc)
         {
-            Desc += FormatNvencElement("nvd3d11h264enc", Kbps, Fps) +
+            Desc += FormatNvencElement("nvd3d11h264enc", Kbps, Fps, FullBitrate) +
                 " ! video/x-h264,stream-format=byte-stream,alignment=au ! ";
             Codec_ = "h264";
             Backend_ = CaptureTag + " / NVENC H.264";
@@ -279,6 +283,7 @@ namespace lr::media
                 HasLuid && Luid ? std::optional<std::int64_t>(Luid) : std::nullopt, Options_.Video,
                 Options_.CaptureHdr ? std::optional(Options_.SdrWhiteNits) : std::nullopt);
             NativeCapture_->SetCursorCapture(true);
+            NativeCapture_->SetConstantFps(FullFps_.load(std::memory_order_acquire));
             if (!Options_.CaptureHdr && NativeCapture_->UsesDxgiDirtyRects())
             {
                 Backend_ = std::string("DXGI DirtyRect / ") +
@@ -368,6 +373,35 @@ namespace lr::media
         const unsigned Clamped = std::clamp(Kbps, 2000u, 500000u);
         TargetBitrateKbps_.store(Clamped, std::memory_order_relaxed);
         ApplyEncoderBitrate(Clamped, true);
+    }
+
+    auto MobileDirectHost::Impl::SetStreamPerformance(bool FullFps, bool FullBitrate)
+        -> void
+    {
+        FullFps_.store(FullFps, std::memory_order_release);
+        FullBitrate_.store(FullBitrate, std::memory_order_release);
+        {
+            std::scoped_lock Lock(ForceKeyMutex_);
+#ifdef _WIN32
+            if (NativeCapture_)
+            {
+                NativeCapture_->SetConstantFps(FullFps);
+            }
+#endif
+            if (Encoder_ && UsesNvenc_ && !Stopping_.load())
+            {
+                if (g_object_class_find_property(G_OBJECT_GET_CLASS(Encoder_), "rc-mode") != nullptr)
+                {
+                    gst_util_set_object_arg(G_OBJECT(Encoder_), "rc-mode",
+                        FullBitrate ? "cbr" : "vbr");
+                }
+            }
+        }
+        if (FullBitrate)
+        {
+            const unsigned Target = TargetBitrateKbps_.load(std::memory_order_relaxed);
+            ApplyEncoderBitrate(Target, false);
+        }
     }
 
     auto MobileDirectHost::Impl::ForceKeyframe()
@@ -713,6 +747,11 @@ namespace lr::media
     void MobileDirectHost::SetBitrateKbps(unsigned Kbps)
     {
         State_->SetBitrateKbps(Kbps);
+    }
+
+    void MobileDirectHost::SetStreamPerformance(bool FullFps, bool FullBitrate)
+    {
+        State_->SetStreamPerformance(FullFps, FullBitrate);
     }
 
     void MobileDirectHost::ForceKeyframe()

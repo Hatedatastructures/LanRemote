@@ -55,6 +55,8 @@ internal class MediaCodecVideoDecoder(
     private val WaitForKeyframe = AtomicBoolean(true)
     private val LastKeyRequestNs = AtomicLong(0L)
     private val ProducerReleased = AtomicBoolean(false)
+    // 严格单调时间戳防乱序：TCP 切入 UDP 瞬间或超大帧回退时，绝不将晚到的旧帧喂入 MediaCodec 造成花屏
+    private var LastEnqueuedPtsUs: Long = -1L
 
     @Volatile private var Codec: MediaCodec? = null
     @Volatile private var FeedThread: Thread? = null
@@ -183,6 +185,9 @@ internal class MediaCodecVideoDecoder(
         if (AuLen <= 0) return
         var NeedRecoveryKey = false
         synchronized(VideoQueueLock) {
+            if (LastEnqueuedPtsUs >= 0L && PtsUs <= LastEnqueuedPtsUs) {
+                return
+            }
             if (WaitForKeyframe.get()) {
                 if (!IsKey) {
                     Telemetry.RecordDropped()
@@ -198,12 +203,16 @@ internal class MediaCodecVideoDecoder(
                 if (!VideoQueue.offer(Pkt)) {
                     RecycleVideoBuffer(Pooled)
                     NeedRecoveryKey = true
+                } else {
+                    LastEnqueuedPtsUs = PtsUs
                 }
             } else if (!VideoQueue.offer(Pkt)) {
                 RecycleVideoBuffer(Pooled)
                 DrainVideoQueueLocked(CountDropped = true)
                 Telemetry.RecordDropped()
                 NeedRecoveryKey = true
+            } else {
+                LastEnqueuedPtsUs = PtsUs
             }
         }
         if (NeedRecoveryKey) RequestRecoveryKeyframe()

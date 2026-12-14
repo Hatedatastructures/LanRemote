@@ -227,6 +227,8 @@ extension _DesktopNativeSession on _MobileDesktopPageState {
                   Codec: NativeCodec,
                   AudioEnabled: _HostAudioEnabled,
                   Hdr: NativeHdr,
+                  FullFps: _PerfFullFps,
+                  FullBitrate: _PerfFullBitrate,
                   Generation: Epoch,
                 );
               } finally {

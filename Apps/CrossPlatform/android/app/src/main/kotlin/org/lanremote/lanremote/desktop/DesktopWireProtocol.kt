@@ -30,6 +30,7 @@ internal object DesktopWireProtocol {
     const val MsgDisplayChanged: Byte = 0x08
     const val MsgAudioAdpcm: Byte = 0x09
     const val MsgVoiceUplink: Byte = 0x0A
+    const val MsgStreamPerf: Byte = 0x0E
 
     const val MaxFrameBytes = 8 * 1024 * 1024
     const val VideoHeaderBytes = 10
@@ -88,6 +89,9 @@ internal object DesktopWireProtocol {
 
     fun EncodeAudioToggle(Enabled: Boolean): ByteArray =
         byteArrayOf(MsgAudioToggle, if (Enabled) 1 else 0)
+
+    fun EncodeStreamPerf(FullFps: Boolean, FullBitrate: Boolean): ByteArray =
+        byteArrayOf(MsgStreamPerf, ((if (FullFps) 1 else 0) or (if (FullBitrate) 2 else 0)).toByte())
 
     fun EncodeRequestKeyframe(): ByteArray = byteArrayOf(MsgRequestKeyframe)
 

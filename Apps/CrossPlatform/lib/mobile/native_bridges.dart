@@ -112,6 +112,8 @@ final class NativeDesktopBridge {
     String Codec = 'h264',
     bool AudioEnabled = true,
     bool Hdr = false,
+    bool FullFps = false,
+    bool FullBitrate = false,
   }) async {
     final Reply = await _Channel.invokeMapMethod<String, dynamic>('start', {
       'host': Host,
@@ -124,6 +126,8 @@ final class NativeDesktopBridge {
       'codec': Codec,
       'audioEnabled': AudioEnabled,
       'hdr': Hdr,
+      'fullFps': FullFps,
+      'fullBitrate': FullBitrate,
       'generation': Generation,
     });
     final Id = (Reply?['textureId'] as num?)?.toInt();
@@ -147,6 +151,21 @@ final class NativeDesktopBridge {
     unawaited(
       _Channel
           .invokeMethod<bool>('setBitrate', {'kbps': Kbps})
+          .catchError((Object _) => false),
+    );
+  }
+
+  static void SetStreamPerformance({
+    required bool FullFps,
+    required bool FullBitrate,
+  }) {
+    if (!Platform.isAndroid) return;
+    unawaited(
+      _Channel
+          .invokeMethod<bool>('setStreamPerformance', {
+            'fullFps': FullFps,
+            'fullBitrate': FullBitrate,
+          })
           .catchError((Object _) => false),
     );
   }

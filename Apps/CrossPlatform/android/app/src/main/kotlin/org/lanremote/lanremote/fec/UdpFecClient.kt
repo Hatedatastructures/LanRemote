@@ -63,6 +63,11 @@ internal class UdpFecClient(
     private val running = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
     val active = AtomicBoolean(false)
+    // 严格关键帧门控：任何 P 帧缺号、超时、槽淘汰或 FEC/GCM 解密失败均立即锁门并请求瞬发 IDR，
+    // 严禁向无限 GOP 的 MediaCodec 喂入失步 P 帧，彻底杜绝花屏。
+    private val awaitingKeyframe = AtomicBoolean(true)
+    private val lastKeyReqNs = AtomicLong(0L)
+    private var computeAwaitingKey = true
     private val rxBytesWindow = AtomicLong(0)
     private val lostShardsWindow = AtomicInteger(0)
     private val totalShardsWindow = AtomicInteger(0)
@@ -193,6 +198,14 @@ internal class UdpFecClient(
         if (active.get()) sendControl(KindClientKeyframe, ByteArray(0))
     }
 
+    private fun triggerKeyframeRecovery(nowNs: Long = System.nanoTime()) {
+        awaitingKeyframe.set(true)
+        val prev = lastKeyReqNs.get()
+        if (nowNs - prev >= 80_000_000L && lastKeyReqNs.compareAndSet(prev, nowNs)) {
+            requestKeyframe()
+        }
+    }
+
     private fun runFeedbackLoop() {
         val pingPayload = ByteArray(8)
         val fbPayload = ByteArray(10)
@@ -233,7 +246,7 @@ internal class UdpFecClient(
                 val nowNs = System.nanoTime()
                 lastNackCheckNs = nowNs
                 lastRetryCheckNs = nowNs
-                checkPendingNacks(slots)
+                checkPendingNacks(slots, lastDeliveredFrame)
                 retransmitPendingInputs(nowNs)
                 continue
             } catch (_: Throwable) {
@@ -263,7 +276,7 @@ internal class UdpFecClient(
                         val nowNs = System.nanoTime()
                         if (nowNs - lastNackCheckNs >= 4_000_000L) {
                             lastNackCheckNs = nowNs
-                            checkPendingNacks(slots)
+                            checkPendingNacks(slots, lastDeliveredFrame)
                         }
                     }
                 }
@@ -274,6 +287,57 @@ internal class UdpFecClient(
                 retransmitPendingInputs(nowNs)
             }
         }
+    }
+
+    private fun isFrameComplete(
+        slots: LinkedHashMap<Long, FecFrameSlot>, frameId: Int, sliceCount: Int,
+    ): Boolean {
+        for (idx in 0 until sliceCount) {
+            val sibling = slots[slotKey(frameId, idx)]
+            if (sibling == null || !sibling.completed) return false
+        }
+        return true
+    }
+
+    private fun purgeNonKeySlots(slots: LinkedHashMap<Long, FecFrameSlot>) {
+        val iter = slots.entries.iterator()
+        while (iter.hasNext()) {
+            val s = iter.next().value
+            if (!s.isKey) {
+                if (!s.completed) lostShardsWindow.addAndGet(s.missingDataCount())
+                iter.remove()
+            }
+        }
+    }
+
+    private fun dispatchCompletedFrame(
+        slots: LinkedHashMap<Long, FecFrameSlot>, frameId: Int, sliceCount: Int,
+    ): Boolean {
+        if (!isFrameComplete(slots, frameId, sliceCount)) return false
+        if (sliceCount > 1) {
+            val ordered = Array(sliceCount) { idx -> slots[slotKey(frameId, idx)]!! }
+            for (idx in 0 until sliceCount) slots.remove(slotKey(frameId, idx))
+            runCatching { computePool.execute { deliverMultiSliceOnCompute(ordered) } }
+        } else {
+            val slot = slots.remove(slotKey(frameId, 0)) ?: return false
+            runCatching { computePool.execute { deliverSlotOnCompute(slot) } }
+        }
+        return true
+    }
+
+    /** 按严格 frameId 连续序号顺序冲刷重排缓存中已就绪的后续帧（避免乱序或跳帧喂入解码器）。 */
+    private fun flushContiguousReady(
+        slots: LinkedHashMap<Long, FecFrameSlot>, startDelivered: Int,
+    ): Int {
+        var delivered = startDelivered
+        while (!awaitingKeyframe.get()) {
+            val nextId = delivered + 1
+            val head = slots[slotKey(nextId, 0)] ?: break
+            if (!isFrameComplete(slots, nextId, head.sliceCount)) break
+            if (!dispatchCompletedFrame(slots, nextId, head.sliceCount)) break
+            delivered = nextId
+        }
+        return delivered
     }
 
     /** 返回新交付帧号；返回 -2 表示分片已入槽待收齐（可触发 NACK 检查）；其余返回 [lastDeliveredFrame]。 */
@@ -291,6 +355,7 @@ internal class UdpFecClient(
         val sliceCount = if (sliceInfo == 0) 1 else ((sliceInfo ushr 4) and 0x0F)
         val sliceIdx = if (sliceInfo == 0) 0 else (sliceInfo and 0x0F)
         val sliceBytes = SipHash13.readBe32(buf, 12)
+        val isKey = (buf[3].toInt() and 1) != 0
         val minSliceBytes = if (sliceCount == 1) 29 else 1
         if (sliceCount < 1 || sliceCount > 15 || sliceIdx >= sliceCount ||
             dataShards <= 0 || shardIdx >= dataShards + parityShards ||
@@ -298,64 +363,94 @@ internal class UdpFecClient(
         ) {
             return lastDeliveredFrame
         }
+        // 等待关键帧恢复期间直接丢弃无用 P 帧，避免浪费 FEC 槽位并持续节流请求 IDR
+        if (awaitingKeyframe.get() && !isKey) {
+            triggerKeyframeRecovery()
+            return lastDeliveredFrame
+        }
         totalShardsWindow.incrementAndGet()
         val key = slotKey(frameId, sliceIdx)
+        val nowNs = System.nanoTime()
         val slot = slots[key] ?: run {
             while (slots.size >= 36) {
-                slots.remove(slots.keys.first())?.takeIf { !it.completed }?.let { lostShardsWindow.addAndGet(it.missingDataCount()) }
+                val evicted = slots.remove(slots.keys.first())
+                if (evicted != null && !evicted.completed) {
+                    lostShardsWindow.addAndGet(evicted.missingDataCount())
+                    triggerKeyframeRecovery(nowNs)
+                }
             }
+            if (awaitingKeyframe.get() && !isKey) return lastDeliveredFrame
             FecFrameSlot(
                 frameId, dataShards, parityShards, sliceBytes, shardSize,
-                (buf[3].toInt() and 1) != 0, System.nanoTime(), sliceIdx, sliceCount,
+                isKey, nowNs, sliceIdx, sliceCount,
             ).also { slots[key] = it }
         }
         if (!slot.insertShard(shardIdx, buf, HeaderSize)) return lastDeliveredFrame
         if (slot.present < slot.dataShards) return -2
-        // 若存在尚未收齐的更早关键帧，禁止后续 P 帧提前推进 lastDeliveredFrame 扼杀该关键帧
-        if (!slot.isKey && slots.values.any { it.isKey && !it.completed && it.frameId < frameId }) return lastDeliveredFrame
         slot.completed = true
-        if (sliceCount > 1) {
-            for (idx in 0 until sliceCount) {
-                val sibling = slots[slotKey(frameId, idx)]
-                if (sibling == null || !sibling.completed) return -2
-            }
-            val ordered = Array(sliceCount) { idx -> slots[slotKey(frameId, idx)]!! }
-            val newDelivered = maxOf(lastDeliveredFrame, frameId)
+        if (!isFrameComplete(slots, frameId, sliceCount)) return -2
+
+        if (isKey) {
+            // 完整关键帧到达：解除门控、清理更早旧帧、交付关键帧并冲刷后续连续就绪帧
+            awaitingKeyframe.set(false)
             val iter = slots.entries.iterator()
             while (iter.hasNext()) {
                 val entry = iter.next()
-                if (entry.value.frameId <= newDelivered) {
+                if (entry.value.frameId < frameId) {
                     if (!entry.value.completed) lostShardsWindow.addAndGet(entry.value.missingDataCount())
                     iter.remove()
                 }
             }
-            runCatching { computePool.execute { deliverMultiSliceOnCompute(ordered) } }
-            return newDelivered
+            if (!dispatchCompletedFrame(slots, frameId, sliceCount)) return lastDeliveredFrame
+            return flushContiguousReady(slots, maxOf(lastDeliveredFrame, frameId))
         }
-        val newDelivered = maxOf(lastDeliveredFrame, frameId)
-        val iter = slots.entries.iterator()
-        while (iter.hasNext()) {
-            val entry = iter.next()
-            if (entry.value.frameId <= newDelivered) {
-                if (entry.value !== slot && !entry.value.completed) lostShardsWindow.addAndGet(entry.value.missingDataCount())
-                iter.remove()
+
+        if (awaitingKeyframe.get()) {
+            purgeNonKeySlots(slots)
+            triggerKeyframeRecovery(nowNs)
+            return lastDeliveredFrame
+        }
+
+        if (lastDeliveredFrame >= 0 && frameId != lastDeliveredFrame + 1) {
+            // 仅当前驱帧 (lastDeliveredFrame + 1) 仍在 25ms 重排窗口内活跃拼装时暂存本帧，
+            // 一旦确认前驱缺失或超窗，立即锁门请求 IDR，绝不允许跳帧喂入 MediaCodec 造成永久花屏！
+            val expectedPrev = lastDeliveredFrame + 1
+            val prevInFlight = slots.values.any {
+                it.frameId == expectedPrev && (nowNs - it.createdNs) < 25_000_000L
             }
+            if (prevInFlight && frameId - lastDeliveredFrame <= 4) {
+                return -2
+            }
+            purgeNonKeySlots(slots)
+            triggerKeyframeRecovery(nowNs)
+            return lastDeliveredFrame
         }
-        // 将 RS-FEC 擦除重建与 AES-256-GCM 整帧解密卸载至有序 ComputePool，网络收包线程零阻塞！
-        runCatching { computePool.execute { deliverSlotOnCompute(slot) } }
-        return newDelivered
+
+        if (!dispatchCompletedFrame(slots, frameId, sliceCount)) return lastDeliveredFrame
+        return flushContiguousReady(slots, maxOf(lastDeliveredFrame, frameId))
     }
 
-    private fun checkPendingNacks(slots: LinkedHashMap<Long, FecFrameSlot>) {
+    private fun checkPendingNacks(slots: LinkedHashMap<Long, FecFrameSlot>, lastDeliveredFrame: Int) {
         val nowNs = System.nanoTime()
         val nackThresholdNs = maxOf(6_000_000L, (lastRttUs.toLong() * 3L) / 2L * 1000L)
+        var brokenGap = false
         val iter = slots.entries.iterator()
         while (iter.hasNext()) {
             val slot = iter.next().value
             val ageNs = nowNs - slot.createdNs
-            val maxAgeNs = if (slot.isKey && slot.sliceCount > 1) 140_000_000L else 90_000_000L
+            val maxAgeNs = when {
+                slot.isKey && slot.sliceCount > 1 -> 140_000_000L
+                slot.isKey -> 100_000_000L
+                else -> 35_000_000L
+            }
             if (ageNs >= maxAgeNs) {
-                if (!slot.completed) lostShardsWindow.addAndGet(slot.missingDataCount())
+                if (!slot.completed) {
+                    lostShardsWindow.addAndGet(slot.missingDataCount())
+                    brokenGap = true
+                } else if (!slot.isKey && lastDeliveredFrame >= 0 && slot.frameId > lastDeliveredFrame + 1) {
+                    // 暂存的后续 P 帧等不到前驱，确认断链
+                    brokenGap = true
+                }
                 iter.remove()
                 continue
             }
@@ -380,10 +475,19 @@ internal class UdpFecClient(
                 }
             }
         }
+        if (brokenGap) {
+            purgeNonKeySlots(slots)
+            triggerKeyframeRecovery(nowNs)
+        }
     }
 
-    private fun decryptAndDeliverCipherFrame(cipherLen: Int) {
-        if (cipherLen < 28) return
+    private fun decryptAndDeliverCipherFrame(cipherLen: Int, isKey: Boolean) {
+        if (computeAwaitingKey && !isKey) return
+        if (cipherLen < 28) {
+            computeAwaitingKey = true
+            triggerKeyframeRecovery()
+            return
+        }
         try {
             frameCipher.init(Cipher.DECRYPT_MODE, keySpec, GCMParameterSpec(128, reusableCipherFrame, 0, 12))
             val expectedPlain = cipherLen - 28
@@ -391,36 +495,59 @@ internal class UdpFecClient(
                 reusablePlainFrame = ByteArray(maxOf(expectedPlain + 32, reusablePlainFrame.size * 2))
             }
             val plainLen = frameCipher.doFinal(reusableCipherFrame, 12, cipherLen - 12, reusablePlainFrame, 0)
+            if (isKey) computeAwaitingKey = false
             onPlainPacket(reusablePlainFrame, plainLen)
-        } catch (_: Throwable) {}
+        } catch (_: Throwable) {
+            computeAwaitingKey = true
+            triggerKeyframeRecovery()
+        }
     }
 
     private fun deliverSlotOnCompute(slot: FecFrameSlot) {
         if (!running.get()) return
-        if (!ReedSolomonGf256.recoverSlot(slot) { missing -> lostShardsWindow.addAndGet(missing) }) return
+        if (computeAwaitingKey && !slot.isKey) return
+        if (!ReedSolomonGf256.recoverSlot(slot) { missing -> lostShardsWindow.addAndGet(missing) }) {
+            computeAwaitingKey = true
+            triggerKeyframeRecovery()
+            return
+        }
         if (reusableCipherFrame.size < slot.frameBytes) {
             reusableCipherFrame = ByteArray(maxOf(slot.frameBytes, reusableCipherFrame.size * 2))
         }
         val written = ReedSolomonGf256.assembleDataShards(slot, reusableCipherFrame, 0)
-        decryptAndDeliverCipherFrame(written)
+        decryptAndDeliverCipherFrame(written, slot.isKey)
     }
 
     private fun deliverMultiSliceOnCompute(ordered: Array<FecFrameSlot>) {
         if (!running.get()) return
+        val isKey = ordered[0].isKey
+        if (computeAwaitingKey && !isKey) return
         var totalCipherBytes = 0
         for (slice in ordered) totalCipherBytes += slice.frameBytes
-        if (totalCipherBytes < 28) return
+        if (totalCipherBytes < 28) {
+            computeAwaitingKey = true
+            triggerKeyframeRecovery()
+            return
+        }
         if (reusableCipherFrame.size < totalCipherBytes) {
             reusableCipherFrame = ByteArray(maxOf(totalCipherBytes, reusableCipherFrame.size * 2))
         }
         var offset = 0
         for (slice in ordered) {
-            if (!ReedSolomonGf256.recoverSlot(slice) { missing -> lostShardsWindow.addAndGet(missing) }) return
+            if (!ReedSolomonGf256.recoverSlot(slice) { missing -> lostShardsWindow.addAndGet(missing) }) {
+                computeAwaitingKey = true
+                triggerKeyframeRecovery()
+                return
+            }
             val written = ReedSolomonGf256.assembleDataShards(slice, reusableCipherFrame, offset)
-            if (written != slice.frameBytes) return
+            if (written != slice.frameBytes) {
+                computeAwaitingKey = true
+                triggerKeyframeRecovery()
+                return
+            }
             offset += written
         }
-        decryptAndDeliverCipherFrame(offset)
+        decryptAndDeliverCipherFrame(offset, isKey)
     }
 
     fun stop() {

@@ -60,6 +60,7 @@ namespace lr::media
         inline constexpr std::uint8_t MsgUdpNack = 0x0Bu;
         inline constexpr std::uint8_t MsgUdpFeedback = 0x0Cu;
         inline constexpr std::uint8_t MsgUdpHello = 0x0Du;
+        inline constexpr std::uint8_t MsgStreamPerf = 0x0Eu;
 
         // UDP + AVX2 RS-FEC 分片包头（28 字节）：
         // [0..1] "LU" | [2] Kind | [3] Flags(bit0=Key,bit1=Parity)
@@ -147,6 +148,9 @@ namespace lr::media
 
         /** @brief 更新目标码率并立即请求刷新关键帧。 */
         auto SetBitrateKbps(unsigned Kbps) -> void;
+
+        /** @brief 实时切换性能模式（默认按需普通模式 / 帧率实时打满 / 码率实时打满）。 */
+        auto SetStreamPerformance(bool FullFps, bool FullBitrate) -> void;
 
         /** @brief 强制编码器在下一帧输出单个 IDR 关键帧。 */
         auto ForceKeyframe() -> void;
@@ -262,9 +266,12 @@ namespace lr::media
         std::mutex UdpPeerMutex_;
         boost::asio::ip::udp::endpoint UdpPeerEndpoint_;
         std::atomic_bool UdpClientActive_{false};
+        std::atomic_bool UdpNeedFirstKey_{false};
         std::atomic_bool UdpForceKeyPending_{false};
         std::atomic<unsigned> UdpPendingBitrateKbps_{0u};
         std::atomic<unsigned> AdaptiveFecPercent_{10u};
+        std::atomic_bool FullFps_{false};
+        std::atomic_bool FullBitrate_{false};
         std::uint32_t UdpFrameSeq_ = 0;
         std::uint64_t UdpCryptoCounter_ = 0x100000000ull;
         std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)> UdpEncCtx_{

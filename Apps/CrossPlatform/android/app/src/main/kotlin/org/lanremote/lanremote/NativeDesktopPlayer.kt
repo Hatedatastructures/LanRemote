@@ -78,6 +78,12 @@ internal class NativeDesktopPlayer(
                 if (Kbps > 0 && Current != null) Current.SetBitrate(Kbps)
                 Result.success(true)
             }
+            "setStreamPerformance" -> {
+                val FullFps = Call.argument<Boolean>("fullFps") ?: false
+                val FullBitrate = Call.argument<Boolean>("fullBitrate") ?: false
+                synchronized(SessionLock) { Active }?.SetStreamPerformance(FullFps, FullBitrate)
+                Result.success(true)
+            }
             "setAudioEnabled" -> {
                 val Enabled = Call.argument<Boolean>("enabled") ?: true
                 synchronized(SessionLock) { Active }?.SetAudioEnabled(Enabled)
@@ -136,6 +142,8 @@ internal class NativeDesktopPlayer(
         val CodecKind = (Call.argument<String>("codec") ?: "h264").lowercase()
         val AudioEnabled = Call.argument<Boolean>("audioEnabled") ?: true
         val Hdr = Call.argument<Boolean>("hdr") ?: false
+        val FullFps = Call.argument<Boolean>("fullFps") ?: false
+        val FullBitrate = Call.argument<Boolean>("fullBitrate") ?: false
         val Generation = Call.argument<Int>("generation") ?: 0
         if (Host.isEmpty() || Port <= 0 || KeyB64.isEmpty()) {
             Result.error("args", "无效的原生串流参数", null)
@@ -161,6 +169,8 @@ internal class NativeDesktopPlayer(
                     CodecKind = CodecKind,
                     InitialAudioEnabled = AudioEnabled,
                     Hdr = Hdr,
+                    InitialFullFps = FullFps,
+                    InitialFullBitrate = FullBitrate,
                     Generation = Generation,
                     Producer = Producer,
                 )
@@ -228,6 +238,8 @@ internal class NativeDesktopPlayer(
         CodecKind: String,
         InitialAudioEnabled: Boolean,
         Hdr: Boolean,
+        private val InitialFullFps: Boolean,
+        private val InitialFullBitrate: Boolean,
         val Generation: Int,
         Producer: TextureRegistry.SurfaceProducer,
     ) {
@@ -301,7 +313,11 @@ internal class NativeDesktopPlayer(
                 if (!Running.get()) throw CancellationException("stopped after codec start")
                 VideoDecoder.StartThreads()
                 Audio.StartPlayback()
-                Transport.StartLoops(Audio.IsAudioEnabled())
+                Transport.StartLoops(
+                    InitialAudioEnabled = Audio.IsAudioEnabled(),
+                    InitialFullFps = InitialFullFps,
+                    InitialFullBitrate = InitialFullBitrate,
+                )
             } catch (Error: Throwable) {
                 Stop()
                 throw Error
@@ -325,6 +341,14 @@ internal class NativeDesktopPlayer(
         fun SetBitrate(Kbps: Int) {
             if (!Running.get()) return
             val Payload = DesktopWireProtocol.EncodeSetBitrate(Kbps)
+            InputDispatcher.ExecuteReliable {
+                runCatching { Transport.SendEncrypted(Payload) }
+            }
+        }
+
+        fun SetStreamPerformance(FullFps: Boolean, FullBitrate: Boolean) {
+            if (!Running.get()) return
+            val Payload = DesktopWireProtocol.EncodeStreamPerf(FullFps, FullBitrate)
             InputDispatcher.ExecuteReliable {
                 runCatching { Transport.SendEncrypted(Payload) }
             }

@@ -407,13 +407,24 @@ namespace lr::media
             detail::MaxUdpFrameSlices * detail::UdpMaxSliceBytes;
         const std::size_t CipherLen =
             detail::AeadNonceSize + VideoHeader.size() + Payload.size() + detail::AeadTagSize;
-        if (UdpClientActive_.load(std::memory_order_acquire) && CipherLen <= MaxUdpCipherFrameBytes)
+        if (UdpClientActive_.load(std::memory_order_acquire))
         {
-            const std::uint32_t FrameId = ++UdpFrameSeq_;
-            const std::uint32_t TsUs32 = static_cast<std::uint32_t>(NowUs & 0xFFFFFFFFull);
-            if (DispatchUdpVideoFrame(FrameId, VideoHeader, Payload, IsKey, TsUs32))
+            if (UdpNeedFirstKey_.load(std::memory_order_acquire))
             {
-                return true;
+                if (!IsKey)
+                {
+                    return true;
+                }
+                UdpNeedFirstKey_.store(false, std::memory_order_release);
+            }
+            if (CipherLen <= MaxUdpCipherFrameBytes)
+            {
+                const std::uint32_t FrameId = ++UdpFrameSeq_;
+                const std::uint32_t TsUs32 = static_cast<std::uint32_t>(NowUs & 0xFFFFFFFFull);
+                if (DispatchUdpVideoFrame(FrameId, VideoHeader, Payload, IsKey, TsUs32))
+                {
+                    return true;
+                }
             }
         }
         OutUsedTcp = true;
@@ -424,8 +435,9 @@ namespace lr::media
         std::chrono::steady_clock::time_point SendEnd, TcpAimdState& Aimd)
         -> void
     {
-        // 3ms 级零缓冲膨胀 AIMD：仅在纯 TCP 视频路径生效，避免 UDP 激活时与 UDP 反馈码率控制冲突
-        if (!UsedTcp || UdpClientActive_.load(std::memory_order_acquire))
+        // 3ms 级零缓冲膨胀 AIMD：仅在纯 TCP 视频路径且未锁定满码率时生效
+        if (!UsedTcp || UdpClientActive_.load(std::memory_order_acquire) ||
+            FullBitrate_.load(std::memory_order_acquire))
         {
             return;
         }
@@ -554,6 +566,12 @@ namespace lr::media
             {
                 const auto RequestedKbps = lr::detail::ReadBe32(PlainBuf.data() + 1);
                 SetBitrateKbps(RequestedKbps);
+            }
+            else if (MsgType == detail::MsgStreamPerf && PlainBuf.size() >= 2)
+            {
+                const bool FullFps = (PlainBuf[1] & 1u) != 0;
+                const bool FullBitrate = (PlainBuf[1] & 2u) != 0;
+                SetStreamPerformance(FullFps, FullBitrate);
             }
             else if (MsgType == detail::MsgVoiceUplink && PlainBuf.size() > 1)
             {

@@ -109,10 +109,17 @@ internal class DesktopTransportClient(
         if (!Running.get()) throw CancellationException("stopped after handshake")
     }
 
-    fun StartLoops(InitialAudioEnabled: Boolean) {
+    fun StartLoops(
+        InitialAudioEnabled: Boolean,
+        InitialFullFps: Boolean = false,
+        InitialFullBitrate: Boolean = false,
+    ) {
         val Client = Sock ?: return
-        // 同步初始声音开关状态给主机
+        // 同步初始声音开关与性能模式状态给主机
         SendEncrypted(DesktopWireProtocol.EncodeAudioToggle(InitialAudioEnabled))
+        if (InitialFullFps || InitialFullBitrate) {
+            SendEncrypted(DesktopWireProtocol.EncodeStreamPerf(InitialFullFps, InitialFullBitrate))
+        }
         // 直连 Socket InputStream，消除 64KB BufferedInputStream 中间缓冲滞留
         val InputStream = DataInputStream(Client.getInputStream())
         InputThread = Thread({ RunInputLoop(InputStream) }, "LrNativeIn").apply { start() }
