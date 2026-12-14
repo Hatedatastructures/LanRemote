@@ -502,7 +502,8 @@ namespace lr::windows
                             }
                             if (ReadyUp)
                             {
-                                Lease.Entries.push_back({std::move(Upgraded), ReadyUp->Id});
+                                Lease.Entries.push_back(
+                                    {std::move(Upgraded), ReadyUp->Id, VideoConfig{TargetW, TargetH, TargetHz}});
                                 Screen = *ReadyUp;
                             }
                         }

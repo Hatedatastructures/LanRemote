@@ -148,7 +148,7 @@ namespace lr::windows
         const auto Command = ReadDisplayCommand(Control.Body);
         if (Command.Action != DisplayAction::List)
         {
-            Current->SuppressDisplayChangeUntil = Clock::now() + std::chrono::seconds(4);
+            Current->SuppressDisplayChangeUntil = Clock::now() + std::chrono::seconds(8);
         }
         if (Command.Action == DisplayAction::Remove && Options.AllowVirtualDisplay)
         {
@@ -393,11 +393,14 @@ namespace lr::windows
         const unsigned TargetId = Control.Body.size() == 6
             ? ReadDisplayId(std::span<const std::uint8_t>(Control.Body).subspan(4, 2))
             : 0u;
-        if (TargetId != 0 && TargetId != Screen.Id)
+        const unsigned EffectiveId = TargetId ? TargetId : Screen.Id;
+        const bool IsSecondary = TargetId != 0 && TargetId != Screen.Id;
+        const bool IsMainOwnedExt = !IsSecondary && Lease.Find(Screen.Id) != nullptr;
+        if (IsSecondary || IsMainOwnedExt)
         {
-            // 独立窗口 / 并行副屏分辨率切换：绝不中断主桌面（Desktop 1）串流，仅原地调整该副屏！
+            // 独立窗口 / 并行副屏 / 当前主画面绑定的扩展虚拟屏改分辨率：只原地调整该块屏幕，绝不误清其余虚拟屏！
             const auto List = SessionDisplays(Lease);
-            const auto Match = std::ranges::find(List, TargetId, &DisplayInfo::Id);
+            const auto Match = std::ranges::find(List, EffectiveId, &DisplayInfo::Id);
             if (!Options.AllowScreenModes ||
                 Current->Info.Origin == ConnectionOrigin::Assistance || Match == List.end())
             {
@@ -405,7 +408,7 @@ namespace lr::windows
                 co_return true;
             }
             const auto TargetDisp = *Match;
-            auto* OwnedExt = Lease.Find(TargetId);
+            auto* OwnedExt = Lease.Find(EffectiveId);
             const bool IsOwnedExt = OwnedExt && OwnedExt->Extension != nullptr;
             ScreenSize Desired = Size;
             if (!Desired.Width && IsOwnedExt)
@@ -427,14 +430,31 @@ namespace lr::windows
                 co_await Ctx.Wire->Write(Kind::ScreenModesReply, {}, runtime::WireWait);
                 co_return true;
             }
-            Current->SuppressDisplayChangeUntil = Clock::now() + std::chrono::seconds(4);
-            if (auto SIt = Ctx.Streams.find(TargetId); SIt != Ctx.Streams.end())
+            Current->SuppressDisplayChangeUntil = Clock::now() + std::chrono::seconds(10);
+            if (IsMainOwnedExt)
             {
-                Current->Permit->RemoveDisplay(TargetId);
+                Current->UpdatingDisplay = true;
+                Current->Permit->Disable();
+                Privacy_.EndSession();
+                for (auto& [Id, Stream] : Ctx.Streams)
+                {
+                    co_await runtime::CloseEndpoint(Stream.Endpoint, static_cast<bool>(Ctx.Bridge));
+                }
+                Ctx.Streams.clear();
+                co_await runtime::CloseMedia(Ctx.Endpoint, Ctx.Bridge);
+                if (!Ctx.Wire->Open() || Current->Stopped || Closing)
+                {
+                    co_return false;
+                }
+            }
+            else if (auto SIt = Ctx.Streams.find(EffectiveId); SIt != Ctx.Streams.end())
+            {
+                Current->Permit->RemoveDisplay(EffectiveId);
                 co_await runtime::CloseEndpoint(SIt->second.Endpoint, static_cast<bool>(Ctx.Bridge));
                 Ctx.Streams.erase(SIt);
             }
             bool Ok = false;
+            std::optional<DisplayInfo> ResizedDisp;
             if (DirectSupported && ScreenMode.Apply(TargetDisp, Desired))
             {
                 if (IsOwnedExt && Desired.Width >= 320 && Desired.Height >= 180)
@@ -445,6 +465,12 @@ namespace lr::windows
                     {
                         OwnedExt->Mode.Fps = std::clamp(TargetDisp.Refresh, 30u, 240u);
                     }
+                }
+                const auto Fresh = SessionDisplays(Lease);
+                if (const auto Changed = std::ranges::find(Fresh, EffectiveId, &DisplayInfo::Id);
+                    Changed != Fresh.end())
+                {
+                    ResizedDisp = *Changed;
                 }
                 Ok = true;
             }
@@ -459,7 +485,7 @@ namespace lr::windows
                     {
                         co_await runtime::Pause(std::chrono::milliseconds(40));
                     }
-                    Lease.Erase(TargetId);
+                    Lease.Erase(EffectiveId);
                     co_await runtime::Pause(std::chrono::milliseconds(80));
                     const unsigned TargetHz = std::clamp(
                         std::max({Current->Info.Requested.Fps, Ctx.Capture.Fps, Screen.Refresh}),
@@ -479,6 +505,7 @@ namespace lr::windows
                     if (Created)
                     {
                         Lease.Entries.push_back({std::move(Ext), Created->Id, VdMode});
+                        ResizedDisp = *Created;
                         Ok = true;
                     }
                 }
@@ -486,6 +513,20 @@ namespace lr::windows
                 {
                     Lease.PruneMissing();
                 }
+            }
+            if (IsMainOwnedExt)
+            {
+                Bytes Reply;
+                if (Ok && ResizedDisp)
+                {
+                    Screen = *ResizedDisp;
+                    Ctx.ControlSession.ChangingScreen = Screen.Id;
+                    Current->Info.ScreenModeChanged = ScreenMode.Changed();
+                    Reply = SourceReply(Screen, true);
+                }
+                Current->SuppressDisplayChangeUntil = Clock::now() + std::chrono::seconds(2);
+                co_await Ctx.Wire->Write(Kind::ScreenModeRestart, std::move(Reply), runtime::WireWait);
+                co_return true;
             }
             // 虚拟副屏变更后刷新主桌面 HMONITOR，确保 Desktop 1 零中断、零断连
             if (!Options.TestPattern)
@@ -541,7 +582,7 @@ namespace lr::windows
             co_await Ctx.Wire->Write(Kind::ScreenModesReply, {}, runtime::WireWait);
             co_return true;
         }
-        Current->SuppressDisplayChangeUntil = Clock::now() + std::chrono::seconds(6);
+        Current->SuppressDisplayChangeUntil = Clock::now() + std::chrono::seconds(12);
         Current->UpdatingDisplay = true;
         Current->Permit->Disable();
         Privacy_.EndSession();
@@ -599,13 +640,24 @@ namespace lr::windows
             (Size.Width && !PhysicalSupports && CanUseVirtualTakeover);
         if (TouchesPrimaryVirtual && !Lease.Empty() && !Options.TestPattern)
         {
-            // 先平滑卸载现有扩展屏再切主屏接管，保证 PrimaryTakeover 捕获纯净物理拓扑且杜绝 CCD 冲突。
+            // 先平滑卸载现有扩展屏并等待 Windows CCD 彻底注销后再切主屏接管，杜绝 DriverBusy 与拓扑冲突。
             for (auto& Item : Lease.Entries)
             {
                 if (Item.Extension)
                 {
                     (void)Item.Extension->Remove();
                 }
+            }
+            const auto UnmountUntil = Clock::now() + std::chrono::seconds(2);
+            while (Ctx.Wire->Open() && !Current->Stopped && Clock::now() < UnmountUntil)
+            {
+                const bool AnyPresent = std::ranges::any_of(Lease.Entries,
+                    [](const auto& Item) { return Item.Extension && Item.Extension->IsPresent(); });
+                if (!AnyPresent)
+                {
+                    break;
+                }
+                co_await runtime::Pause(std::chrono::milliseconds(40));
             }
             Lease.Clear();
             co_await runtime::Pause(std::chrono::milliseconds(100));
@@ -704,6 +756,7 @@ namespace lr::windows
                 }
                 try
                 {
+                    Current->SuppressDisplayChangeUntil = Clock::now() + std::chrono::seconds(6);
                     auto Ext = std::make_unique<VirtualDisplay>(Saved.Mode, VirtualDisplayRole::Extend);
                     const auto ExtUntil = Clock::now() + std::chrono::seconds(4);
                     std::optional<DisplayInfo> ReadyExt;

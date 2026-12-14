@@ -341,8 +341,13 @@ namespace lr::windows
             }
             for (auto Stream = Ctx.Streams.begin(); Stream != Ctx.Streams.end();)
             {
+                const auto PrevBounds = Stream->second.Display.Bounds;
                 bool Available = Options.TestPattern ||
                     runtime::RefreshCaptureDisplay(Stream->second.Display, Options.TestHdr);
+                if (Available && Stream->second.Display.Bounds != PrevBounds)
+                {
+                    Current->Permit->SetDisplay(Stream->first, Stream->second.Display.Bounds);
+                }
                 try
                 {
                     if (Available)

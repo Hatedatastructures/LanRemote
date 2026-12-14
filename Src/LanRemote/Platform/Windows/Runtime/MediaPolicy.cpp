@@ -60,14 +60,16 @@ namespace lr::windows::runtime
             }
             Current = *Match;
         }
-        if (Current.Bounds != Display.Bounds || Current.IsVirtual != Display.IsVirtual ||
+        if (Current.Bounds.Width != Display.Bounds.Width ||
+            Current.Bounds.Height != Display.Bounds.Height || Current.IsVirtual != Display.IsVirtual ||
             Current.Primary != Display.Primary || Current.Refresh != Display.Refresh ||
             (!TestHdr && Current.Hdr != Display.Hdr))
         {
             return false;
         }
-        // Adding or removing another monitor can replace this display's Win32 handle.
+        // 增删或改分辨率其他虚拟屏时，Windows 会平移右侧显示器桌面原点或替换 HMONITOR；仅同步句柄与原点而不中断采集。
         Display.Monitor = Current.Monitor;
+        Display.Bounds = Current.Bounds;
         return true;
     }
 

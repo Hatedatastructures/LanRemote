@@ -271,38 +271,41 @@ namespace lr::windows
             const Target& Owned)
             -> bool
         {
-            std::size_t Index = 0;
+            std::size_t ActiveOtherCount = 0;
             for (const auto& Path : Current.Paths)
             {
-                if (!(Path.flags & DISPLAYCONFIG_PATH_ACTIVE) || MatchesTarget(Path, Owned))
+                if ((Path.flags & DISPLAYCONFIG_PATH_ACTIVE) && !MatchesTarget(Path, Owned))
                 {
-                    continue;
+                    ++ActiveOtherCount;
                 }
-                if (Index == Before.Paths.size())
-                {
-                    return false;
-                }
-                const auto& Old = Before.Paths[Index++];
-                if (!MatchesTarget(Path, {Old.targetInfo.adapterId, Old.targetInfo.id}) ||
-                    !SameSource(Path, Old) || Path.flags != Old.flags ||
-                    Path.targetInfo.rotation != Old.targetInfo.rotation ||
-                    Path.targetInfo.scaling != Old.targetInfo.scaling ||
-                    Path.targetInfo.scanLineOrdering != Old.targetInfo.scanLineOrdering ||
-                    !SameRate(Path.targetInfo.refreshRate, Old.targetInfo.refreshRate) ||
-                    !SameSignal(TargetSignal(Old, Before), TargetSignal(Path, Current)))
+            }
+            if (ActiveOtherCount != Before.Paths.size())
+            {
+                return false;
+            }
+            // 多块虚拟屏（3~10 屏）挂接时 Windows CCD 可能重排路径数组顺序或微调桌面坐标/虚拟时序，
+            // 按目标 (adapterId, targetId) 顺序无关核对每个既有显示器均保持激活且分辨率不变即可。
+            for (const auto& Old : Before.Paths)
+            {
+                const Target OldTarget{Old.targetInfo.adapterId, Old.targetInfo.id};
+                const auto Match = std::ranges::find_if(Current.Paths,
+                    [&](const auto& Path)
+                    {
+                        return (Path.flags & DISPLAYCONFIG_PATH_ACTIVE) && !MatchesTarget(Path, Owned) &&
+                            MatchesTarget(Path, OldTarget);
+                    });
+                if (Match == Current.Paths.end())
                 {
                     return false;
                 }
                 const auto* OldMode = SourceMode(Old, Before);
-                const auto* Mode = SourceMode(Path, Current);
-                if (!OldMode || !Mode || Mode->width != OldMode->width || Mode->height != OldMode->height ||
-                    Mode->position.x != OldMode->position.x || Mode->position.y != OldMode->position.y ||
-                    Mode->pixelFormat != OldMode->pixelFormat)
+                const auto* Mode = SourceMode(*Match, Current);
+                if (!OldMode || !Mode || Mode->width != OldMode->width || Mode->height != OldMode->height)
                 {
                     return false;
                 }
             }
-            return Index == Before.Paths.size();
+            return true;
         }
 
         auto ActivateExclusivePrimary(const Target& Owned, const VideoConfig& Desired)

@@ -200,7 +200,15 @@ namespace lr::windows
                         : DisplayStatus::DriverUnavailable);
             }
             Handle Driver(Raw);
-            RequireUnusedAdapter(Path);
+            for (const auto Until = Clock::now() + std::chrono::milliseconds(1500);;)
+            {
+                try { RequireUnusedAdapter(Path); break; }
+                catch (const VirtualDisplayError& Error)
+                {
+                    if (Error.Status != DisplayStatus::DriverBusy || Clock::now() >= Until) { throw; }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                }
+            }
             if (!CompatibleDriver(Driver.get(), Status))
             {
                 throw VirtualDisplayError(DisplayStatus::DriverIncompatible);
@@ -552,18 +560,14 @@ namespace lr::windows
             }
             if (Role == VirtualDisplayRole::PrimaryTakeover)
             {
-                // 先原子恢复保存的实体显示器拓扑，再卸载虚拟屏，保证所有窗口与桌面无损回迁
-                //（即使 Windows CCD 记住了固定 GUID 提前自动激活虚拟屏导致 Activated=false，也必须恢复）。
+                // 先恢复实体显示器拓扑再卸载虚拟屏，保证所有窗口与桌面无损回迁。
                 (void)detail::RestoreSavedConfiguration(BeforeConfiguration);
                 const bool DriverRemoved = Ioctl(Driver.Get(), RemoveDisplay, &Request.Instance,
                     sizeof(Request.Instance), nullptr, 0);
-                const auto Until = Clock::now() + std::chrono::milliseconds(1500);
-                while (Clock::now() < Until)
+                for (const auto Until = Clock::now() + std::chrono::milliseconds(1500); Clock::now() < Until;)
                 {
-                    const auto Displays = ActiveDisplays();
-                    const bool HasPhysical = std::ranges::any_of(Displays,
-                        [](const DisplayInfo& Item) { return !Item.IsVirtual && Item.Id != 0; });
-                    if (HasPhysical)
+                    if (std::ranges::any_of(ActiveDisplays(),
+                            [](const DisplayInfo& Item) { return !Item.IsVirtual && Item.Id != 0; }))
                     {
                         break;
                     }

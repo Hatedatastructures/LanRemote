@@ -152,6 +152,26 @@ auto WorkspaceBridge::State::SelectDisplayFromViewer(unsigned Display)
             return;
         }
     }
+    if (Info.DisplayStreamsSupported && !DetachedWindows_.contains(Display) &&
+        !FailedEmbeddedDisplays_.contains(Display))
+    {
+        const auto DispIt = std::ranges::find(Info.Displays, Display, &lr::DisplayMode::Id);
+        if (DispIt != Info.Displays.end() && DispIt->IsVirtual && !DispIt->Primary)
+        {
+            if (!EmbeddedDisplays_.contains(Display) && !ClosingEmbeddedDisplays_.contains(Display))
+            {
+                if (void* Render = Viewer_->EnsureEmbeddedRender(Display))
+                {
+                    EmbeddedDisplays_.insert(Display);
+                    Service_->OpenDisplayStream(Display, Render, Generation_);
+                }
+            }
+            PendingEmbeddedDisplay_ = Display;
+            Service_->SetDisplayStreamFps(Display, 0, Generation_);
+            Service_->RequestDisplayScreenOptions(Display, Generation_);
+            return;
+        }
+    }
     PendingEmbeddedDisplay_ = 0;
     if (const unsigned Prev = Viewer_->ActiveEmbeddedDisplay(); Prev != 0)
     {
@@ -605,10 +625,7 @@ auto WorkspaceBridge::State::SyncDetachedWindows(const win::SessionInfo& Info)
         for (auto& [Id, Sub] : DetachedWindows_)
         {
             static_cast<void>(Id);
-            if (Sub)
-            {
-                Sub->Update(L"正在切换主屏分辨率…", 0, 0, false);
-            }
+            if (Sub) { Sub->Update(L"正在切换主屏分辨率…", 0, 0, false); }
         }
         return;
     }
