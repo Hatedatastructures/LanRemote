@@ -2,6 +2,10 @@
   <h1>LanRemote</h1>
   <p><strong>局域网优先、电竞级低延迟跨平台远程桌面与远程终端</strong></p>
   <p>
+    <a href="https://github.com/Hatedatastructures/LanRemote/actions/workflows/ci.yml"><img src="https://github.com/Hatedatastructures/LanRemote/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT License" /></a>
+  </p>
+  <p>
     C++20 · Win32 / D3D11 / DXGI · NVENC / NVDEC · DirectLan URO+FEC · Flutter 跨端工作区
   </p>
 </div>

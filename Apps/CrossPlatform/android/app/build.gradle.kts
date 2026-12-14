@@ -45,6 +45,9 @@ android {
             keyPassword = providers.environmentVariable("LR_ANDROID_KEY_PASSWORD").get()
         }
         buildTypes.getByName("release").signingConfig = signingConfigs.getByName("distribution")
+    } else {
+        // 未配置正式签名密钥（如开源 CI 自动构建）时回退至 debug 签名，确保产物 APK 可直接安装体验。
+        buildTypes.getByName("release").signingConfig = signingConfigs.getByName("debug")
     }
 }
 

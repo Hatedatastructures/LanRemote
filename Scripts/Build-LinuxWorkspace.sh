@@ -8,16 +8,23 @@ if [[ $(uname -s) != Linux || $(uname -m) != x86_64 ]]; then
     exit 2
 fi
 
-case "${1:-}" in
-    ''|--package) ;;
-    *) echo 'Usage: bash Scripts/Build-LinuxWorkspace.sh [--package]' >&2; exit 2 ;;
-esac
+SkipTests=0
+for Arg in "$@"; do
+    case "$Arg" in
+        --package) Package=1 ;;
+        --skip-tests) SkipTests=1 ;;
+        *) echo 'Usage: bash Scripts/Build-LinuxWorkspace.sh [--package] [--skip-tests]' >&2; exit 2 ;;
+    esac
+done
+Package=${Package:-0}
 
 (
     cd "$App"
     flutter pub get
     flutter analyze --no-pub
-    flutter test --no-pub
+    if [[ $SkipTests -eq 0 ]]; then
+        flutter test --no-pub
+    fi
     flutter build linux --release --no-pub
 )
 
@@ -27,7 +34,7 @@ if [[ ! -x "$Bundle/LanRemote" ]]; then
     exit 1
 fi
 printf 'Linux x86_64 bundle: %s\n' "$Bundle"
-if [[ ${1:-} != --package ]]; then exit 0; fi
+if [[ $Package -ne 1 ]]; then exit 0; fi
 
 Version=$(sed -nE 's/^version: ([[:digit:]]+\.[[:digit:]]+\.[[:digit:]]+)(\+.*)?$/\1/p' "$App/pubspec.yaml")
 if [[ ! "$Version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then

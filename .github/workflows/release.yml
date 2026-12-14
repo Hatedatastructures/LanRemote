@@ -1,0 +1,296 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (e.g. v0.6.51; leave empty for dry-run artifact build)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+env:
+  FLUTTER_VERSION: '3.50.1'
+  BOOST_VERSION: '1.91.0'
+  OPENSSL_VERSION: '3.5.9'
+  GSTREAMER_VERSION: '1.28.9'
+  GSTREAMER_SHA256: 'ce4008705e8c6fe92803535b82fb3d6551e183f438e6ef26682ac4d0aca61076'
+  WIX_VERSION: '5.0.2'
+
+jobs:
+  build-windows:
+    name: Build Windows x64 Client & Server
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: Services/Turn/go.mod
+          cache-dependency-path: Services/Turn/go.sum
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Cache Boost ${{ env.BOOST_VERSION }} headers
+        id: cache-boost
+        uses: actions/cache@v4
+        with:
+          path: C:\deps\boost_1_91_0
+          key: win-boost-${{ env.BOOST_VERSION }}-headers-v1
+
+      - name: Prepare Boost ${{ env.BOOST_VERSION }} headers
+        if: steps.cache-boost.outputs.cache-hit != 'true'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path C:\deps | Out-Null
+          $tar = "C:\deps\boost_1_91_0.tar.gz"
+          curl.exe -fsSL --retry 3 "https://archives.boost.io/release/$env:BOOST_VERSION/source/boost_1_91_0.tar.gz" -o $tar
+          tar -xzf $tar -C C:\deps boost_1_91_0/boost boost_1_91_0/LICENSE_1_0.txt
+          Remove-Item -Force $tar
+
+      - name: Cache OpenSSL ${{ env.OPENSSL_VERSION }} MSVC x64
+        id: cache-openssl
+        uses: actions/cache@v4
+        with:
+          path: C:\deps\openssl-msvc
+          key: win-openssl-${{ env.OPENSSL_VERSION }}-vc-win64a-v1
+
+      - name: Build OpenSSL ${{ env.OPENSSL_VERSION }} MSVC x64 shared
+        if: steps.cache-openssl.outputs.cache-hit != 'true'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          choco install nasm -y --no-progress
+          $env:PATH = "C:\Program Files\NASM;C:\Strawberry\perl\bin;$env:PATH"
+          New-Item -ItemType Directory -Force -Path C:\deps\src | Out-Null
+          $tar = "C:\deps\src\openssl-$env:OPENSSL_VERSION.tar.gz"
+          curl.exe -fsSL --retry 3 "https://github.com/openssl/openssl/releases/download/openssl-$env:OPENSSL_VERSION/openssl-$env:OPENSSL_VERSION.tar.gz" -o $tar
+          tar -xzf $tar -C C:\deps\src
+          Push-Location "C:\deps\src\openssl-$env:OPENSSL_VERSION"
+          perl Configure VC-WIN64A shared no-tests no-docs no-legacy --prefix=C:\deps\openssl-msvc --openssldir=C:\deps\openssl-msvc\ssl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          nmake /NOLOGO build_sw
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          nmake /NOLOGO install_sw
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item -Force LICENSE.txt C:\deps\openssl-msvc\LICENSE.txt
+          Pop-Location
+          Remove-Item -Recurse -Force C:\deps\src
+
+      - name: Cache GStreamer ${{ env.GSTREAMER_VERSION }} MSVC x86_64
+        id: cache-gst
+        uses: actions/cache@v4
+        with:
+          path: C:\deps\gst-msvc
+          key: win-gstreamer-${{ env.GSTREAMER_VERSION }}-msvc-x64-v1
+
+      - name: Install GStreamer ${{ env.GSTREAMER_VERSION }} MSVC x86_64
+        if: steps.cache-gst.outputs.cache-hit != 'true'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path C:\deps | Out-Null
+          $exe = "C:\deps\gstreamer-1.0-msvc-x86_64-$env:GSTREAMER_VERSION.exe"
+          curl.exe -fsSL --retry 3 "https://gstreamer.freedesktop.org/pkg/windows/$env:GSTREAMER_VERSION/msvc/gstreamer-1.0-msvc-x86_64-$env:GSTREAMER_VERSION.exe" -o $exe
+          $actual = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $env:GSTREAMER_SHA256) {
+            throw "GStreamer SHA-256 mismatch: expected $env:GSTREAMER_SHA256, got $actual"
+          }
+          $proc = Start-Process -FilePath $exe -ArgumentList @(
+            '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-',
+            '/portable=1', '/TYPE=full', '/DIR=C:\deps\gst-msvc'
+          ) -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "GStreamer installer exited with $($proc.ExitCode)" }
+          Remove-Item -Force $exe
+
+      - name: Build Windows Client ZIP & MSI
+        env:
+          LR_BOOST_INCLUDE: C:\deps\boost_1_91_0
+          OPENSSL_ROOT_DIR: C:\deps\openssl-msvc
+          LR_GST_ROOT: C:\deps\gst-msvc
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $flutterRoot = Split-Path -Parent (Split-Path -Parent (Get-Command flutter.bat -ErrorAction Stop).Source)
+          $crtDir = Get-ChildItem -Path (Join-Path $env:VCToolsRedistDir 'x64') -Directory -Filter 'Microsoft.VC*.CRT' |
+            Where-Object { Test-Path (Join-Path $_.FullName 'msvcp140.dll') } |
+            Select-Object -First 1 -ExpandProperty FullName
+          .\Scripts\Build-FlutterWorkspace.ps1 -FlutterSdk $flutterRoot -DeveloperShell -ReleasePackage -VCRedistDirectory $crtDir
+
+          $wixRoot = 'C:\deps\wix'
+          New-Item -ItemType Directory -Force -Path $wixRoot | Out-Null
+          foreach ($pkg in @(
+            @{ Id = 'wix'; Dir = 'tool' },
+            @{ Id = 'wixtoolset.firewall.wixext'; Dir = 'firewall' },
+            @{ Id = 'wixtoolset.util.wixext'; Dir = 'util' }
+          )) {
+            $dest = Join-Path $wixRoot $pkg.Dir
+            if (!(Test-Path $dest)) {
+              $zip = Join-Path $wixRoot "$($pkg.Id).zip"
+              curl.exe -fsSL --retry 3 "https://api.nuget.org/v3-flatcontainer/$($pkg.Id)/$env:WIX_VERSION/$($pkg.Id).$env:WIX_VERSION.nupkg" -o $zip
+              Expand-Archive -Path $zip -DestinationPath $dest -Force
+              Remove-Item -Force $zip
+            }
+          }
+          $wixDll = Get-ChildItem -Path (Join-Path $wixRoot 'tool') -Recurse -Filter 'wix.dll' | Select-Object -First 1 -ExpandProperty FullName
+          $fwDll = Get-ChildItem -Path (Join-Path $wixRoot 'firewall') -Recurse -Filter 'WixToolset.Firewall.wixext.dll' | Select-Object -First 1 -ExpandProperty FullName
+          $utilDll = Get-ChildItem -Path (Join-Path $wixRoot 'util') -Recurse -Filter 'WixToolset.Util.wixext.dll' | Select-Object -First 1 -ExpandProperty FullName
+          $zipArchive = Get-ChildItem -Path 'dist\windows' -Filter 'LanRemote-*-win11-x64.zip' | Select-Object -First 1 -ExpandProperty FullName
+          .\Scripts\Package-WindowsInstaller.ps1 -Archive $zipArchive -Wix $wixDll -FirewallExtension $fwDll -UtilExtension $utilDll
+
+          .\Scripts\Build-Server.ps1 -Platform Windows -DeveloperShell -VCRedistDirectory $crtDir
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: |
+            dist/windows/*.msi
+            dist/windows/*.zip
+            dist/windows/*.sha256
+            dist/server/*.zip
+            dist/server/*.sha256
+
+  build-android:
+    name: Build Android arm64 APK
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Decode optional Android signing keystore
+        if: env.KEYSTORE_B64 != ''
+        env:
+          KEYSTORE_B64: ${{ secrets.LR_ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          echo "LR_ANDROID_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+
+      - name: Build Android APK
+        working-directory: Apps/CrossPlatform
+        env:
+          LR_ANDROID_STORE_PASSWORD: ${{ secrets.LR_ANDROID_STORE_PASSWORD }}
+          LR_ANDROID_KEY_ALIAS: ${{ secrets.LR_ANDROID_KEY_ALIAS }}
+          LR_ANDROID_KEY_PASSWORD: ${{ secrets.LR_ANDROID_KEY_PASSWORD }}
+        run: |
+          flutter pub get
+          flutter build apk --release --target-platform android-arm64 --no-pub
+
+      - name: Stage APK and checksum
+        run: |
+          VERSION=$(sed -nE 's/^version:\s*([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' Apps/CrossPlatform/pubspec.yaml)
+          mkdir -p dist/android
+          APK="dist/android/LanRemote-${VERSION}-android-arm64.apk"
+          cp Apps/CrossPlatform/build/app/outputs/flutter-apk/app-release.apk "$APK"
+          (cd dist/android && sha256sum "$(basename "$APK")" > "$(basename "$APK").sha256")
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: dist/android/*
+
+  build-linux:
+    name: Build Linux Viewer (.deb) & Server
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: Services/Turn/go.mod
+          cache-dependency-path: Services/Turn/go.sum
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake ninja-build pkg-config dpkg-dev \
+            libgtk-3-dev libsecret-1-dev libssl-dev libboost-dev liblzma-dev \
+            libsqlite3-dev libargon2-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev \
+            libavahi-client-dev libavahi-glib-dev
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Build Linux Viewer .deb
+        env:
+          LR_BOOST_INCLUDE: /usr/include
+        run: bash Scripts/Build-LinuxWorkspace.sh --package --skip-tests
+
+      - name: Build Linux Relay Server (Hub + TURN)
+        run: |
+          VERSION=$(sed -nE 's/^version:\s*([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' Apps/CrossPlatform/pubspec.yaml)
+          cmake -S Services/Hub -B out/hub-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+          cmake --build out/hub-linux
+          (cd Services/Turn && go build -mod=readonly -trimpath -o ../../out/hub-linux/lanremote-turn .)
+          mkdir -p dist/server-linux out/stage-server/LanRemote-Server-Linux
+          cp out/hub-linux/lanremote-hub out/hub-linux/lanremote-turn out/stage-server/LanRemote-Server-Linux/
+          cp Packaging/Server/Linux/README.md out/stage-server/LanRemote-Server-Linux/
+          ARCHIVE="dist/server-linux/LanRemote-Server-${VERSION}-linux-amd64.tar.gz"
+          tar -czf "$ARCHIVE" -C out/stage-server LanRemote-Server-Linux
+          (cd dist/server-linux && sha256sum "$(basename "$ARCHIVE")" > "$(basename "$ARCHIVE").sha256")
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: |
+            dist/linux/*
+            dist/server-linux/*
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build-windows, build-android, build-linux]
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate combined SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          sha256sum *.msi *.zip *.apk *.deb *.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish Release to GitHub
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag != '' && inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: |
+            release-assets/*.msi
+            release-assets/*.zip
+            release-assets/*.apk
+            release-assets/*.deb
+            release-assets/*.tar.gz
+            release-assets/*.sha256
+            release-assets/SHA256SUMS.txt
