@@ -45,10 +45,11 @@ namespace lr::phone
     };
 
     /**
-     * @brief 检测已通过 USB 连接的 Android 手机，一键授予 WRITE_SECURE_SETTINGS、
-     *        推送真息屏守护进程 DEX 并后台启动。
+     * @brief 检测已通过 USB 连接的 Android 手机（支持按目标局域网 IP 或设备名精确匹配），
+     *        一键授予 WRITE_SECURE_SETTINGS、推送真息屏守护进程 DEX 并后台启动且校验存活。
      */
-    [[nodiscard]] auto ActivateUsbPhoneHost(const std::filesystem::path& AppDirectory)
+    [[nodiscard]] auto ActivateUsbPhoneHost(const std::filesystem::path& AppDirectory,
+        std::string_view TargetAddress = {}, std::string_view TargetName = {})
         -> AdbActivationResult;
 
     /** @brief 独立管理单个 PC -> Android 局域网真息屏远控会话与 Win32 控制窗口。 */

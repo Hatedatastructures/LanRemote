@@ -202,6 +202,13 @@ auto WorkspaceBridge::State::Devices(const win::DesktopState& Current) const
             Existing->Nearby = true;
             Existing->Address = Device.Address;
             Existing->TrustedLanDirect = Existing->TrustedLanDirect || Device.TrustedLanDirect;
+            if (Device.Address.Port == lr::phone::PhoneControlPort)
+            {
+                Existing->System = Device.System;
+                Existing->PhoneHost = true;
+                Existing->LanShare = Existing->LanShare || Device.LanShare;
+                Existing->PhoneReady = Device.PhoneReady;
+            }
             if (SameAccountLan)
             {
                 Existing->Account = true;
@@ -223,7 +230,7 @@ auto WorkspaceBridge::State::Devices(const win::DesktopState& Current) const
             Rows.push_back({lr::Hex(*Device.Fingerprint), Prefs.Alias.empty() ? Device.Name : Prefs.Alias,
                 Device.System, Device.Address, false, true, false, Prefs.Pinned, false,
                 Prefs.LastConnected, SameAccountLan, SameAccountLan, Device.TrustedLanDirect, true,
-                Device.LanShare});
+                Device.LanShare, Device.PhoneReady});
             continue;
         }
         if (SameAccountLan || (Device.TrustedLanDirect && Device.Fingerprint.has_value()))

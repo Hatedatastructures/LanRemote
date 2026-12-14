@@ -274,6 +274,26 @@ namespace lr::phone::detail
             Layout(Parent);
         }
 
+        auto PassThroughRendererInput()
+            -> void
+        {
+            if (!Stage_)
+            {
+                return;
+            }
+            EnumChildWindows(
+                Stage_,
+                [](HWND Child, LPARAM) -> BOOL
+                {
+                    if (IsWindowEnabled(Child))
+                    {
+                        EnableWindow(Child, FALSE);
+                    }
+                    return TRUE;
+                },
+                0);
+        }
+
         auto Layout(HWND Parent)
             -> void
         {
@@ -300,6 +320,7 @@ namespace lr::phone::detail
             {
                 Callbacks_.OnExpose();
             }
+            PassThroughRendererInput();
         }
 
         auto FitAspectForVideo(HWND Parent, unsigned VideoW, unsigned VideoH)
@@ -385,6 +406,12 @@ namespace lr::phone::detail
             }
             switch (Msg)
             {
+            case WM_PARENTNOTIFY:
+                if (LOWORD(WParam) == WM_CREATE && LParam != 0)
+                {
+                    EnableWindow(reinterpret_cast<HWND>(LParam), FALSE);
+                }
+                return 0;
             case WM_LBUTTONDOWN:
                 SetFocus(GetParent(Hwnd));
                 SetCapture(Hwnd);
@@ -463,6 +490,13 @@ namespace lr::phone::detail
             {
             case WM_CREATE:
                 Self->CreateChildControls(Hwnd);
+                SetTimer(Hwnd, 1, 250, nullptr);
+                return 0;
+            case WM_TIMER:
+                if (WParam == 1)
+                {
+                    Self->PassThroughRendererInput();
+                }
                 return 0;
             case WM_SIZE:
                 Self->Layout(Hwnd);
@@ -489,6 +523,7 @@ namespace lr::phone::detail
                 SetWindowTextW(Self->BtnPower_, Off ? L"点亮手机" : L"息屏控制");
                 EnableWindow(Self->BtnPower_, CanOff ? TRUE : FALSE);
                 Self->FitAspectForVideo(Hwnd, W, H);
+                Self->PassThroughRendererInput();
                 return 0;
             }
             case MsgForceClose:
@@ -563,6 +598,7 @@ namespace lr::phone::detail
                 DestroyWindow(Hwnd);
                 return 0;
             case WM_DESTROY:
+                KillTimer(Hwnd, 1);
                 PostQuitMessage(0);
                 return 0;
             default:

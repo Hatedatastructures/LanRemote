@@ -580,12 +580,15 @@ auto WorkspaceBridge::State::Command(std::string_view Action, const workspace::V
         wchar_t ExePath[MAX_PATH]{};
         GetModuleFileNameW(nullptr, ExePath, MAX_PATH);
         const auto AppDir = std::filesystem::path(ExePath).parent_path();
-        const auto Res = lr::phone::ActivateUsbPhoneHost(AppDir);
+        const auto TargetAddress = workspace::Text(Args, "address");
+        const auto TargetName = workspace::Text(Args, "name");
+        const auto Res = lr::phone::ActivateUsbPhoneHost(AppDir, TargetAddress, TargetName);
         if (!Res.Ok)
         {
             throw std::runtime_error(Res.Message);
         }
         LocalStatus_ = Res.Message;
+        Discovery_->Browse(Networks_);
     }
     else if (Action == "screenModes")
     {

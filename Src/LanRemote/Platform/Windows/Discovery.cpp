@@ -357,7 +357,7 @@ namespace lr::windows
                 return {};
             }
             DiscoveredDevice Device{CleanName(Name), CleanName(System),
-                {Sender, static_cast<std::uint16_t>(Port)}, {}, {}, false, false};
+                {Sender, static_cast<std::uint16_t>(Port)}, {}, {}, false, false, false};
             if (IdText != "-")
             {
                 Device.Fingerprint = Unhex(IdText);
@@ -383,6 +383,7 @@ namespace lr::windows
                 }
                 Device.TrustedLanDirect = (Flags.find("lan_open=1") != std::string::npos || Flags == "1");
                 Device.LanShare = Flags.find("lan_share=1") != std::string::npos || Device.TrustedLanDirect;
+                Device.PhoneReady = Flags.find("phone_ready=1") != std::string::npos;
             }
             return Device;
         }

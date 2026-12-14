@@ -615,6 +615,27 @@ class DeviceDirectoryView extends StatelessWidget {
                           ),
                         ),
                         const SizedBox(width: 8),
+                        if (Filtered[I].PhoneHost && !Filtered[I].PhoneReady) ...[
+                          WinUiButton(
+                            Label: Model.Busy('phoneActivate-${Filtered[I].Id}')
+                                ? '激活中…'
+                                : '一键激活',
+                            Accent: true,
+                            Compact: true,
+                            OnPressed: Model.Busy('phoneActivate-${Filtered[I].Id}')
+                                ? null
+                                : () => Model.Run(
+                                    'phoneActivate-${Filtered[I].Id}',
+                                    'activatePhoneHost',
+                                    {
+                                      'id': Filtered[I].Id,
+                                      'address': Filtered[I].Address,
+                                      'name': Filtered[I].Name,
+                                    },
+                                  ),
+                          ),
+                          const SizedBox(width: 6),
+                        ],
                         DeviceConnectButton(
                           Model: Model,
                           View: View,
@@ -630,6 +651,7 @@ class DeviceDirectoryView extends StatelessWidget {
                       ],
                     ),
                   ),
+                  CommandIssue(Model, 'phoneActivate-${Filtered[I].Id}'),
                   CommandIssue(Model, 'device-${Filtered[I].Id}'),
                 ],
               ],

@@ -95,10 +95,121 @@ class DeviceCenterpiecePane extends StatelessWidget {
           ),
         ),
         CommandIssue(Model, 'device-${Device.Id}'),
-        if (View.SupportsHosting) ...[
+        if (Device.PhoneHost) ...[
+          const SizedBox(height: 16),
+          _PhoneActivationCard(Model: Model, View: View, Device: Device),
+        ],
+        if (View.SupportsHosting && !Device.PhoneHost) ...[
           const SizedBox(height: 16),
           LocalHostStrip(View: View, Receive: Receive),
         ],
+      ],
+    );
+  }
+}
+
+/// 手机被控设备专属真息屏激活卡片：直接挂载在对应手机页面上，按 IP 与型号定向激活。
+class _PhoneActivationCard extends StatelessWidget {
+  const _PhoneActivationCard({
+    required this.Model,
+    required this.View,
+    required this.Device,
+  });
+
+  final WorkspaceController Model;
+  final WorkspaceSnapshot View;
+  final RemoteDevice Device;
+
+  @override
+  Widget build(BuildContext Context) {
+    final T = FluentTokens.FromContext(Context);
+    final AreaKey = 'phoneActivate-${Device.Id}';
+    final Busy = Model.Busy(AreaKey);
+    final Ready = Device.PhoneReady;
+    final StatusText = View.Status.trim();
+    final ShowSuccessHint =
+        StatusText.startsWith('已激活') &&
+        (StatusText.contains(Device.Address) ||
+            StatusText.contains(Device.Name));
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        WinUiSurface(
+          PaddingValue: const EdgeInsets.symmetric(
+            horizontal: 18,
+            vertical: 15,
+          ),
+          Child: Row(
+            children: [
+              Icon(
+                fluent.FluentIcons.cell_phone,
+                size: 22,
+                color: Ready ? T.Success : T.Accent,
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            '${Device.Name} · 真息屏引擎',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: T.Ink,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        WinUiStatusBadge(
+                          Label: Ready ? '已就绪' : '待首次激活',
+                          Active: Ready,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      Ready
+                          ? '真息屏引擎已在本机后台常驻（${Device.Address}），可直接拔线局域网免批息屏远控'
+                          : '请将 ${Device.Name}（${Device.Address}）接入 USB 并允许调试，点击右侧按钮定向激活后即可拔线无线使用',
+                      style: TextStyle(fontSize: 12, color: T.InkSecondary),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              WinUiButton(
+                Label: Busy
+                    ? '正在激活…'
+                    : (Ready ? '重新激活此手机' : '一键激活此手机'),
+                Accent: !Ready,
+                Subtle: Ready,
+                Compact: true,
+                OnPressed: Busy
+                    ? null
+                    : () => Model.Run(AreaKey, 'activatePhoneHost', {
+                        'id': Device.Id,
+                        'address': Device.Address,
+                        'name': Device.Name,
+                      }),
+              ),
+            ],
+          ),
+        ),
+        if (ShowSuccessHint) ...[
+          const SizedBox(height: 8),
+          InlineNotice(
+            StatusText,
+            IconValue: Icons.check_circle_outline,
+          ),
+        ],
+        CommandIssue(Model, AreaKey),
       ],
     );
   }

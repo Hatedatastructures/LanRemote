@@ -83,11 +83,19 @@ public final class PhoneDaemonMain {
         }));
 
         System.out.println("LanRemote PhoneDaemon started, connecting to 127.0.0.1:" + ipcPort);
+        String lastErr = "";
         while (true) {
-            try (Socket socket = new Socket(InetAddress.getLoopbackAddress(), ipcPort)) {
+            try (Socket socket = new Socket(InetAddress.getByName("127.0.0.1"), ipcPort)) {
                 socket.setTcpNoDelay(true);
+                lastErr = "";
+                System.out.println("LanRemote PhoneDaemon connected to app on 127.0.0.1:" + ipcPort);
                 handleAppConnection(socket);
-            } catch (Throwable ignored) {
+            } catch (Throwable err) {
+                String msg = err.getClass().getSimpleName() + ": " + err.getMessage();
+                if (!msg.equals(lastErr)) {
+                    lastErr = msg;
+                    System.err.println("LanRemote PhoneDaemon IPC retry: " + msg);
+                }
                 stopStreamAndRestorePower();
                 try {
                     Thread.sleep(500);

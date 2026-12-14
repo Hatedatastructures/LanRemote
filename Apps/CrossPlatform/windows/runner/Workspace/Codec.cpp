@@ -41,6 +41,7 @@ namespace workspace
             {Value("trustedLanDirect"), Value(TrustedLanDirect)},
             {Value("phoneHost"), Value(PhoneHost)},
             {Value("lanShare"), Value(LanShare)},
+            {Value("phoneReady"), Value(PhoneReady)},
         });
     }
 

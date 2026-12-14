@@ -16,6 +16,7 @@ class RemoteDevice {
       TrustedLanDirect = Data['trustedLanDirect'] == true,
       PhoneHost = Data['phoneHost'] == true,
       LanShare = Data['lanShare'] == true,
+      PhoneReady = Data['phoneReady'] == true,
       Pinned = Data['pinned'] as bool,
       Direct = Data['direct'] as bool,
       LastConnected = Data['lastConnected'] as int;
@@ -28,13 +29,14 @@ class RemoteDevice {
   final bool Nearby;
   final bool Hub;
   final bool Account, AccountOnline, TrustedLanDirect;
-  final bool PhoneHost, LanShare;
+  final bool PhoneHost, LanShare, PhoneReady;
   final bool Pinned;
   final bool Direct;
   final int LastConnected;
 
   String get Availability {
     if (PhoneHost && Nearby) {
+      if (!PhoneReady) return '待首次 USB 激活';
       if (Account) return '同账号 · 免批息屏';
       if (TrustedLanDirect) return '局域网直连 · 免批息屏';
       return '局域网共享 · 需手机确认';

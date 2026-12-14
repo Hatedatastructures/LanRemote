@@ -271,7 +271,8 @@ class PhoneHostService : Service() {
             fingerprintHex = fpHex,
             accountTagHex = prefs.getString("account_tag_hex", "") ?: "",
             lanShareEnabled = prefs.getBoolean("lan_share", false),
-            trustedLanDirect = prefs.getBoolean("trusted_lan_direct", false)
+            trustedLanDirect = prefs.getBoolean("trusted_lan_direct", false),
+            daemonReady = daemonReady.get()
         )
     }
 
@@ -286,7 +287,10 @@ class PhoneHostService : Service() {
                 while (running.get()) {
                     val sock = server.accept()
                     sock.tcpNoDelay = true
-                    handleDaemonSocket(sock)
+                    Thread({ handleDaemonSocket(sock) }, "LanRemotePhoneDaemonConn").apply {
+                        isDaemon = true
+                        start()
+                    }
                 }
             } catch (_: Throwable) {
             }
@@ -314,6 +318,7 @@ class PhoneHostService : Service() {
                             screenOffSupported = body[4].toInt() != 0
                             daemonReady.set(true)
                             lastError = ""
+                            refreshBeaconConfig()
                             updateNotification()
                             publishState()
                         }
@@ -340,11 +345,15 @@ class PhoneHostService : Service() {
             }
         } catch (_: Throwable) {
         } finally {
-            daemonReady.set(false)
-            daemonOut = null
             runCatching { sock.close() }
-            if (daemonSocket === sock) daemonSocket = null
-            publishState()
+            if (daemonSocket === sock) {
+                daemonReady.set(false)
+                daemonOut = null
+                daemonSocket = null
+                refreshBeaconConfig()
+                updateNotification()
+                publishState()
+            }
         }
     }
 

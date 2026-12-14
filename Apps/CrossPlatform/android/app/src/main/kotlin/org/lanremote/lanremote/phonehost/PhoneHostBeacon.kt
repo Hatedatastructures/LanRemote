@@ -37,7 +37,8 @@ class PhoneHostBeacon(private val context: Context) {
         val fingerprintHex: String = "",
         val accountTagHex: String = "",
         val lanShareEnabled: Boolean = false,
-        val trustedLanDirect: Boolean = false
+        val trustedLanDirect: Boolean = false,
+        val daemonReady: Boolean = false
     )
 
     private val running = AtomicBoolean(false)
@@ -142,9 +143,8 @@ class PhoneHostBeacon(private val context: Context) {
             flags.add("lan_share=1")
             if (cfg.trustedLanDirect) flags.add("lan_open=1")
         }
-        if (flags.isNotEmpty()) {
-            sb.append(flags.joinToString(",")).append('\n')
-        }
+        flags.add(if (cfg.daemonReady) "phone_ready=1" else "phone_ready=0")
+        sb.append(flags.joinToString(",")).append('\n')
         return sb.toString().toByteArray(Charsets.UTF_8)
     }
 

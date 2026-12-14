@@ -29,6 +29,8 @@ namespace lr::windows
         bool TrustedLanDirect = false;
         /** @brief 设备是否显式开启了「局域网共享」（允许同网段发现并在连接时由被控端弹窗核验 IP）。 */
         bool LanShare = false;
+        /** @brief 手机被控端是否已就绪真息屏引擎（由 UDP 发现报文 phone_ready=1 实时通告）。 */
+        bool PhoneReady = false;
     };
 
     class DiscoveryService

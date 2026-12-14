@@ -80,7 +80,7 @@ class _PhoneHostPageState extends State<PhoneHostPage>
         final Settled = await PhoneHostChannel.GetState();
         if (mounted) setState(() => _State = Settled);
         if (Settled.Running && !Settled.DaemonReady) {
-          _Toast('服务已启动。如尚未激活真息屏，请在电脑端插 USB 点击「一键激活 USB 手机」。');
+          _Toast('服务已启动。如尚未激活真息屏，请插 USB 并在电脑端本设备页面点击「一键激活此手机」。');
         }
       }
     } finally {
@@ -302,14 +302,14 @@ class _PhoneHostPageState extends State<PhoneHostPage>
                               ? (_State.WirelessDebuggingOn
                                   ? '已获 WRITE_SECURE_SETTINGS 授权 · 无线调试已自动开启'
                                   : '已获授权，点此自动打开无线调试')
-                              : '首次在电脑端插 USB 点「一键激活 USB 手机」后，以后即可由 App 自动开无线调试',
+                              : '首次插 USB 在电脑端本设备页面点「一键激活此手机」后，以后即可由 App 自动开无线调试',
                           OnTap: () async {
                             if (_State.HasWriteSecureSettings) {
                               final Ok = await PhoneHostChannel.EnableWirelessDebugging();
                               await _Refresh();
                               _Toast(Ok ? '已自动开启系统无线调试' : '未能切换无线调试，请前往开发者选项');
                             } else {
-                              _Toast('请用数据线连接电脑，在电脑端「接收设置 → 一键激活 USB 手机」完成首次授权。');
+                              _Toast('请用数据线连接电脑，在电脑端选中本手机后点击「一键激活此手机」完成首次授权。');
                             }
                           },
                         ),
