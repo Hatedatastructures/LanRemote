@@ -10,8 +10,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
-import android.net.LocalServerSocket
-import android.net.LocalSocket
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
@@ -22,6 +20,7 @@ import java.io.DataOutputStream
 import java.io.EOFException
 import java.io.IOException
 import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
@@ -44,7 +43,7 @@ class PhoneHostService : Service() {
 
         private const val CHANNEL_ID = "lanremote_phone_host"
         private const val NOTIF_ID = 45865
-        private const val DAEMON_SOCKET_NAME = "lanremote_phonehost_v1"
+        private const val DAEMON_IPC_PORT = 45866
 
         private val listeners = CopyOnWriteArrayList<(Map<String, Any?>) -> Unit>()
 
@@ -142,11 +141,11 @@ class PhoneHostService : Service() {
     @Volatile private var lastError = ""
 
     private var beacon: PhoneHostBeacon? = null
-    private var daemonServer: LocalServerSocket? = null
+    private var daemonServer: ServerSocket? = null
     private var tcpServer: ServerSocket? = null
 
     private val daemonWriteLock = Any()
-    @Volatile private var daemonSocket: LocalSocket? = null
+    @Volatile private var daemonSocket: Socket? = null
     @Volatile private var daemonOut: DataOutputStream? = null
     @Volatile private var activeClientSocket: Socket? = null
     @Volatile private var activeClientChannel: EncryptedFrameChannel? = null
@@ -279,10 +278,14 @@ class PhoneHostService : Service() {
     private fun startDaemonServer() {
         daemonAcceptThread = Thread({
             try {
-                val server = LocalServerSocket(DAEMON_SOCKET_NAME)
+                // 使用仅绑定 127.0.0.1 的回环 TCP 端口与 shell 守护进程通信：100% 兼容 Android 11-16 SELinux 且局域网不可直连。
+                val server = ServerSocket(DAEMON_IPC_PORT, 4, InetAddress.getByName("127.0.0.1")).apply {
+                    reuseAddress = true
+                }
                 daemonServer = server
                 while (running.get()) {
                     val sock = server.accept()
+                    sock.tcpNoDelay = true
                     handleDaemonSocket(sock)
                 }
             } catch (_: Throwable) {
@@ -290,7 +293,7 @@ class PhoneHostService : Service() {
         }, "LanRemotePhoneDaemonRx").apply { isDaemon = true; start() }
     }
 
-    private fun handleDaemonSocket(sock: LocalSocket) {
+    private fun handleDaemonSocket(sock: Socket) {
         runCatching { daemonSocket?.close() }
         daemonSocket = sock
         val input = DataInputStream(BufferedInputStream(sock.inputStream, 65536))
@@ -311,6 +314,7 @@ class PhoneHostService : Service() {
                             screenOffSupported = body[4].toInt() != 0
                             daemonReady.set(true)
                             lastError = ""
+                            updateNotification()
                             publishState()
                         }
                     }

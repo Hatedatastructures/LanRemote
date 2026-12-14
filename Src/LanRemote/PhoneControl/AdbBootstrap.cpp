@@ -157,13 +157,14 @@ namespace lr::phone
         auto LaunchDetachedDaemon(const std::filesystem::path& Adb, const std::wstring& Serial)
             -> void
         {
-            // 使用 setsid 脱离 adb shell 会话常驻后台（实测 Android 14/15 拔线后 PPID=1 持久驻留）
-            const std::wstring Args = L"-s " + Serial +
-                L" shell \"pkill -f org.lanremote.phonehost.daemon.PhoneDaemonMain 2>/dev/null; "
-                L"setsid sh -c 'CLASSPATH=/data/local/tmp/lanremote-phone-daemon.dex app_process / "
-                L"org.lanremote.phonehost.daemon.PhoneDaemonMain lanremote_phonehost_v1' "
+            // 分两条 adb shell 执行 pkill 与 setsid，避免单条命令行中 pkill 匹配到后续 setsid 参数而自杀。
+            (void)RunHiddenProcess(Adb, L"-s " + Serial + L" shell pkill -f PhoneDaemonMain", 3000);
+            Sleep(200);
+            const std::wstring StartArgs = L"-s " + Serial +
+                L" shell \"setsid sh -c 'CLASSPATH=/data/local/tmp/lanremote-phone-daemon.dex app_process / "
+                L"org.lanremote.phonehost.daemon.PhoneDaemonMain 45866' "
                 L"</dev/null >/dev/null 2>&1 &\"";
-            (void)RunHiddenProcess(Adb, Args, 4000);
+            (void)RunHiddenProcess(Adb, StartArgs, 4000);
         }
     } // namespace
 

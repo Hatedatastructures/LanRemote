@@ -3,20 +3,19 @@ package org.lanremote.phonehost.daemon;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
-import android.net.LocalSocket;
-import android.net.LocalSocketAddress;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.Surface;
-
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -27,7 +26,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * exclusively over a local abstract Unix socket to the LanRemote Android app.
  */
 public final class PhoneDaemonMain {
-    private static final String DEFAULT_SOCKET = "lanremote_phonehost_v1";
+    private static final int DEFAULT_IPC_PORT = 45866;
 
     private static final int CMD_START_STREAM = 0x01;
     private static final int CMD_STOP_STREAM = 0x02;
@@ -59,8 +58,16 @@ public final class PhoneDaemonMain {
     private static volatile long touchDownTime = 0;
 
     public static void main(String[] args) {
-        final String socketName = (args != null && args.length > 0 && !args[0].isEmpty())
-                ? args[0] : DEFAULT_SOCKET;
+        int ipcPort = DEFAULT_IPC_PORT;
+        if (args != null && args.length > 0 && !args[0].isEmpty()) {
+            try {
+                int parsed = Integer.parseInt(args[0]);
+                if (parsed > 1024 && parsed <= 65535) {
+                    ipcPort = parsed;
+                }
+            } catch (NumberFormatException ignored) {
+            }
+        }
         final boolean probeOnly = args != null && args.length > 0 && "--probe".equals(args[0]);
         if (probeOnly) {
             DisplayBridge.DisplayMetricsInfo info = DisplayBridge.getDisplayInfo();
@@ -75,10 +82,10 @@ public final class PhoneDaemonMain {
             stopStreamAndRestorePower();
         }));
 
-        System.out.println("LanRemote PhoneDaemon started, waiting on localabstract:" + socketName);
+        System.out.println("LanRemote PhoneDaemon started, connecting to 127.0.0.1:" + ipcPort);
         while (true) {
-            try (LocalSocket socket = new LocalSocket()) {
-                socket.connect(new LocalSocketAddress(socketName, LocalSocketAddress.Namespace.ABSTRACT));
+            try (Socket socket = new Socket(InetAddress.getLoopbackAddress(), ipcPort)) {
+                socket.setTcpNoDelay(true);
                 handleAppConnection(socket);
             } catch (Throwable ignored) {
                 stopStreamAndRestorePower();
@@ -91,7 +98,7 @@ public final class PhoneDaemonMain {
         }
     }
 
-    private static void handleAppConnection(LocalSocket socket) throws IOException {
+    private static void handleAppConnection(Socket socket) throws IOException {
         DataInputStream in = new DataInputStream(new BufferedInputStream(socket.getInputStream(), 16384));
         DataOutputStream out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream(), 65536));
 
