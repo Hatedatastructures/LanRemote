@@ -179,6 +179,8 @@ namespace lr
         unsigned Height = 0;
         /** @brief 刷新率，单位为赫兹。 */
         unsigned Refresh = 0;
+        /** @brief 可选目标显示标识（仅用于 Remove，0 表示移除最近创建的扩展虚拟屏）。 */
+        unsigned TargetId = 0;
     };
 
     /** @brief 汇报虚拟显示操作结果和显示目标。 */

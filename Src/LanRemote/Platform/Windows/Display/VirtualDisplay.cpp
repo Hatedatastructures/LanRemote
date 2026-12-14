@@ -208,11 +208,11 @@ namespace lr::windows
             return Driver;
         }
 
-        // 进程内共享 SudoVDA 句柄与看门狗，支持 1 个主屏接管槽位 (LRVDA0001) + 最多 3 个扩展虚拟屏槽位 (LRVDA0002~0004) 解耦共存。
+        // 进程内共享 SudoVDA 句柄与看门狗，顶配支持 1 个主屏接管槽位 (LRVDA0001) + 最多 9 个扩展虚拟屏槽位 (LRVDA0002~0010) 满载 SudoVDA 10 屏上限。
         class SharedVirtualDriver
         {
         public:
-            static constexpr std::size_t MaxExtendSlots = 3;
+            static constexpr std::size_t MaxExtendSlots = 9;
             static constexpr std::size_t TotalSlots = 1 + MaxExtendSlots;
 
             class Token
@@ -490,7 +490,7 @@ namespace lr::windows
             }
             BeforeConfiguration = std::move(*Configuration);
             Request = {Mode.MaxWidth, Mode.MaxHeight, Mode.Fps * 1000u, {}, "LanRemote", {}};
-            // 按固定槽位编号 (0=PrimaryTakeover LRVDA0001, 1~3=Extend LRVDA0002~0004) 复用稳定 GUID，
+            // 按固定槽位编号 (0=PrimaryTakeover LRVDA0001, 1~9=Extend LRVDA0002~0010) 复用稳定 GUID，
             // 既支持同时创建多块相同/不同分辨率虚拟屏，又杜绝随机 GUID 在设备管理器堆积断开态幽灵显示器。
             const auto SlotNum = static_cast<unsigned char>(Driver.Slot() + 1u);
             Request.Instance = GUID{0x7a3e4c10u, 0x5b21u, 0x4d8eu,

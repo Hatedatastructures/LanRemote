@@ -257,8 +257,10 @@ namespace lr::windows
         const bool NextInputPaused = NextReady && Tools.InputPaused;
         const bool ClosePanel = ResetInput && (!Self.ToolPane || NextCanRetry);
         const bool ReturnFocus = GetFocus() == Self.Retry || (Self.PanelOpen && ClosePanel);
-        const bool DisplaysChanged =
-            Self.Display != Tools.Display || !std::ranges::equal(Self.Displays, Tools.Displays);
+        const bool PreserveTransitionDisplays =
+            !NextReady && Tools.TransitionStill != nullptr && Tools.Displays.empty() && !Self.Displays.empty();
+        const bool DisplaysChanged = !PreserveTransitionDisplays &&
+            (Self.Display != Tools.Display || !std::ranges::equal(Self.Displays, Tools.Displays));
         const bool TabsChanged = DisplaysChanged || Self.DisplayStreams != Tools.DisplayStreams ||
             !std::ranges::equal(Self.DetachedDisplays, Tools.DetachedDisplays);
         const ScreenSize NextSourceSize{Tools.SourceWidth, Tools.SourceHeight};
@@ -373,10 +375,13 @@ namespace lr::windows
         Self.VoiceUplinkActive = Tools.VoiceUplinkActive && Self.Ready;
         Self.FullFps = Tools.FullFps && Self.Ready;
         Self.FullBitrate = Tools.FullBitrate && Self.Ready;
-        Self.Display = Tools.Display;
-        if (DisplaysChanged)
+        if (!PreserveTransitionDisplays)
         {
-            Self.Displays.assign(Tools.Displays.begin(), Tools.Displays.end());
+            Self.Display = Tools.Display;
+            if (DisplaysChanged)
+            {
+                Self.Displays.assign(Tools.Displays.begin(), Tools.Displays.end());
+            }
         }
         Self.ToolsGeneration = Tools.Generation;
         Self.FilesAvailable = Tools.FilesAvailable && Self.Ready;

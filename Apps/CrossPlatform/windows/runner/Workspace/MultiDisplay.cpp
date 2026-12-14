@@ -85,7 +85,7 @@ auto WorkspaceBridge::State::CreateExtendedDisplayFromViewer()
     Service_->ManageDisplay({lr::DisplayAction::Create, Width, Height, TargetRefresh}, Generation_);
 }
 
-auto WorkspaceBridge::State::RemoveExtendedDisplayFromViewer()
+auto WorkspaceBridge::State::RemoveExtendedDisplayFromViewer(unsigned DisplayId)
     -> void
 {
     if (!Generation_)
@@ -98,7 +98,7 @@ auto WorkspaceBridge::State::RemoveExtendedDisplayFromViewer()
     {
         return;
     }
-    Service_->ManageDisplay({lr::DisplayAction::Remove, 0, 0, 0}, Generation_);
+    Service_->ManageDisplay({lr::DisplayAction::Remove, 0, 0, 0, DisplayId}, Generation_);
 }
 
 auto WorkspaceBridge::State::SelectDisplayFromViewer(unsigned Display)
@@ -195,28 +195,30 @@ auto WorkspaceBridge::State::OpenDetachedDisplay(unsigned DisplayId)
         return;
     }
 
+    auto TargetId = std::make_shared<std::atomic<unsigned>>(DisplayId);
     win::SessionCallbacks SubCb;
-    SubCb.Input = [this, DisplayId](lr::Input Input)
+    SubCb.Input = [this, TargetId](lr::Input Input)
     {
         if (const auto Gen = Generation_.load(std::memory_order_acquire); Gen && Service_)
         {
-            Service_->SendInputEvent(Input, Gen, DisplayId);
+            Service_->SendInputEvent(Input, Gen, TargetId->load(std::memory_order_acquire));
         }
     };
-    SubCb.ExposeVideo = [this, DisplayId](unsigned)
+    SubCb.ExposeVideo = [this, TargetId](unsigned)
     {
         if (const auto Gen = Generation_.load(std::memory_order_acquire); Gen && Service_)
         {
-            Service_->ExposeVideo(Gen, DisplayId);
+            Service_->ExposeVideo(Gen, TargetId->load(std::memory_order_acquire));
         }
     };
-    SubCb.ScreenResolution = [this, DisplayId](lr::ScreenSize Size)
+    SubCb.ScreenResolution = [this, TargetId](lr::ScreenSize Size)
     {
         PostWorkspaceTask(
-            [this, DisplayId, Size]
+            [this, TargetId, Size]
             {
                 const auto Gen = Generation_.load(std::memory_order_acquire);
-                if (!Gen || !Service_)
+                const auto CurId = TargetId->load(std::memory_order_acquire);
+                if (!Gen || !Service_ || !CurId)
                 {
                     return;
                 }
@@ -226,18 +228,18 @@ auto WorkspaceBridge::State::OpenDetachedDisplay(unsigned DisplayId)
                 {
                     return;
                 }
-                ResizingDetachedUntil_[DisplayId] = lr::Clock::now() + std::chrono::seconds(8);
-                Service_->SetScreenSize(Size, Gen, DisplayId);
+                ResizingDetachedUntil_[CurId] = lr::Clock::now() + std::chrono::seconds(8);
+                Service_->SetScreenSize(Size, Gen, CurId);
             });
     };
-    SubCb.ScreenScale = [this, DisplayId](unsigned Percent)
+    SubCb.ScreenScale = [this, TargetId](unsigned Percent)
     {
         PostWorkspaceTask(
-            [this, DisplayId, Percent]
+            [this, TargetId, Percent]
             {
                 if (const auto Gen = Generation_.load(std::memory_order_acquire); Gen && Service_)
                 {
-                    Service_->SetScreenScale(Percent, Gen, DisplayId);
+                    Service_->SetScreenScale(Percent, Gen, TargetId->load(std::memory_order_acquire));
                 }
             });
     };
@@ -300,25 +302,35 @@ auto WorkspaceBridge::State::OpenDetachedDisplay(unsigned DisplayId)
                 }
             });
     };
-    SubCb.RemoveExtendedDisplay = [this] { PostWorkspaceTask([this] { RemoveExtendedDisplayFromViewer(); }); };
-    SubCb.Closed = [this, DisplayId]
+    SubCb.RemoveExtendedDisplay = [this, TargetId](unsigned RequestedId)
     {
         PostWorkspaceTask(
-            [this, DisplayId]
+            [this, TargetId, RequestedId]
             {
-                if (Service_)
+                const auto CurId = RequestedId ? RequestedId : TargetId->load(std::memory_order_acquire);
+                RemoveExtendedDisplayFromViewer(CurId);
+            });
+    };
+    SubCb.Closed = [this, TargetId]
+    {
+        PostWorkspaceTask(
+            [this, TargetId]
+            {
+                const auto CurId = TargetId->load(std::memory_order_acquire);
+                if (Service_ && CurId)
                 {
-                    Service_->CloseDisplayStream(DisplayId);
+                    Service_->CloseDisplayStream(CurId);
                 }
-                if (const auto It = DetachedWindows_.find(DisplayId); It != DetachedWindows_.end())
+                if (const auto It = DetachedWindows_.find(CurId); It != DetachedWindows_.end())
                 {
                     if (It->second)
                     {
                         It->second->Hide();
                     }
-                    ClosingDetachedWindows_[DisplayId] = std::move(It->second);
+                    ClosingDetachedWindows_[CurId] = std::move(It->second);
                     DetachedWindows_.erase(It);
                 }
+                DetachedTargetIds_.erase(CurId);
                 Wake_->Post();
             });
     };
@@ -337,6 +349,7 @@ auto WorkspaceBridge::State::OpenDetachedDisplay(unsigned DisplayId)
     void* Render = Sub->RenderHandle();
     auto* SubPtr = Sub.get();
     DetachedWindows_.emplace(DisplayId, std::move(Sub));
+    DetachedTargetIds_.emplace(DisplayId, std::move(TargetId));
     RegisterCursorWindow(SubPtr);
     Service_->OpenDisplayStream(DisplayId, Render, Generation_);
     Service_->SetDisplayStreamFps(DisplayId, 0, Generation_);
@@ -388,6 +401,7 @@ auto WorkspaceBridge::State::CloseAllDetachedWindows()
         }
     }
     DetachedWindows_.clear();
+    DetachedTargetIds_.clear();
     for (auto& [Id, Sub] : ClosingDetachedWindows_)
     {
         static_cast<void>(Id);
@@ -404,7 +418,7 @@ auto WorkspaceBridge::State::SyncEmbeddedParallelDesktops(const win::SessionInfo
     -> void
 {
     if (!Viewer_ || !Service_ || !Generation_ || Info.Phase != lr::Phase::Streaming ||
-        !Info.DisplayStreamsSupported)
+        !Info.DisplayStreamsSupported || !Info.VideoTransition.empty())
     {
         return;
     }
@@ -585,6 +599,69 @@ auto WorkspaceBridge::State::SyncDetachedWindows(const win::SessionInfo& Info)
     {
         return;
     }
+    // 主屏分辨率/格式过渡重连期间保留全部独立副屏窗口不销毁，待主屏恢复后自动原地重连或重绑定新 DisplayId。
+    if (!Info.VideoTransition.empty() && Info.Phase != lr::Phase::Disconnected)
+    {
+        for (auto& [Id, Sub] : DetachedWindows_)
+        {
+            static_cast<void>(Id);
+            if (Sub)
+            {
+                Sub->Update(L"正在切换主屏分辨率…", 0, 0, false);
+            }
+        }
+        return;
+    }
+    // 若主屏或副屏重建虚拟屏导致原 DisplayId 变更，将独立副窗无缝重绑定到新的未占用虚拟屏 ID。
+    if (Info.Phase == lr::Phase::Streaming)
+    {
+        std::vector<std::pair<unsigned, unsigned>> Remaps;
+        for (const auto& [Id, Sub] : DetachedWindows_)
+        {
+            static_cast<void>(Sub);
+            if (std::ranges::find(Info.Displays, Id, &lr::DisplayMode::Id) != Info.Displays.end())
+            {
+                continue;
+            }
+            for (const auto& Disp : Info.Displays)
+            {
+                if (!Disp.IsVirtual || Disp.Primary || Disp.Id == Info.Display ||
+                    DetachedWindows_.contains(Disp.Id) ||
+                    std::ranges::any_of(Remaps, [&](const auto& P) { return P.second == Disp.Id; }))
+                {
+                    continue;
+                }
+                Remaps.emplace_back(Id, Disp.Id);
+                break;
+            }
+        }
+        for (const auto& [OldId, NewId] : Remaps)
+        {
+            auto WinNode = DetachedWindows_.extract(OldId);
+            if (WinNode.empty())
+            {
+                continue;
+            }
+            WinNode.key() = NewId;
+            auto Inserted = DetachedWindows_.insert(std::move(WinNode));
+            if (auto IdNode = DetachedTargetIds_.extract(OldId); !IdNode.empty())
+            {
+                if (IdNode.mapped())
+                {
+                    IdNode.mapped()->store(NewId, std::memory_order_release);
+                }
+                IdNode.key() = NewId;
+                DetachedTargetIds_.insert(std::move(IdNode));
+            }
+            ResizingDetachedUntil_.erase(OldId);
+            if (Inserted.inserted && Inserted.position->second && Service_ && Generation_)
+            {
+                Service_->OpenDisplayStream(NewId, Inserted.position->second->RenderHandle(), Generation_);
+                Service_->SetDisplayStreamFps(NewId, 0, Generation_);
+                Service_->RequestDisplayScreenOptions(NewId, Generation_);
+            }
+        }
+    }
     const unsigned LocalRefresh = CachedLocalRefresh_ ? CachedLocalRefresh_ : 60u;
     const unsigned MaxFps = std::min(LocalRefresh, Info.ConfiguredVideo.Software ? 30u : 240u);
     const bool Is444 = Info.Requested.Chroma == lr::VideoChroma::Yuv444;
@@ -700,6 +777,7 @@ auto WorkspaceBridge::State::SyncDetachedWindows(const win::SessionInfo& Info)
                 ClosingDetachedWindows_[Id] = std::move(It->second);
             }
             DetachedWindows_.erase(It);
+            DetachedTargetIds_.erase(Id);
         }
     }
 }

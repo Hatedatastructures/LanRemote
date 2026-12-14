@@ -437,22 +437,36 @@ namespace lr::windows
                 Modes.push_back(Mode);
                 ConfigureVirtualPath(Path, Index, Desired.Fps);
                 Paths.push_back(Path);
-                const auto Apply = [&](UINT Flag)
+                const auto TryActivate = [&](UINT ExtraFlags) -> bool
                 {
-                    return SetDisplayConfig(static_cast<UINT>(Paths.size()), Paths.data(),
-                        static_cast<UINT>(Modes.size()), Modes.data(), ExtensionApply | Flag);
-                };
-                if (Apply(SDC_VALIDATE) == ERROR_SUCCESS)
-                {
+                    if (SetDisplayConfig(static_cast<UINT>(Paths.size()), Paths.data(),
+                            static_cast<UINT>(Modes.size()), Modes.data(),
+                            ExtensionApply | ExtraFlags | SDC_VALIDATE) != ERROR_SUCCESS)
+                    {
+                        return false;
+                    }
                     const auto Latest = QueryConfiguration(QDC_ONLY_ACTIVE_PATHS | ExtensionQuery);
                     if (!Latest || !KeepsExistingDisplays(Before, *Latest, Owned))
                     {
                         return false;
                     }
-                    if (Apply(SDC_APPLY) != ERROR_SUCCESS)
+                    if (SetDisplayConfig(static_cast<UINT>(Paths.size()), Paths.data(),
+                            static_cast<UINT>(Modes.size()), Modes.data(),
+                            ExtensionApply | ExtraFlags | SDC_APPLY) != ERROR_SUCCESS)
                     {
                         throw std::runtime_error("Windows could not activate the virtual extension");
                     }
+                    return true;
+                };
+                if (TryActivate(0))
+                {
+                    return true;
+                }
+                // 高刷新率（144/165/240Hz）或 5K/8K 扩展屏若被 CCD 校验拒绝精确刷新率，
+                // 回退由驱动默认刷新率激活，随后由 Ready() 经 ChangeDisplaySettingsExW 锁定目标分辨率与帧率。
+                Paths.back().targetInfo.refreshRate = {0, 0};
+                if (TryActivate(SDC_ALLOW_CHANGES))
+                {
                     return true;
                 }
                 Paths.pop_back();

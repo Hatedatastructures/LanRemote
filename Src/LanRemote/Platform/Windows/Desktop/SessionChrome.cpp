@@ -624,7 +624,7 @@ namespace lr::windows
                 if (ClosableVirtual && LocalX >= TabRc.right - Scaled(22))
                 {
                     DismissPanel();
-                    Callbacks.RemoveExtendedDisplay();
+                    Callbacks.RemoveExtendedDisplay(Id);
                 }
                 else
                 {

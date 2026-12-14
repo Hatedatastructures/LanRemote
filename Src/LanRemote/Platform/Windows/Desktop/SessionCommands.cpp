@@ -241,14 +241,21 @@ namespace lr::windows
         EnableWindow(Control(detail::DisplayId),
             Ready && (Callbacks.CreateExtendedDisplay || Callbacks.OpenDisplays ||
                          (!Displays.empty() && Callbacks.SelectDisplay)));
-        const bool HasExtendVirtual = std::ranges::any_of(Displays,
+        const unsigned ActiveId = ActiveEmbeddedDisplay ? ActiveEmbeddedDisplay : Display;
+        const auto ActiveDispIt = std::ranges::find(Displays, ActiveId, &DisplayMode::Id);
+        const bool ViewingExtendVirtual =
+            ActiveDispIt != Displays.end() && ActiveDispIt->IsVirtual && !ActiveDispIt->Primary;
+        const auto ExtendVirtualCount = std::ranges::count_if(Displays,
             [](const DisplayMode& D) { return D.IsVirtual && !D.Primary; });
-        SetWindowTextW(Control(detail::DisplayOptionsId), HasExtendVirtual ? L"删除虚拟屏" : L"创建虚拟屏");
+        const bool CanAddVirtual = ExtendVirtualCount < 9 && Displays.size() < MaxSessionDisplays;
+        SetWindowTextW(Control(detail::DisplayOptionsId),
+            ViewingExtendVirtual ? L"删除当前虚拟屏" : L"创建虚拟屏");
         EnableWindow(Control(detail::DisplayOptionsId),
             Ready &&
-                (HasExtendVirtual
+                (ViewingExtendVirtual
                         ? static_cast<bool>(Callbacks.RemoveExtendedDisplay || Callbacks.OpenDisplays)
-                        : static_cast<bool>(Callbacks.CreateExtendedDisplay || Callbacks.OpenDisplays)));
+                        : (CanAddVirtual &&
+                              static_cast<bool>(Callbacks.CreateExtendedDisplay || Callbacks.OpenDisplays))));
         EnableWindow(Control(detail::SourceSizeId), Ready && SourceSize.Width && Callbacks.ScreenResolution);
         const bool LocalPhysicalMatch = ModeOptions &&
             std::ranges::find(ModeOptions->Sizes, LocalScreenSize()) != ModeOptions->Sizes.end();
@@ -375,14 +382,19 @@ namespace lr::windows
         }
         if (Id == detail::DisplayOptionsId && Page == detail::PanelPage::Displays)
         {
-            const bool HasExtendVirtual = std::ranges::any_of(Displays,
+            const unsigned ActiveId = ActiveEmbeddedDisplay ? ActiveEmbeddedDisplay : Display;
+            const auto ActiveDispIt = std::ranges::find(Displays, ActiveId, &DisplayMode::Id);
+            const bool ViewingExtendVirtual =
+                ActiveDispIt != Displays.end() && ActiveDispIt->IsVirtual && !ActiveDispIt->Primary;
+            const auto ExtendVirtualCount = std::ranges::count_if(Displays,
                 [](const DisplayMode& D) { return D.IsVirtual && !D.Primary; });
-            if (HasExtendVirtual && Callbacks.RemoveExtendedDisplay)
+            if (ViewingExtendVirtual && Callbacks.RemoveExtendedDisplay)
             {
                 DismissPanel();
-                Callbacks.RemoveExtendedDisplay();
+                Callbacks.RemoveExtendedDisplay(ActiveId);
             }
-            else if (!HasExtendVirtual && Callbacks.CreateExtendedDisplay)
+            else if (!ViewingExtendVirtual && ExtendVirtualCount < 9 &&
+                Displays.size() < MaxSessionDisplays && Callbacks.CreateExtendedDisplay)
             {
                 DismissPanel();
                 Callbacks.CreateExtendedDisplay();

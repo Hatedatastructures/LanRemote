@@ -319,7 +319,8 @@ auto WorkspaceBridge::State::StartViewer(const lr::Peer& Peer, lr::Address Addre
     Callbacks.Configure = [this] { PostWorkspaceTask([this] { ShowSessionTool(false); }); };
     Callbacks.OpenDisplays = [this] { PostWorkspaceTask([this] { ShowSessionTool(true); }); };
     Callbacks.CreateExtendedDisplay = [this] { PostWorkspaceTask([this] { CreateExtendedDisplayFromViewer(); }); };
-    Callbacks.RemoveExtendedDisplay = [this] { PostWorkspaceTask([this] { RemoveExtendedDisplayFromViewer(); }); };
+    Callbacks.RemoveExtendedDisplay = [this](unsigned DisplayId)
+    { PostWorkspaceTask([this, DisplayId] { RemoveExtendedDisplayFromViewer(DisplayId); }); };
     Callbacks.FullscreenChanged = [this](bool Fullscreen)
     {
         PostWorkspaceTask(
@@ -601,6 +602,10 @@ auto WorkspaceBridge::State::UpdateViewer(const win::DesktopState& Current, bool
         {
             Status = win::Wide(Info.VideoTransition);
         }
+        else if (Info.DisplayCommandPending)
+        {
+            Status = L"正在调整虚拟屏幕…";
+        }
         else if (Info.MediaRecovering && !Current.Status.empty())
         {
             Status = win::StatusText(Current.Status);
@@ -621,6 +626,15 @@ auto WorkspaceBridge::State::UpdateViewer(const win::DesktopState& Current, bool
             : Info.Requested.Codec == lr::VideoCodec::Hevc                                      ? L"H.265"
                                                                                                 : L"H.264") +
             (Is444 ? L" 4:4:4" : L"");
+        // 提前同步 Generation_（在过渡重连期间保持非零代次），确保恢复 Streaming 的首帧就能立即重开副屏与独立窗流。
+        if (Streaming)
+        {
+            Generation_ = Info.Generation;
+        }
+        else if (Info.VideoTransition.empty())
+        {
+            Generation_ = 0;
+        }
         SyncEmbeddedParallelDesktops(Info);
         SyncDetachedWindows(Info);
         PumpDroppedFiles(Info);
@@ -694,7 +708,6 @@ auto WorkspaceBridge::State::UpdateViewer(const win::DesktopState& Current, bool
                 ActiveScales, LocalRefresh, std::max(1u, lr::VideoBitrateLimit(Info.Requested) / 1000),
                 Info.PrivacyBlank, Info.Recording, Is444, Info.VoiceUplinkActive, Info.FullFps,
                 Info.FullBitrate});
-        Generation_ = Streaming ? Info.Generation : 0;
     }
     else if (Closing_)
     {

@@ -102,7 +102,8 @@ namespace lr::windows
         std::function<void(bool)> ClipboardSync;
         std::function<void()> OpenDisplays;
         std::function<void()> CreateExtendedDisplay;
-        std::function<void()> RemoveExtendedDisplay;
+        /** @brief 移除指定扩展虚拟屏（0 表示移除最近创建的扩展虚拟屏）。 */
+        std::function<void(unsigned)> RemoveExtendedDisplay;
         std::function<void(bool)> FullscreenChanged;
         std::function<void(QualityPolicy)> QualityProfile;
         std::function<void(unsigned)> DetachDisplay;

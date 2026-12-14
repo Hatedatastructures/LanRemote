@@ -265,7 +265,9 @@ namespace lr::windows
             Result = DisplayStatus::Denied;
         }
 
-        auto* TargetRemove = Command.Action == DisplayAction::Remove ? Lease.Latest() : nullptr;
+        auto* TargetRemove = Command.Action == DisplayAction::Remove
+            ? (Command.TargetId ? Lease.Find(Command.TargetId) : Lease.Latest())
+            : nullptr;
         const auto Owned = TargetRemove && TargetRemove->Extension
             ? TargetRemove->Extension->Active()
             : std::nullopt;
@@ -324,7 +326,17 @@ namespace lr::windows
                         throw std::runtime_error(
                             "Windows did not enumerate the requested extension mode");
                     }
-                    Lease.Entries.push_back({std::move(Extension), Created->Id});
+                    VideoConfig StoredMode = Mode;
+                    if (Created->Bounds.Width >= 320 && Created->Bounds.Height >= 180)
+                    {
+                        StoredMode.MaxWidth = static_cast<unsigned>(Created->Bounds.Width) & ~1u;
+                        StoredMode.MaxHeight = static_cast<unsigned>(Created->Bounds.Height) & ~1u;
+                    }
+                    if (Created->Refresh >= 15)
+                    {
+                        StoredMode.Fps = std::clamp(Created->Refresh, 30u, 240u);
+                    }
+                    Lease.Entries.push_back({std::move(Extension), Created->Id, StoredMode});
                 }
                 catch (const VirtualDisplayError& Error)
                 {

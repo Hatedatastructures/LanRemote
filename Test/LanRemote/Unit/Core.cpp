@@ -494,6 +494,34 @@ try
     const auto Cancelled = Batch.CancelJobsForActor("admin-1");
     Check(Cancelled >= 1, "revoking actor cancels active batch jobs");
 
+    // 顶配虚拟屏控制协议往返校验：8K@240Hz 创建、兼容 1 字节旧式 Remove 及 3 字节精准 TargetId Remove。
+    {
+        const auto Create8k = ReadDisplayCommand(MakeDisplayCommand({DisplayAction::Create, 7680, 4320, 240, 0}));
+        Check(Create8k.Action == DisplayAction::Create && Create8k.Width == 7680 &&
+                Create8k.Height == 4320 && Create8k.Refresh == 240 && Create8k.TargetId == 0,
+            "8K@240Hz virtual display command roundtrip");
+        const auto LegacyRemoveBytes = MakeDisplayCommand({DisplayAction::Remove, 0, 0, 0, 0});
+        Check(LegacyRemoveBytes.size() == 1, "legacy remove command stays 1 byte");
+        const auto LegacyRemove = ReadDisplayCommand(LegacyRemoveBytes);
+        Check(LegacyRemove.Action == DisplayAction::Remove && LegacyRemove.TargetId == 0,
+            "legacy remove command roundtrip");
+        const auto TargetedRemoveBytes = MakeDisplayCommand({DisplayAction::Remove, 0, 0, 0, 7});
+        Check(TargetedRemoveBytes.size() == 3, "targeted remove command encodes 2-byte display ID");
+        const auto TargetedRemove = ReadDisplayCommand(TargetedRemoveBytes);
+        Check(TargetedRemove.Action == DisplayAction::Remove && TargetedRemove.TargetId == 7,
+            "targeted remove command roundtrip");
+        bool RejectedBadCreate = false;
+        try
+        {
+            (void)MakeDisplayCommand({DisplayAction::Create, 1920, 1080, 60, 2});
+        }
+        catch (const ProtocolError&)
+        {
+            RejectedBadCreate = true;
+        }
+        Check(RejectedBadCreate, "create command rejects non-zero target ID");
+    }
+
     std::cout << "Core framing, pairing, trust, capabilities, team RBAC, batch jobs and input geometry passed\n";
     return 0;
 }

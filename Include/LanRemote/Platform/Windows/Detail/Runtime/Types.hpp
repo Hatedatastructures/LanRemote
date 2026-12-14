@@ -49,7 +49,7 @@ namespace lr::windows::runtime
     inline constexpr auto InputBackpressureWait = std::chrono::milliseconds(120);
     inline constexpr auto InputRejectionNotice = std::chrono::seconds(2);
     inline constexpr std::size_t MaxQueuedInput = 1024;
-    inline constexpr std::size_t MaxDetachedDisplays = 4;
+    inline constexpr std::size_t MaxDetachedDisplays = 9;
     inline constexpr auto HostMediaRecoveryWait = std::chrono::seconds(8);
 
     inline constexpr std::string_view MediaInterrupted = "WebRTC media link was interrupted";
@@ -231,16 +231,17 @@ namespace lr::windows::runtime
     {
     };
 
-    /** @brief 被控端扩展虚拟屏租约（支持最多 3 块独立并行扩展屏共存）。 */
+    /** @brief 被控端扩展虚拟屏租约（顶配支持最多 9 块独立并行扩展屏与 1 块主屏接管虚拟屏共存，满载 SudoVDA 10 屏上限）。 */
     struct DisplayLease
     {
         struct Entry
         {
             std::unique_ptr<DisplayExtension> Extension;
             unsigned Id = 0;
+            VideoConfig Mode{};
         };
 
-        static constexpr std::size_t MaxExtensions = 3;
+        static constexpr std::size_t MaxExtensions = 9;
         std::vector<Entry> Entries;
 
         [[nodiscard]] auto Empty() const noexcept -> bool

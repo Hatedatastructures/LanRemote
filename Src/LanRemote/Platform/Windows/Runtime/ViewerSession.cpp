@@ -88,8 +88,13 @@ namespace lr::windows
         Current->Info.ClipboardSupported = false;
         Current->Info.ClipboardResult.reset();
         Current->Info.AudioShared = false;
-        Current->Info.Display = 0;
-        Current->Info.Displays.clear();
+        // 主屏分辨率/格式过渡重连期间保留 Displays 列表，避免顶栏标签闪烁与独立副屏窗口被误关；
+        // 新一轮 Accepted 抵达后原子替换为最新显示器清单。
+        if (Current->Info.VideoTransition.empty())
+        {
+            Current->Info.Display = 0;
+            Current->Info.Displays.clear();
+        }
         Current->Info.DisplayDevices.reset();
         if (Current->PortLease)
         {

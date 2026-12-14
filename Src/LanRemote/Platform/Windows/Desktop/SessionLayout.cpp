@@ -216,7 +216,7 @@ namespace lr::windows
             return false;
         }
 
-        // 紧凑单行顶栏：[● 时间] [主显示器] [+] ... [帧率 · 延迟 · 速度 · 编码] [控制中心] [─ ▢ ×]
+        // 紧凑单行顶栏：[● 时间] [主显示器] [屏2] ... [+] [帧率 · 延迟 · 速度 · 编码] [控制中心] [─ ▢ ×]
         const int StatusW = std::min(std::max(1, DockLeft - 2 * Pad), Scaled(Ready ? 84 : 132));
         DeferItem(Batch, Status, nullptr, Pad, 0, StatusW, Height, true);
 
@@ -225,15 +225,21 @@ namespace lr::windows
         const int TabTop = Scaled(detail::MenuTop);
         int CursorX = Pad + StatusW + Scaled(6);
         const int TabsStartX = CursorX;
-        const bool ShowTabs =
-            Ready && (!Displays.empty() || Callbacks.CreateExtendedDisplay || Callbacks.OpenDisplays);
+        // 分辨率切换过渡期间保留顶栏标签可见（仅禁用交互），避免顶栏闪烁跳动。
+        const bool ShowTabs = (Ready || TransitionStill != nullptr) &&
+            (!Displays.empty() || Callbacks.CreateExtendedDisplay || Callbacks.OpenDisplays);
         const int Count = static_cast<int>(Displays.size());
-        const bool HasExtendVirtual = std::ranges::any_of(Displays,
+        const auto ExtendVirtualCount = std::ranges::count_if(Displays,
             [](const DisplayMode& D) { return D.IsVirtual && !D.Primary; });
-        const bool ShowAddButton = !HasExtendVirtual &&
+        const bool ShowAddButton = ExtendVirtualCount < 9 && Displays.size() < MaxSessionDisplays &&
             static_cast<bool>(Callbacks.CreateExtendedDisplay || Callbacks.OpenDisplays);
         const int AddW = ShowAddButton ? Scaled(26) : 0;
         const int MaxTabsRight = DockLeft - Scaled(10);
+        // 多屏（>3 个标签）时自动收紧标签宽度，确保顶配 10 屏 + 「+」按钮流畅排列不遮挡。
+        const int AvailTabsW = std::max(1, MaxTabsRight - TabsStartX - AddW - (ShowAddButton ? Gap : 0));
+        const int PerTabCap = Count > 3
+            ? std::max(Scaled(54), (AvailTabsW - Gap * std::max(0, Count - 1)) / std::max(1, Count))
+            : Scaled(120);
         int VisibleTabRight = TabsStartX;
         for (int Index = 0; Index < static_cast<int>(TabButtons.size()); ++Index)
         {
@@ -245,9 +251,14 @@ namespace lr::windows
             }
             const auto Name = DisplayName(Displays[Index]);
             SetTextIfChanged(Target, Name.c_str());
+            if ((IsWindowEnabled(Target) != FALSE) != Ready)
+            {
+                EnableWindow(Target, Ready);
+            }
             const bool ClosableVirtual =
                 Displays[Index].IsVirtual && !Displays[Index].Primary && Callbacks.RemoveExtendedDisplay;
-            const int TabW = Scaled(Name.size() <= 4 ? 72 : 86) + (ClosableVirtual ? Scaled(20) : 0);
+            const int NaturalTabW = Scaled(Name.size() <= 4 ? 72 : 86) + (ClosableVirtual ? Scaled(20) : 0);
+            const int TabW = std::min(NaturalTabW, PerTabCap);
             if (CursorX + TabW + AddW > MaxTabsRight)
             {
                 DeferItem(Batch, Target, nullptr, 0, 0, 1, 1, false);

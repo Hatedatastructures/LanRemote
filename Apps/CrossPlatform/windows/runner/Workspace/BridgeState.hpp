@@ -294,7 +294,7 @@ struct WorkspaceBridge::State
         -> unsigned;
     auto CreateExtendedDisplayFromViewer()
         -> void;
-    auto RemoveExtendedDisplayFromViewer()
+    auto RemoveExtendedDisplayFromViewer(unsigned DisplayId = 0)
         -> void;
     auto SelectDisplayFromViewer(unsigned Display)
         -> void;
@@ -363,6 +363,7 @@ struct WorkspaceBridge::State
     std::vector<lr::windows::SessionWindow*> CursorWindows_;
     std::unique_ptr<lr::windows::SessionWindow> Viewer_;
     std::map<unsigned, std::unique_ptr<lr::windows::SessionWindow>> DetachedWindows_;
+    std::map<unsigned, std::shared_ptr<std::atomic<unsigned>>> DetachedTargetIds_;
     std::map<unsigned, std::unique_ptr<lr::windows::SessionWindow>> ClosingDetachedWindows_;
     std::set<unsigned> EmbeddedDisplays_;
     std::set<unsigned> ClosingEmbeddedDisplays_;

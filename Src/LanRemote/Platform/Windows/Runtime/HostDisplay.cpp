@@ -152,7 +152,8 @@ namespace lr::windows
         }
         if (Command.Action == DisplayAction::Remove && Options.AllowVirtualDisplay)
         {
-            if (const auto* Removing = Lease.Latest(); Removing && Removing->Id != 0)
+            const auto* Removing = Command.TargetId ? Lease.Find(Command.TargetId) : Lease.Latest();
+            if (Removing && Removing->Id != 0)
             {
                 // 仅关闭正在移除的扩展虚拟屏自身副流，保留其他正在显示的物理/虚拟副屏独立窗口流。
                 if (const auto It = Ctx.Streams.find(Removing->Id); It != Ctx.Streams.end())
@@ -286,16 +287,18 @@ namespace lr::windows
                 auto ScreenModeList = ScreenMode.Modes(TargetDisp);
                 if (ScreenModeList.Original.Width)
                 {
-                    // 主机支持 SudoVDA 虚拟屏时，将全部常用高分/超宽/16:10 分辨率完整呈现到「其他分辨率」列表
+                    // 主机支持 SudoVDA 虚拟屏时，将顶配 8K/5K/4K/超宽/16:10 常用分辨率完整呈现到「其他分辨率」列表
                     if (Options.AllowVirtualDisplay &&
                         (Ctx.ControlSession.PrimaryVirtual || !Lease.Empty() ||
                             VirtualDisplayAvailable()))
                     {
-                        static constexpr std::array<ScreenSize, 16> VirtualCatalog{{
-                            {3840, 2160}, {3440, 1440}, {2880, 1800}, {2560, 1600},
-                            {2560, 1440}, {2560, 1080}, {2304, 1440}, {2048, 1152},
-                            {1920, 1200}, {1920, 1080}, {1680, 1050}, {1600, 900},
-                            {1440, 900}, {1366, 768}, {1280, 800}, {1280, 720},
+                        static constexpr std::array<ScreenSize, 22> VirtualCatalog{{
+                            {7680, 4320}, {5120, 2880}, {5120, 2160}, {5120, 1440},
+                            {3840, 2400}, {3840, 2160}, {3840, 1600}, {3440, 1440},
+                            {2880, 1800}, {2560, 1600}, {2560, 1440}, {2560, 1080},
+                            {2304, 1440}, {2048, 1152}, {1920, 1200}, {1920, 1080},
+                            {1680, 1050}, {1600, 900}, {1440, 900}, {1366, 768},
+                            {1280, 800}, {1280, 720},
                         }};
                         for (const auto Candidate : VirtualCatalog)
                         {
@@ -434,6 +437,15 @@ namespace lr::windows
             bool Ok = false;
             if (DirectSupported && ScreenMode.Apply(TargetDisp, Desired))
             {
+                if (IsOwnedExt && Desired.Width >= 320 && Desired.Height >= 180)
+                {
+                    OwnedExt->Mode.MaxWidth = Desired.Width & ~1u;
+                    OwnedExt->Mode.MaxHeight = Desired.Height & ~1u;
+                    if (TargetDisp.Refresh >= 15)
+                    {
+                        OwnedExt->Mode.Fps = std::clamp(TargetDisp.Refresh, 30u, 240u);
+                    }
+                }
                 Ok = true;
             }
             else if (IsOwnedExt && Options.AllowVirtualDisplay && ValidVirtualSize)
@@ -466,7 +478,7 @@ namespace lr::windows
                     }
                     if (Created)
                     {
-                        Lease.Entries.push_back({std::move(Ext), Created->Id});
+                        Lease.Entries.push_back({std::move(Ext), Created->Id, VdMode});
                         Ok = true;
                     }
                 }
@@ -529,6 +541,7 @@ namespace lr::windows
             co_await Ctx.Wire->Write(Kind::ScreenModesReply, {}, runtime::WireWait);
             co_return true;
         }
+        Current->SuppressDisplayChangeUntil = Clock::now() + std::chrono::seconds(6);
         Current->UpdatingDisplay = true;
         Current->Permit->Disable();
         Privacy_.EndSession();
@@ -541,6 +554,61 @@ namespace lr::windows
         if (!Ctx.Wire->Open() || Current->Stopped || Closing)
         {
             co_return false;
+        }
+        // 主屏切换分辨率前快照所有现存扩展虚拟屏配置：
+        // ActivateExclusivePrimary / RestoreSavedConfiguration 会重置 CCD 拓扑，必须在主屏切完后无损恢复全部扩展虚拟屏。
+        Lease.PruneMissing();
+        struct SavedExtendSpec
+        {
+            unsigned Id = 0;
+            VideoConfig Mode{};
+        };
+        std::vector<SavedExtendSpec> SavedExtends;
+        SavedExtends.reserve(Lease.Entries.size());
+        for (const auto& Item : Lease.Entries)
+        {
+            VideoConfig Spec = Item.Mode;
+            if (Item.Extension)
+            {
+                if (const auto ActiveInfo = Item.Extension->Active())
+                {
+                    if (ActiveInfo->Bounds.Width >= 320 && ActiveInfo->Bounds.Height >= 180)
+                    {
+                        Spec.MaxWidth = static_cast<unsigned>(ActiveInfo->Bounds.Width) & ~1u;
+                        Spec.MaxHeight = static_cast<unsigned>(ActiveInfo->Bounds.Height) & ~1u;
+                    }
+                    if (ActiveInfo->Refresh >= 15)
+                    {
+                        Spec.Fps = std::clamp(ActiveInfo->Refresh, 30u, 240u);
+                    }
+                }
+            }
+            if (Spec.MaxWidth < 320 || Spec.MaxHeight < 180)
+            {
+                Spec.MaxWidth = 1920;
+                Spec.MaxHeight = 1080;
+            }
+            if (Spec.Fps < 30 || Spec.Fps > 240)
+            {
+                Spec.Fps = 60;
+            }
+            SavedExtends.push_back({Item.Id, Spec});
+        }
+        const bool TouchesPrimaryVirtual =
+            (!Size.Width && Ctx.ControlSession.PrimaryVirtual != nullptr) ||
+            (Size.Width && !PhysicalSupports && CanUseVirtualTakeover);
+        if (TouchesPrimaryVirtual && !Lease.Empty() && !Options.TestPattern)
+        {
+            // 先平滑卸载现有扩展屏再切主屏接管，保证 PrimaryTakeover 捕获纯净物理拓扑且杜绝 CCD 冲突。
+            for (auto& Item : Lease.Entries)
+            {
+                if (Item.Extension)
+                {
+                    (void)Item.Extension->Remove();
+                }
+            }
+            Lease.Clear();
+            co_await runtime::Pause(std::chrono::milliseconds(100));
         }
         Bytes Reply;
         if (!Size.Width)
@@ -593,41 +661,7 @@ namespace lr::windows
                     std::max({Current->Info.Requested.Fps, Ctx.Capture.Fps, Screen.Refresh}), 60u,
                     240u);
                 VideoConfig VdMode{Size.Width & ~1u, Size.Height & ~1u, TargetHz};
-                std::unique_ptr<VirtualDisplay> Taken;
-                bool RetryWithoutExtension = false;
-                try
-                {
-                    Taken = std::make_unique<VirtualDisplay>(VdMode, VirtualDisplayRole::PrimaryTakeover);
-                }
-                catch (const std::exception&)
-                {
-                    if (Lease.Empty())
-                    {
-                        throw;
-                    }
-                    RetryWithoutExtension = true;
-                }
-                if (RetryWithoutExtension)
-                {
-                    // 仅当驱动或系统拒绝与现有扩展屏同时挂载时，回退清理扩展屏后重试一次。
-                    for (auto& Item : Lease.Entries)
-                    {
-                        if (const auto It = Ctx.Streams.find(Item.Id); It != Ctx.Streams.end())
-                        {
-                            Current->Permit->RemoveDisplay(It->first);
-                            co_await runtime::CloseEndpoint(
-                                It->second.Endpoint, static_cast<bool>(Ctx.Bridge));
-                            Ctx.Streams.erase(It);
-                        }
-                        if (Item.Extension)
-                        {
-                            (void)Item.Extension->Remove();
-                        }
-                    }
-                    Lease.Clear();
-                    co_await runtime::Pause(std::chrono::milliseconds(120));
-                    Taken = std::make_unique<VirtualDisplay>(VdMode, VirtualDisplayRole::PrimaryTakeover);
-                }
+                auto Taken = std::make_unique<VirtualDisplay>(VdMode, VirtualDisplayRole::PrimaryTakeover);
                 const auto Until = Clock::now() + std::chrono::seconds(5);
                 std::optional<DisplayInfo> ReadyDisp;
                 while (!ReadyDisp && Ctx.Wire->Open() && !Current->Stopped && Clock::now() < Until)
@@ -653,6 +687,57 @@ namespace lr::windows
                 Screen = ReadDisplayInfo();
             }
         }
+        // 主屏分辨率切换完成后，立即无损恢复先前存在的全部扩展虚拟屏（无论物理切换还是主屏接管切换）。
+        if (!SavedExtends.empty() && Options.AllowVirtualDisplay && !Options.TestPattern &&
+            Ctx.Wire->Open() && !Current->Stopped && !Closing)
+        {
+            Lease.PruneMissing();
+            for (const auto& Saved : SavedExtends)
+            {
+                if (Lease.Full() || !Ctx.Wire->Open() || Current->Stopped || Closing)
+                {
+                    break;
+                }
+                if (Lease.Find(Saved.Id) != nullptr)
+                {
+                    continue;
+                }
+                try
+                {
+                    auto Ext = std::make_unique<VirtualDisplay>(Saved.Mode, VirtualDisplayRole::Extend);
+                    const auto ExtUntil = Clock::now() + std::chrono::seconds(4);
+                    std::optional<DisplayInfo> ReadyExt;
+                    while (!ReadyExt && Ctx.Wire->Open() && !Current->Stopped && Clock::now() < ExtUntil)
+                    {
+                        ReadyExt = Ext->Ready();
+                        if (!ReadyExt)
+                        {
+                            co_await runtime::Pause(std::chrono::milliseconds(50));
+                        }
+                    }
+                    if (ReadyExt)
+                    {
+                        Lease.Entries.push_back({std::move(Ext), ReadyExt->Id, Saved.Mode});
+                    }
+                }
+                catch (const std::exception&)
+                {
+                    // 单块扩展屏恢复失败不阻断其余扩展屏与主屏重连
+                }
+            }
+            // 重新挂载扩展屏可能刷新主屏 HMONITOR，同步刷新 Screen 句柄
+            const auto FreshMain = ReadDisplayInfo();
+            if (FreshMain.Id)
+            {
+                Screen = FreshMain;
+                Ctx.ControlSession.ChangingScreen = Screen.Id;
+                if (!Reply.empty())
+                {
+                    Reply = SourceReply(Screen, true);
+                }
+            }
+        }
+        Current->SuppressDisplayChangeUntil = Clock::now() + std::chrono::seconds(2);
         co_await Ctx.Wire->Write(Kind::ScreenModeRestart, std::move(Reply), runtime::WireWait);
         co_return true;
     }

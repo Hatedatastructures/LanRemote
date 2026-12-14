@@ -132,12 +132,14 @@ namespace lr
                     std::max(Command.Width, Command.Height) < 320 || Command.Width > 7680 ||
                     Command.Height > 7680 || Command.Width % 2 || Command.Height % 2 ||
                     std::uint64_t{Command.Width} * Command.Height > 7680u * 4320u ||
-                    Command.Refresh < 15 || Command.Refresh > 240)
+                    Command.Refresh < 15 || Command.Refresh > 240 || Command.TargetId != 0)
                 {
                     throw ProtocolError("invalid virtual extension mode");
                 }
             }
-            else if (Command.Width || Command.Height || Command.Refresh)
+            else if (Command.Width || Command.Height || Command.Refresh ||
+                (Command.Action != DisplayAction::Remove && Command.TargetId != 0) ||
+                Command.TargetId > 65535)
             {
                 throw ProtocolError("unexpected virtual extension mode");
             }
@@ -618,6 +620,10 @@ namespace lr
             Writer.WriteU16(Command.Height);
             Writer.WriteU8(Command.Refresh);
         }
+        else if (Command.Action == DisplayAction::Remove && Command.TargetId != 0)
+        {
+            Writer.WriteU16(Command.TargetId);
+        }
         return std::move(Writer).Finish();
     }
 
@@ -631,6 +637,10 @@ namespace lr
             Command.Width = Reader.ReadU16();
             Command.Height = Reader.ReadU16();
             Command.Refresh = Reader.ReadU8();
+        }
+        else if (Command.Action == DisplayAction::Remove && Body.size() >= 3)
+        {
+            Command.TargetId = Reader.ReadU16();
         }
         Reader.Finish();
         ValidateDisplayCommand(Command);
