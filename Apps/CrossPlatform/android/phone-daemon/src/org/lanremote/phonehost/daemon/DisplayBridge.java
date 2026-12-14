@@ -193,21 +193,32 @@ final class DisplayBridge {
 
     static CaptureDisplay createCaptureDisplay(int srcW, int srcH, int encW, int encH, int dpi, Surface surface)
             throws Exception {
-        // Android 12+ preferred path: DisplayManager.createVirtualDisplay mirror (works on Android 14/15/16)
+        // Android 14+ preferred path: DisplayManager.createVirtualDisplay(name, w, h, displayIdToMirror, surface)
+        // Note: 4th parameter is displayIdToMirror (Display.DEFAULT_DISPLAY = 0), NOT dpi!
         try {
             Class<?> dmClass = Class.forName("android.hardware.display.DisplayManager");
             Method createVd = dmClass.getMethod(
                     "createVirtualDisplay", String.class, int.class, int.class, int.class, Surface.class);
-            VirtualDisplay vd = (VirtualDisplay) createVd.invoke(null, "LanRemotePhone", encW, encH, dpi, surface);
+            VirtualDisplay vd = (VirtualDisplay) createVd.invoke(
+                    null, "LanRemotePhone", encW, encH, Display.DEFAULT_DISPLAY, surface);
             if (vd != null) {
+                System.out.println("LanRemote PhoneDaemon capture via DisplayManager.createVirtualDisplay(display=0) "
+                        + encW + "x" + encH);
                 return new CaptureDisplay(vd, null);
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable dmErr) {
+            System.err.println("DisplayManager.createVirtualDisplay fallback: " + dmErr);
         }
         // Fallback path for Android 11-13: SurfaceControl.createDisplay
+        // On Android < 12 secure=true mirrors DRM/lockscreen under shell; on 12+ fallback to false if SecurityException.
         Class<?> sc = Class.forName("android.view.SurfaceControl");
         Method createDisplay = sc.getMethod("createDisplay", String.class, boolean.class);
-        IBinder display = (IBinder) createDisplay.invoke(null, "LanRemotePhone", false);
+        IBinder display;
+        try {
+            display = (IBinder) createDisplay.invoke(null, "LanRemotePhone", Build.VERSION.SDK_INT < 31);
+        } catch (Throwable ignored) {
+            display = (IBinder) createDisplay.invoke(null, "LanRemotePhone", false);
+        }
         Method openTx = sc.getMethod("openTransaction");
         Method closeTx = sc.getMethod("closeTransaction");
         Method setSurface = sc.getMethod("setDisplaySurface", IBinder.class, Surface.class);
@@ -221,6 +232,7 @@ final class DisplayBridge {
         } finally {
             closeTx.invoke(null);
         }
+        System.out.println("LanRemote PhoneDaemon capture via SurfaceControl.createDisplay " + encW + "x" + encH);
         return new CaptureDisplay(null, display);
     }
 

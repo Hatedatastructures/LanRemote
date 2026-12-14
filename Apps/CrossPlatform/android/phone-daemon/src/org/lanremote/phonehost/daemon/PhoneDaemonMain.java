@@ -91,10 +91,10 @@ public final class PhoneDaemonMain {
                 System.out.println("LanRemote PhoneDaemon connected to app on 127.0.0.1:" + ipcPort);
                 handleAppConnection(socket);
             } catch (Throwable err) {
-                String msg = err.getClass().getSimpleName() + ": " + err.getMessage();
-                if (!msg.equals(lastErr)) {
-                    lastErr = msg;
-                    System.err.println("LanRemote PhoneDaemon IPC retry: " + msg);
+                String errKey = err.getClass().getSimpleName();
+                if (!errKey.equals(lastErr)) {
+                    lastErr = errKey;
+                    System.err.println("LanRemote PhoneDaemon IPC retry: " + errKey + ": " + err.getMessage());
                 }
                 stopStreamAndRestorePower();
                 try {

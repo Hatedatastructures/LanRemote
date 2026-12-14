@@ -398,7 +398,7 @@ namespace lr::phone::detail
             {
                 auto* Cs = reinterpret_cast<CREATESTRUCTW*>(LParam);
                 SetWindowLongPtrW(Hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(Cs->lpCreateParams));
-                return TRUE;
+                return DefWindowProcW(Hwnd, Msg, WParam, LParam);
             }
             if (!Self)
             {
@@ -480,7 +480,7 @@ namespace lr::phone::detail
             {
                 auto* Cs = reinterpret_cast<CREATESTRUCTW*>(LParam);
                 SetWindowLongPtrW(Hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(Cs->lpCreateParams));
-                return TRUE;
+                return DefWindowProcW(Hwnd, Msg, WParam, LParam);
             }
             if (!Self)
             {
