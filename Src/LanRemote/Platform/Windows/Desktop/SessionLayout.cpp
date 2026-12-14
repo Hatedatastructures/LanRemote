@@ -530,7 +530,7 @@ namespace lr::windows
             const bool HasTrueColor = static_cast<bool>(Callbacks.TrueColor);
             const bool HasCustom = Callbacks.Configure && !Callbacks.QuickQuality;
             const int Count = std::max(1,
-                Presets + (HasPerfModes ? 2 : 0) + Groups + static_cast<int>(HasTrueColor) +
+                Presets + static_cast<int>(HasPerfModes) + Groups + static_cast<int>(HasTrueColor) +
                     static_cast<int>(HasCustom));
             const int Row = std::clamp((Body - (Count - 1) * RowGap) / Count, 1, Scaled(32));
             int Y = Content;
@@ -546,7 +546,6 @@ namespace lr::windows
             if (HasPerfModes)
             {
                 PlaceRow(detail::FullFpsId);
-                PlaceRow(detail::FullBitrateId);
             }
             for (int Index = 1; Index < Presets; ++Index)
             {

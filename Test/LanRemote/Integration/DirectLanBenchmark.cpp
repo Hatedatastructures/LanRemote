@@ -532,9 +532,10 @@ try
         const auto Mild = CleanBbr.OnFeedback({1800, 2, 14000}, 100000, 100000, T, false);
         Check(CleanBbr.BottleneckKbps == 0, "low-traffic random loss poisoned bottleneck ceiling");
         Check(!Mild.has_value() || *Mild >= 90000, "low-traffic random loss crushed bitrate");
-        // 5) 「码率实时打满」模式：始终锁死目标码率不回退。
-        const auto FullCbr = Bbr.OnFeedback({58800, 12, 85000}, 200000, CurKbps, T, true);
-        Check(FullCbr.has_value() && *FullCbr == 200000, "full-bitrate mode did not lock max target");
+        // 5) 无线 75 Mbps 真实物理撞墙（即便上层透传旧标志也绝不可无视拥塞硬灌 200M 撑爆路由器）：
+        const auto WallCut = Bbr.OnFeedback({58800, 12, 75000}, 200000, 200000, T, true);
+        Check(WallCut.has_value() && *WallCut < 100000 && Bbr.BottleneckKbps <= 80000,
+            "physical link congestion failed to cap bitrate below 200M wall");
     }
 
     std::cout << std::fixed << std::setprecision(3)

@@ -158,12 +158,12 @@ extension _DesktopQualitySheets on _MobileDesktopPageState {
     ),
     const SizedBox(height: 10),
 
-    // 性能模式：默认普通模式（按需帧率 + 低延迟 VBR）；可独立或组合实时开启帧率打满 / 码率打满
+    // 帧率推流模式：默认普通模式（按需帧率省流）；开启「帧率实时打满」后恒定满刷推帧、零延迟热切
     Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
         const Text(
-          '性能模式',
+          '帧率模式',
           style: TextStyle(
             color: _Muted,
             fontSize: 12,
@@ -171,101 +171,28 @@ extension _DesktopQualitySheets on _MobileDesktopPageState {
           ),
         ),
         Text(
-          (!_PerfFullFps && !_PerfFullBitrate)
-              ? '普通模式 · 按需省流'
-              : '${_PerfFullFps ? '满帧' : ''}${_PerfFullFps && _PerfFullBitrate ? ' + ' : ''}${_PerfFullBitrate ? '满码率' : ''} · 实时生效',
+          _PerfFullFps ? '恒定满帧 · 实时生效' : '普通模式 · 按需节能',
           style: const TextStyle(color: _Muted, fontSize: 11.5),
         ),
       ],
     ),
     const SizedBox(height: 8),
-    Wrap(
-      spacing: 7,
-      runSpacing: 7,
-      children: [
-        for (final Entry in [
-          (
-            '普通模式',
-            !_PerfFullFps && !_PerfFullBitrate,
-            () {
-              if (!_PerfFullFps && !_PerfFullBitrate) return;
-              HapticCue.Detent();
-              SetLocal(() {
-                _PerfFullFps = false;
-                _PerfFullBitrate = false;
-              });
-              _SetState(() {
-                _PerfFullFps = false;
-                _PerfFullBitrate = false;
-              });
-              unawaited(_SaveDesktopPrefs());
-              if (_UsingNative && _Ready) {
-                NativeDesktopBridge.SetStreamPerformance(
-                  FullFps: false,
-                  FullBitrate: false,
-                );
-              }
-            },
-          ),
-          (
-            '帧率实时打满',
-            _PerfFullFps,
-            () {
-              HapticCue.Toggle(!_PerfFullFps);
-              final Next = !_PerfFullFps;
-              SetLocal(() => _PerfFullFps = Next);
-              _SetState(() => _PerfFullFps = Next);
-              unawaited(_SaveDesktopPrefs());
-              if (_UsingNative && _Ready) {
-                NativeDesktopBridge.SetStreamPerformance(
-                  FullFps: Next,
-                  FullBitrate: _PerfFullBitrate,
-                );
-              }
-            },
-          ),
-          (
-            '码率实时打满',
-            _PerfFullBitrate,
-            () {
-              HapticCue.Toggle(!_PerfFullBitrate);
-              final Next = !_PerfFullBitrate;
-              SetLocal(() => _PerfFullBitrate = Next);
-              _SetState(() => _PerfFullBitrate = Next);
-              unawaited(_SaveDesktopPrefs());
-              if (_UsingNative && _Ready) {
-                NativeDesktopBridge.SetStreamPerformance(
-                  FullFps: _PerfFullFps,
-                  FullBitrate: Next,
-                );
-              }
-            },
-          ),
-        ])
-          GestureDetector(
-            onTap: Entry.$3,
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 150),
-              padding: const EdgeInsets.symmetric(
-                horizontal: 11.5,
-                vertical: 6.5,
-              ),
-              decoration: BoxDecoration(
-                color: Entry.$2 ? _UuBlue : _GroupBg,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: Entry.$2 ? _UuBlue : _Hairline),
-              ),
-              child: Text(
-                Entry.$1,
-                style: TextStyle(
-                  color: Entry.$2 ? Colors.white : Colors.white70,
-                  fontSize: 12,
-                  fontWeight: Entry.$2 ? FontWeight.w600 : FontWeight.w500,
-                ),
-              ),
-            ),
-          ),
-      ],
+    _BuildSegmentRow<bool>(
+      Items: const [(false, '普通模式 (默认)'), (true, '帧率实时打满')],
+      Selected: _PerfFullFps,
+      OnSelect: (FullFps) {
+        if (_PerfFullFps == FullFps) return;
+        HapticCue.Toggle(FullFps);
+        SetLocal(() => _PerfFullFps = FullFps);
+        _SetState(() => _PerfFullFps = FullFps);
+        unawaited(_SaveDesktopPrefs());
+        if (_UsingNative && _Ready) {
+          NativeDesktopBridge.SetStreamPerformance(
+            FullFps: FullFps,
+            FullBitrate: false,
+          );
+        }
+      },
     ),
     const SizedBox(height: 14),
 

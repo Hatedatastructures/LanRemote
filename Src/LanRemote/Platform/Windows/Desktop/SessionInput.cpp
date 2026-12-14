@@ -328,7 +328,7 @@ namespace lr::windows
                      detail::WindowId, detail::AudioId, detail::SecurityId, detail::PeripheralsId,
                      detail::ToolsId, detail::FitId, detail::MaximizeId, detail::MuteId, detail::VoiceMicId,
                      detail::ViewOnlyId, detail::PrivacyBlankId, detail::ScreenshotId, detail::RecordId,
-                     detail::TrueColorId, detail::FullFpsId, detail::FullBitrateId, detail::DetachId,
+                     detail::TrueColorId, detail::FullFpsId, detail::DetachId,
                      detail::SourceSizeId, detail::LocalSizeId,
                      detail::ScreenSizesId, detail::ModeListId, detail::FilesId, detail::ClipboardId,
                      detail::TouchId, detail::DetailsId, detail::TouchDirectId, detail::TouchpadId,

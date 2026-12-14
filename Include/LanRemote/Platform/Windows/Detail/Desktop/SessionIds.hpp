@@ -84,7 +84,6 @@ namespace lr::windows::detail
     inline constexpr unsigned TrueColorId = 191;
     inline constexpr unsigned VoiceMicId = 192;
     inline constexpr unsigned FullFpsId = 193;
-    inline constexpr unsigned FullBitrateId = 194;
 
     inline constexpr std::array<unsigned, 5> ScreenScaleSteps{100, 125, 150, 175, 200};
 

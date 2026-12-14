@@ -44,21 +44,8 @@ namespace lr::media::detail
                 BbrKbps = MaxTarget;
                 LastBbrChange = NowCtrl;
             }
-            // 「码率实时打满」模式：跳过拥塞回退，始终将编码器锁定在用户设定码率上限。
-            if (ConstantBitrate)
-            {
-                BottleneckKbps = 0;
-                BbrKbps = MaxTarget;
-                if (CurrentTargetKbps != MaxTarget)
-                {
-                    LastBbrChange = NowCtrl;
-                    return MaxTarget;
-                }
-                return std::nullopt;
-            }
-
             const unsigned FloorKbps = std::min(12000u, MaxTarget);
-            const unsigned CleanDropFloor = std::min(MaxTarget, 35000u);
+            const unsigned CleanDropFloor = std::min(MaxTarget, 25000u);
             BbrKbps = std::min(BbrKbps, MaxTarget);
             const double RttMs = static_cast<double>(Feedback.RttUs) / 1000.0;
             // 15 秒滑动重置 MinRttMs，防止早期极低 RTT 样本导致无线路由轻度漂移后永久误判拥塞。
@@ -94,11 +81,12 @@ namespace lr::media::detail
                 return std::nullopt;
             };
 
+            (void)ConstantBitrate;
             const auto UpdateBottleneck = [&](unsigned SampleKbps, unsigned Pct) noexcept
             {
-                // 仅在真正高吞吐拥塞（>=35 Mbps）时学习链路瓶颈，严禁把低负载无线随机丢包（如 14 Mbps）
-                // 误当成链路物理上限导致整个会话被永久锁死在 11 Mbps 糊画！
-                if (SampleKbps < 35000u)
+                // 仅在真正中高吞吐拥塞（>=25 Mbps）时学习链路瓶颈，既能快速贴合 30~80 Mbps 无线路由真实上限，
+                // 又严禁把低负载无线偶发丢包（如 10~14 Mbps）误当成物理上限锁死糊画！
+                if (SampleKbps < 25000u)
                 {
                     return;
                 }
@@ -121,7 +109,7 @@ namespace lr::media::detail
                 ProbeWindows = 0;
                 InflateWindows = 0;
                 const bool RealCongestion =
-                    (RttMs > InflateLimit && MinRttMs < 100.0) || Feedback.RxKbps >= 35000u;
+                    (RttMs > InflateLimit && MinRttMs < 100.0) || Feedback.RxKbps >= 25000u;
                 if (RealCongestion)
                 {
                     UpdateBottleneck(Feedback.RxKbps, 92u);

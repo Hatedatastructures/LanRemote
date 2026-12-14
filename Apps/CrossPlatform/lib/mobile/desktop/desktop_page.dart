@@ -186,7 +186,6 @@ class _MobileDesktopPageState extends State<MobileDesktopPage>
   int _BitrateKbps = 0; // 0 = 自动根据分辨率与帧率动态分配；>0 = 手动码率（Kbps，支持实时热切）
   int _TargetFps = 240;
   bool _PerfFullFps = false; // 帧率实时打满（恒定满刷推帧）
-  bool _PerfFullBitrate = false; // 码率实时打满（CBR 恒定满码率）
   late bool _ExtendSecondScreen = widget.ExtendSecondScreen;
   late bool _VirtualDisplayMode = widget.ExtendSecondScreen;
   late bool _MatchPhoneResolution = widget.ExtendSecondScreen;
@@ -483,7 +482,6 @@ class _MobileDesktopPageState extends State<MobileDesktopPage>
       'highRefresh': _TargetFps > 60,
       'bitrateKbps': _BitrateKbps,
       'perfFullFps': _PerfFullFps,
-      'perfFullBitrate': _PerfFullBitrate,
       'preferHevc': _PreferHevc,
       'hostAudio': _HostAudioEnabled,
       'showPerfHud': _ShowPerfHud,

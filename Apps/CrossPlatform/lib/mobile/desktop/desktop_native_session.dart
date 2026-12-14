@@ -228,7 +228,7 @@ extension _DesktopNativeSession on _MobileDesktopPageState {
                   AudioEnabled: _HostAudioEnabled,
                   Hdr: NativeHdr,
                   FullFps: _PerfFullFps,
-                  FullBitrate: _PerfFullBitrate,
+                  FullBitrate: false,
                   Generation: Epoch,
                 );
               } finally {

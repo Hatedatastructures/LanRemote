@@ -663,37 +663,17 @@ namespace lr::media
         }
     }
 
-    void Endpoint::SetStreamPerformance(bool FullFps, bool FullBitrate)
+    void Endpoint::SetStreamPerformance(bool FullFps, bool)
     {
         if (!State)
         {
             return;
         }
         State->FullFps.store(FullFps, std::memory_order_release);
-        const bool PrevFullBitrate =
-            State->FullBitrate.exchange(FullBitrate, std::memory_order_acq_rel);
+        State->FullBitrate.store(false, std::memory_order_release);
         if (State->NativeCapture)
         {
             State->NativeCapture->SetConstantFps(FullFps);
-        }
-        if (State->Options.Sending && State->MediaElement && PrevFullBitrate != FullBitrate)
-        {
-            std::scoped_lock Lock(State->BitrateMutex);
-            if (detail::HasProperty(State->MediaElement, "rc-mode"))
-            {
-                gst_util_set_object_arg(
-                    G_OBJECT(State->MediaElement), "rc-mode", FullBitrate ? "cbr" : "vbr");
-            }
-            if (FullBitrate)
-            {
-                const unsigned Target = State->DesiredKbps.load(std::memory_order_acquire);
-                const unsigned Current = State->TargetKbps.load(std::memory_order_relaxed);
-                if (Target && detail::ApplyEncoderBitrate(
-                        State->MediaElement, Target, Current, State->BitrateInBps))
-                {
-                    State->TargetKbps.store(Target, std::memory_order_release);
-                }
-            }
         }
     }
 

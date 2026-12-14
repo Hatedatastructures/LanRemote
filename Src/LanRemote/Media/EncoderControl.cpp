@@ -119,12 +119,12 @@ namespace lr::media::detail
     auto ComputeNvencVbvKbits(unsigned BitrateKbps, unsigned Fps, bool MobileLowLatency) noexcept
         -> unsigned
     {
-        // 高动态高码率弹性 VBV，完整支撑 4K/2.5K 150~500 Mbps 高熵画面零限速，同时保持 ultra-low-latency 零前瞻队列。
+        // 2 帧紧致弹性 VBV：既吸收拖拽瞬时熵增不糊块，又防止单帧暴吐灌爆路由器缓冲导致高延迟。
         if (MobileLowLatency)
         {
-            return std::clamp((BitrateKbps * 3u) / std::max(1u, std::min(Fps, 60u)), 1024u, 24000u);
+            return std::clamp((BitrateKbps * 2u) / std::max(1u, std::min(Fps, 60u)), 1024u, 16000u);
         }
-        return std::clamp((BitrateKbps * 3u) / std::max(1u, Fps), 2500u, 24000u);
+        return std::clamp((BitrateKbps * 2u) / std::max(1u, Fps), 1500u, 16000u);
     }
 
     auto QueryEncoderAdapterLuid(GstElement* Encoder) noexcept
@@ -371,12 +371,12 @@ namespace lr::media::detail
                 Config.Video.Kbps, Config.Video.Fps, Config.PeerPorts == LanPorts::SystemAssigned);
             const bool LanDesktop = Config.PeerPorts != LanPorts::SystemAssigned;
             // 极限低开销零延迟硬编：gop-size=600（后由属性覆盖为 -1 无限 GOP），按需 force_key_unit 瞬时补帧；
-            // 局域网桌面限制 qp-max-i=28 qp-max-p=30，杜绝点击开始拖拽窗口瞬间的 QP 骤升模糊/糊块。
+            // 局域网桌面限制 qp-max-i=34 qp-max-p=36，兼顾拖拽清晰度与严格码率封顶，避免超额爆包引发排队延迟。
             Plan.Chain += std::string(Plan.Factory) +
                 " name=encoder preset=p1 tune=ultra-low-latency rc-mode=vbr multi-pass=disabled "
                 "spatial-aq=false temporal-aq=false strict-gop=true zerolatency=true gop-size=600" +
                 (Av1 ? "" : " repeat-sequence-header=true aud=false") +
-                (!Av1 && LanDesktop ? " qp-max-i=28 qp-max-p=30" : "") +
+                (!Av1 && LanDesktop ? " qp-max-i=34 qp-max-p=36" : "") +
                 " bitrate=" + std::to_string(Config.Video.Kbps) +
                 " max-bitrate=" + std::to_string(Config.Video.Kbps) +
                 " vbv-buffer-size=" + std::to_string(VbvKbits);

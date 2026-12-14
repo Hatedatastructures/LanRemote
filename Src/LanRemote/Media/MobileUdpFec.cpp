@@ -245,20 +245,12 @@ namespace lr::media
                 AdaptiveFecPercent_.store(TargetFec, std::memory_order_relaxed);
                 const unsigned Cur = CurrentBitrateKbps_.load(std::memory_order_relaxed);
                 const unsigned Target = TargetBitrateKbps_.load(std::memory_order_relaxed);
-                if (FullBitrate_.load(std::memory_order_acquire))
-                {
-                    if (Cur < Target)
-                    {
-                        UdpPendingBitrateKbps_.store(Target, std::memory_order_release);
-                    }
-                    continue;
-                }
                 // 避免低流量偶发无线丢包将码率误杀至 6Mbps 导致拖拽瞬间糊屏：
-                // 仅在 RTT 真实膨胀（>25ms）或高吞吐持续丢包（>=3% 且 >=25Mbps）时温和降码率，并保留 20Mbps 局域网软底线。
+                // 仅在 RTT 真实膨胀（>25ms）或高吞吐持续丢包（>=3% 且 >=25Mbps）时温和降码率，并保留 18Mbps 局域网软底线。
                 if (RttUs > 25000u || (LossPermille >= 30u && RxKbps >= 25000u))
                 {
                     const unsigned Floor =
-                        RttUs > 25000u ? std::min(8000u, Target) : std::min(20000u, Target);
+                        RttUs > 25000u ? std::min(8000u, Target) : std::min(18000u, Target);
                     const unsigned Next = std::max(Floor, (Cur * 85u) / 100u);
                     if (Next < Cur)
                     {
@@ -518,23 +510,13 @@ namespace lr::media
                             FrameId, static_cast<std::uint8_t>(SliceIdx), ConstShards});
                     }
 
-                    // 3) 投递回 Boost.Asio 网络 strand 有序非阻塞发送；超大多切片关键帧施加轻微微平滑，避免突发撑爆 Wi-Fi AP 队列
-                    const bool PaceMultiSlice = SliceCount >= 3u && SliceIdx > 0u;
+                    // 3) 投递回 Boost.Asio 网络 strand 零等待有序非阻塞发送（严禁在共享 I/O strand 忙等阻塞 Pong/输入 ACK）
                     boost::asio::post(Strand,
-                        [Sock, Alive, Peer, ConstShards, PaceMultiSlice]()
+                        [Sock, Alive, Peer, ConstShards]()
                         {
                             if (!Alive->load(std::memory_order_acquire) || !Sock->is_open())
                             {
                                 return;
-                            }
-                            if (PaceMultiSlice)
-                            {
-                                const auto TargetTime =
-                                    std::chrono::steady_clock::now() + std::chrono::microseconds(200);
-                                while (std::chrono::steady_clock::now() < TargetTime)
-                                {
-                                    std::this_thread::yield();
-                                }
                             }
                             boost::system::error_code Ec;
                             for (const auto& Pkt : *ConstShards)

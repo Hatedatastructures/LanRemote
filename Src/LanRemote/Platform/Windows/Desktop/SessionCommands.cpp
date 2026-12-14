@@ -89,7 +89,7 @@ namespace lr::windows
             }
             if (CanControl())
             {
-                if (Callbacks.StreamPerformance && (FullFps || FullBitrate))
+                if (Callbacks.StreamPerformance && FullFps)
                 {
                     FullFps = false;
                     FullBitrate = false;
@@ -319,9 +319,6 @@ namespace lr::windows
             TrueColor ? L"真彩 4:4:4 · 已开启" : L"真彩 4:4:4 (无损文字)");
         EnableWindow(Control(detail::FullFpsId), Ready && Callbacks.StreamPerformance);
         SetWindowTextW(Control(detail::FullFpsId), FullFps ? L"帧率实时打满 · 已开启" : L"帧率实时打满");
-        EnableWindow(Control(detail::FullBitrateId), Ready && Callbacks.StreamPerformance);
-        SetWindowTextW(Control(detail::FullBitrateId),
-            FullBitrate ? L"码率实时打满 · 已开启" : L"码率实时打满");
         EnableWindow(Control(detail::ToolsId), Ready);
         EnableWindow(Control(detail::ClipboardId), Ready);
         EnableWindow(Control(detail::FilesId), Ready && FilesAvailable && Callbacks.Files);
@@ -642,24 +639,13 @@ namespace lr::windows
             if (Callbacks.StreamPerformance)
             {
                 FullFps = !FullFps;
+                FullBitrate = false;
                 UpdatePanelButtons();
                 if (SubPanel)
                 {
                     InvalidateRect(SubPanel, nullptr, FALSE);
                 }
-                Callbacks.StreamPerformance(FullFps, FullBitrate);
-            }
-            break;
-        case detail::FullBitrateId:
-            if (Callbacks.StreamPerformance)
-            {
-                FullBitrate = !FullBitrate;
-                UpdatePanelButtons();
-                if (SubPanel)
-                {
-                    InvalidateRect(SubPanel, nullptr, FALSE);
-                }
-                Callbacks.StreamPerformance(FullFps, FullBitrate);
+                Callbacks.StreamPerformance(FullFps, false);
             }
             break;
         case detail::FitId:

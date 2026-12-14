@@ -87,7 +87,6 @@ namespace lr::windows
             {detail::RecordId, L"本地录屏"},
             {detail::TrueColorId, L"真彩 4:4:4 (无损文字)"},
             {detail::FullFpsId, L"帧率实时打满"},
-            {detail::FullBitrateId, L"码率实时打满"},
             {detail::MuteId, L"静音"},
             {detail::VoiceMicId, L"开启麦克风语音"},
             {detail::DetachId, L"在独立窗口打开副屏"},
@@ -251,8 +250,8 @@ namespace lr::windows
             : Page == detail::PanelPage::Displays
             ? 22 + 40 * DisplayRows + (Callbacks.OpenDisplays ? 36 : 0) + (CanDetach ? 36 : 0) +
                 (Callbacks.ScreenResolution ? 104 : 0) + (Callbacks.ScreenScale ? 104 : 0)
-            : Page == detail::PanelPage::Presets ? (Callbacks.QuickQuality ? 478
-                                                       : Callbacks.QualityProfile ? 256
+            : Page == detail::PanelPage::Presets ? (Callbacks.QuickQuality ? 446
+                                                       : Callbacks.QualityProfile ? 236
                                                                                   : 196)
             : Page == detail::PanelPage::Tools   ? 198
             : Page == detail::PanelPage::Window || Page == detail::PanelPage::Security ||

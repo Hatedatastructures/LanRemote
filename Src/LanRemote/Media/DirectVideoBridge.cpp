@@ -303,7 +303,7 @@ namespace lr::media
                                             const auto PaceUs = std::clamp<std::int64_t>(
                                                 static_cast<std::int64_t>(
                                                     (WireBits * 1000ull) / ActiveRateKbps),
-                                                0, 2200);
+                                                0, 400);
                                             NextChunkDue = Clock::now() + std::chrono::microseconds(PaceUs);
                                         }
                                     }

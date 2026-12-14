@@ -30,25 +30,22 @@ namespace lr::media
         [[nodiscard]] auto ComputeNvencVbvKbits(unsigned Kbps, unsigned Fps) noexcept
             -> unsigned
         {
-            // 3 帧弹性 VBV 缓冲（下限 1500 kbits、上限 24000 kbits），
-            // 彻底避免窗口拖拽/快速滚动瞬间 VBV 撞顶引发 QP 暴涨糊屏，同时保持超低端到端延迟。
+            // 2 帧紧致弹性 VBV（1200~16000 kbits）：兼顾快速拖拽不糊屏与单帧不爆包、无线低延迟。
             const unsigned ClampedFps = std::clamp(Fps, 30u, 144u);
-            return std::clamp((Kbps * 3u) / ClampedFps, 1500u, 24000u);
+            return std::clamp((Kbps * 2u) / ClampedFps, 1200u, 16000u);
         }
 
         [[nodiscard]] auto FormatNvencElement(const char* ElementName, unsigned Kbps, unsigned Fps,
-            bool FullBitrate)
+            bool)
             -> std::string
         {
-            // 默认限顶低延迟 VBR（rc-mode=vbr + qp-max-i=28/qp-max-p=30）：静止省流且拖拽绝不糊屏；
-            // 开启「码率实时打满」时热切 rc-mode=cbr，保持满码率无波动输出。
+            // 限顶低延迟 VBR（rc-mode=vbr + qp-max-i=34/qp-max-p=36）：静止省流且拖拽清晰、绝不靠 CBR 填充撑爆无线队列。
             const unsigned VbvKbits = ComputeNvencVbvKbits(Kbps, Fps);
             return std::string(ElementName) +
-                " name=encoder preset=p1 tune=ultra-low-latency rc-mode=" +
-                (FullBitrate ? "cbr" : "vbr") +
-                " multi-pass=disabled spatial-aq=false temporal-aq=false strict-gop=true "
+                " name=encoder preset=p1 tune=ultra-low-latency rc-mode=vbr "
+                "multi-pass=disabled spatial-aq=false temporal-aq=false strict-gop=true "
                 "zerolatency=true bframes=0 gop-size=-1 repeat-sequence-header=true aud=false "
-                "qp-max-i=28 qp-max-p=30 bitrate=" +
+                "qp-max-i=34 qp-max-p=36 bitrate=" +
                 std::to_string(Kbps) + " max-bitrate=" + std::to_string(Kbps) +
                 " vbv-buffer-size=" + std::to_string(VbvKbits);
         }
@@ -375,33 +372,18 @@ namespace lr::media
         ApplyEncoderBitrate(Clamped, true);
     }
 
-    auto MobileDirectHost::Impl::SetStreamPerformance(bool FullFps, bool FullBitrate)
+    auto MobileDirectHost::Impl::SetStreamPerformance(bool FullFps, bool)
         -> void
     {
         FullFps_.store(FullFps, std::memory_order_release);
-        FullBitrate_.store(FullBitrate, std::memory_order_release);
-        {
-            std::scoped_lock Lock(ForceKeyMutex_);
+        FullBitrate_.store(false, std::memory_order_release);
+        std::scoped_lock Lock(ForceKeyMutex_);
 #ifdef _WIN32
-            if (NativeCapture_)
-            {
-                NativeCapture_->SetConstantFps(FullFps);
-            }
-#endif
-            if (Encoder_ && UsesNvenc_ && !Stopping_.load())
-            {
-                if (g_object_class_find_property(G_OBJECT_GET_CLASS(Encoder_), "rc-mode") != nullptr)
-                {
-                    gst_util_set_object_arg(G_OBJECT(Encoder_), "rc-mode",
-                        FullBitrate ? "cbr" : "vbr");
-                }
-            }
-        }
-        if (FullBitrate)
+        if (NativeCapture_)
         {
-            const unsigned Target = TargetBitrateKbps_.load(std::memory_order_relaxed);
-            ApplyEncoderBitrate(Target, false);
+            NativeCapture_->SetConstantFps(FullFps);
         }
+#endif
     }
 
     auto MobileDirectHost::Impl::ForceKeyframe()
