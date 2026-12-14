@@ -1,5 +1,6 @@
 #include <LanRemote/Core/Fec.hpp>
 #include <LanRemote/Core/LockFreeQueue.hpp>
+#include <LanRemote/Media/Detail/DirectSenderBbr.hpp>
 #include <LanRemote/Media/DirectLan.hpp>
 #include <LanRemote/Media/Endpoint.hpp>
 #include <LanRemote/Platform/Windows/Desktop.hpp>
@@ -493,6 +494,39 @@ try
             "HEVC 4K240 4-slice hardware loopback failed");
         Hevc4k240Report = Enc + " -> " + Dec + " (4K240 4-slice, frames=" + std::to_string(Frames) +
             ", measured_fps=" + std::to_string(static_cast<int>(Fps + 0.5)) + ")";
+    }
+
+    // =========================================================================
+    // Stage 6b: DirectSenderBbr 瓶颈上限学习 + 静止防反弹 + 拥塞即时止血校验
+    // =========================================================================
+    {
+        auto T = lr::Clock::now();
+        lr::media::detail::DirectSenderBbr Bbr(200000);
+        unsigned CurKbps = 200000;
+        // 1) 在 85 Mbps 真实瓶颈链路上突发丢包：必须立即（免 600ms 冷却）降码并锁定瓶颈。
+        const auto Cut = Bbr.OnFeedback({58800, 12, 85000}, 200000, CurKbps, T);
+        Check(Cut.has_value() && *Cut < 80000, "BBR did not immediately cut bitrate below bottleneck");
+        CurKbps = *Cut;
+        Check(Bbr.BottleneckKbps >= 70000 && Bbr.BottleneckKbps <= 85000,
+            "BBR failed to learn real link bottleneck");
+        // 2) 静止桌面 20 个窗口（RxKbps=0, RTT=1.7ms）：绝不可虚假拉回 200 Mbps！
+        for (int W = 0; W < 20; ++W)
+        {
+            T += std::chrono::milliseconds(200);
+            const auto IdleNext = Bbr.OnFeedback({1700, 0, 0}, 200000, CurKbps, T);
+            Check(!IdleNext.has_value(), "BBR spuriously ramped bitrate during idle app-limited desktop");
+        }
+        // 3) 满载拖拽零丢包（RxKbps=CurKbps*80%, RTT=1.8ms）：应温和恢复至 BottleneckKbps 附近而不冲回 200M。
+        for (int W = 0; W < 6; ++W)
+        {
+            T += std::chrono::milliseconds(300);
+            if (const auto SatNext = Bbr.OnFeedback({1800, 0, (CurKbps * 80u) / 100u}, 200000, CurKbps, T))
+            {
+                CurKbps = *SatNext;
+            }
+        }
+        Check(CurKbps >= 70000 && CurKbps <= 90000,
+            "BBR saturated recovery escaped learned bottleneck ceiling");
     }
 
     std::cout << std::fixed << std::setprecision(3)

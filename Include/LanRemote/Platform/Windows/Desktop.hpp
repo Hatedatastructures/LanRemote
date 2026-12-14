@@ -40,6 +40,8 @@ namespace lr::windows
         bool ApplyOnWorkerThread(Input Event, Rect Screen);
         bool ApplyOnCurrentThread(Input Event, Rect Screen, bool* IntegrityBlocked);
         bool ApplyEventCore(Input Event, Rect Screen, bool IsWinlogon, bool* IntegrityBlocked);
+        bool ApplyWinlogonPointerAsMouse(unsigned Phase, unsigned X12, unsigned Y12, Rect Screen,
+            bool& ActiveFlag, bool HoverIsMove);
         void ReleaseAllOnCurrentThread();
         auto UpdateDesktop(bool Winlogon) -> void;
         const InputDesktopScope Scope_;
@@ -55,8 +57,10 @@ namespace lr::windows
         };
         std::array<TouchContact, 10> TouchContacts_{};
         bool TouchInitialized_ = false;
+        bool WinlogonTouchMouse_ = false;
         void* PenDevice_ = nullptr;
         bool PenActive_ = false;
+        bool WinlogonPenMouse_ = false;
         unsigned PenPressure_ = 512;
         int PenTiltX_ = 0;
         int PenTiltY_ = 0;

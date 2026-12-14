@@ -252,10 +252,12 @@ namespace lr::windows
             UpdateDesktop(false);
             return ApplyEventCore(Event, Screen, false, nullptr);
         }
-        // 离散输入（点击/键盘/滚轮/文本）每次都实时校验活跃输入桌面，避免 UAC 切入 Winlogon 后
-        // 旧 Default 桌面 SendInput 静默返回 1 导致弹窗完全点不动。
+        // 离散输入（点击/键盘/滚轮/文本及触控/手写笔按下抬起边沿）每次都实时校验活跃输入桌面，
+        // 避免 UAC 切入 Winlogon 后旧 Default 桌面 SendInput 静默落空或触控未及时切入安全桌面。
+        const bool IsPointerEdge = (Event.Kind == InputKind::Touch || Event.Kind == InputKind::Pen) &&
+            (((Event.A >> 12) & 0xFu) != 2u);
         const bool IsDiscrete = Event.Kind == InputKind::Button || Event.Kind == InputKind::Key ||
-            Event.Kind == InputKind::Wheel || Event.Kind == InputKind::Text;
+            Event.Kind == InputKind::Wheel || Event.Kind == InputKind::Text || IsPointerEdge;
         if (!Worker_->EnsureAttachedDesktop(IsDiscrete))
         {
             return false;
@@ -347,6 +349,8 @@ namespace lr::windows
         {
             // 游戏沉浸模式直接注入原生相对鼠标增量，并清除缓存绝对坐标防止随后点击触发镜头瞬移。
             Pointer.reset();
+        WinlogonTouchMouse_ = false;
+        WinlogonPenMouse_ = false;
             const auto Dx = static_cast<std::int16_t>(Event.A);
             const auto Dy = static_cast<std::int16_t>(Event.B);
             if (!Dx && !Dy)
@@ -521,6 +525,16 @@ namespace lr::windows
         }
         case InputKind::Touch:
         {
+            const unsigned Phase = (Event.A >> 12) & 0xFu;
+            const unsigned Slot = (Event.B >> 12) & 0xFu;
+            // Windows 禁止用户态 InjectTouchInput 注入 Winlogon 安全桌面（UAC/锁屏）；
+            // 在安全桌面下由已附着 Winlogon 的 LocalSystem+UIAccess 工作线程将主指触控无缝转为绝对鼠标点击/拖动。
+            if (IsWinlogon || (WinlogonTouchMouse_ && (Phase == 3 || Phase == 4)))
+            {
+                return Slot != 0 ||
+                    ApplyWinlogonPointerAsMouse(
+                        Phase, Event.A & 0xFFFu, Event.B & 0xFFFu, Screen, WinlogonTouchMouse_, false);
+            }
             if (Worker_)
             {
                 bool Ok = false;
@@ -539,6 +553,12 @@ namespace lr::windows
         }
         case InputKind::Pen:
         {
+            const unsigned Phase = (Event.A >> 12) & 0xFu;
+            if (IsWinlogon || (WinlogonPenMouse_ && (Phase == 3 || Phase == 4)))
+            {
+                return ApplyWinlogonPointerAsMouse(
+                    Phase, Event.A & 0xFFFu, Event.B & 0xFFFu, Screen, WinlogonPenMouse_, true);
+            }
             if (Worker_)
             {
                 bool Ok = false;
@@ -557,6 +577,73 @@ namespace lr::windows
         return false;
     }
 
+    auto InputInjector::ApplyWinlogonPointerAsMouse(unsigned Phase, unsigned X12, unsigned Y12, Rect Screen,
+        bool& ActiveFlag, bool HoverIsMove)
+        -> bool
+    {
+        if (Phase < 1 || Phase > 4 || Screen.Width <= 0 || Screen.Height <= 0)
+        {
+            return true;
+        }
+        const auto Px = static_cast<int>(Screen.X +
+            (std::int64_t{X12} * std::max(1, Screen.Width - 1) + 2047) / 4095);
+        const auto Py = static_cast<int>(Screen.Y +
+            (std::int64_t{Y12} * std::max(1, Screen.Height - 1) + 2047) / 4095);
+        Pointer = std::array{Px, Py};
+        if (Phase == 1)
+        {
+            const auto Move = AbsoluteMouseEvent({Px, Py}, true);
+            const auto DownBtn = ButtonEvent(1, true);
+            bool Ok = false;
+            if (Move)
+            {
+                INPUT Events[]{*Move, DownBtn};
+                Ok = SendInput(2, Events, sizeof(INPUT)) == 2;
+            }
+            else
+            {
+                Ok = Inject(DownBtn);
+            }
+            if (Ok)
+            {
+                Buttons.set(1, true);
+                ActiveFlag = true;
+            }
+            return Ok;
+        }
+        if (Phase == 2 || (HoverIsMove && Phase == 4))
+        {
+            if (Phase == 4 && ActiveFlag)
+            {
+                ActiveFlag = false;
+                Buttons.reset(1);
+                (void)Inject(ButtonEvent(1, false));
+            }
+            const auto Move = AbsoluteMouseEvent({Px, Py}, false);
+            return Move && Inject(*Move);
+        }
+        const bool NeedRelease = ActiveFlag || Buttons.test(1);
+        ActiveFlag = false;
+        if (!NeedRelease)
+        {
+            return true;
+        }
+        const auto Move = AbsoluteMouseEvent({Px, Py}, true);
+        const auto UpBtn = ButtonEvent(1, false);
+        bool Ok = false;
+        if (Move)
+        {
+            INPUT Events[]{*Move, UpBtn};
+            Ok = SendInput(2, Events, sizeof(INPUT)) == 2 || Inject(UpBtn);
+        }
+        else
+        {
+            Ok = Inject(UpBtn);
+        }
+        Buttons.reset(1);
+        return Ok;
+    }
+
     auto InputInjector::ReleaseAll()
         -> void
     {
@@ -572,6 +659,8 @@ namespace lr::windows
         -> void
     {
         Pointer.reset();
+        WinlogonTouchMouse_ = false;
+        WinlogonPenMouse_ = false;
         const bool HasTouch =
             std::ranges::any_of(TouchContacts_, [](const auto& Contact) { return Contact.Active; });
         if (Keys.none() && Buttons.none() && !HasTouch && !PenActive_)
@@ -652,6 +741,8 @@ namespace lr::windows
             Keys.reset();
             Buttons.reset();
             Pointer.reset();
+        WinlogonTouchMouse_ = false;
+        WinlogonPenMouse_ = false;
             Winlogon_ = Winlogon;
         }
     }

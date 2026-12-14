@@ -390,15 +390,17 @@ namespace lr::media::detail
                 }
                 else if (Hevc)
                 {
-                    Plan.Chain += std::string(" ! h265parse name=encoded config-interval=-1 ! "
+                    // nvd3d11h265enc 已开启 repeat-sequence-header=true aud=false 并直接输出完整 byte-stream AU；
+                    // 省去发送端 h265parse 解析前瞻，削减 1 帧编码出帧延迟。
+                    Plan.Chain += std::string(" ! capsfilter name=encoded caps=\""
                                               "video/x-h265,alignment=au,stream-format=byte-stream,profile=") +
-                        HevcProfileName(Config.Video);
+                        HevcProfileName(Config.Video) + "\"";
                 }
                 else
                 {
-                    Plan.Chain += std::string(" ! h264parse name=encoded config-interval=-1 ! "
+                    Plan.Chain += std::string(" ! capsfilter name=encoded caps=\""
                                               "video/x-h264,alignment=au,stream-format=byte-stream") +
-                        (TrueColor ? ",profile=high-4:4:4" : "");
+                        (TrueColor ? ",profile=high-4:4:4" : "") + "\"";
                 }
                 // drop=false 防止在 GOP 中间丢弃已编码 P 帧引发关键帧风暴；过载反压由上游 appsrc leaky 消化。
                 Plan.Chain += " ! appsink name=direct_sink sync=false async=false max-buffers=2 drop=false";

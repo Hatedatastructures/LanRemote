@@ -1,6 +1,7 @@
 #include <LanRemote/Media/Detail/EndpointState.hpp>
 
 #ifdef _WIN32
+#include <LanRemote/Media/Detail/DirectSenderBbr.hpp>
 #include <LanRemote/Media/Detail/EncoderControl.hpp>
 #include <LanRemote/Media/Detail/GstHelpers.hpp>
 #include <LanRemote/Core/Detail/WireCodec.hpp>
@@ -29,108 +30,6 @@ namespace lr::media
         constexpr std::size_t DirectChunkHeaderSize = 8;
         // 32 KiB 分块（约 24 个 1400B 分片 = 2 次 12 包 USO 批发），杜绝百兆网口/Wi-Fi 6 单帧大突发灌爆路由器缓冲。
         constexpr std::size_t DirectMaxChunkPayload = 32000;
-
-        /** @brief 发送端 DirectLan BBR 反馈调码状态。 */
-        struct DirectSenderBbr
-        {
-            double MinRttMs = 999.0;
-            Clock::time_point MinRttSince = Clock::now();
-            unsigned LastDesiredKbps = 0;
-            unsigned BbrKbps = 0;
-            Clock::time_point LastBbrChange{};
-            unsigned CleanWindows = 0;
-            unsigned InflateWindows = 0;
-
-            explicit DirectSenderBbr(unsigned InitialDesiredKbps) noexcept
-                : LastDesiredKbps(std::clamp(InitialDesiredKbps, 5000u, 500000u)),
-                  BbrKbps(LastDesiredKbps)
-            {
-            }
-
-            /** @brief 消费一条接收端反馈并按需返回新目标码率（kbps）。 */
-            [[nodiscard]] auto OnFeedback(const DirectLanTransport::FeedbackReport& Feedback,
-                unsigned DesiredKbps, unsigned CurrentTargetKbps, Clock::time_point NowCtrl) noexcept
-                -> std::optional<unsigned>
-            {
-                const unsigned MaxTarget = std::clamp(DesiredKbps, 5000u, 500000u);
-                if (MaxTarget != LastDesiredKbps)
-                {
-                    LastDesiredKbps = MaxTarget;
-                    BbrKbps = MaxTarget;
-                    LastBbrChange = NowCtrl;
-                }
-                const unsigned FloorKbps =
-                    std::clamp(MaxTarget / 4u, 8000u, std::min(60000u, MaxTarget));
-                BbrKbps = std::min(BbrKbps, MaxTarget);
-                const double RttMs = static_cast<double>(Feedback.RttUs) / 1000.0;
-                // 15 秒滑动重置 MinRttMs，防止早期极低 RTT 样本导致无线路由轻度漂移后永久误判拥塞。
-                if (NowCtrl - MinRttSince >= std::chrono::seconds(15) && RttMs > 0.05)
-                {
-                    MinRttMs = RttMs;
-                    MinRttSince = NowCtrl;
-                }
-                else if (RttMs > 0.05 && RttMs < MinRttMs)
-                {
-                    MinRttMs = RttMs;
-                    MinRttSince = NowCtrl;
-                }
-
-                const auto TryApply = [&](unsigned Candidate) -> std::optional<unsigned>
-                {
-                    const unsigned Diff = Candidate > CurrentTargetKbps
-                        ? (Candidate - CurrentTargetKbps)
-                        : (CurrentTargetKbps - Candidate);
-                    // >=5% 滞回避免频繁重构 NVENC。
-                    const bool Significant = CurrentTargetKbps == 0 || Diff * 20u >= CurrentTargetKbps;
-                    const bool Cooled = LastBbrChange == Clock::time_point{} ||
-                        NowCtrl - LastBbrChange >= std::chrono::milliseconds(500);
-                    if (Significant && Cooled)
-                    {
-                        LastBbrChange = NowCtrl;
-                        return Candidate;
-                    }
-                    return std::nullopt;
-                };
-
-                const double InflateLimit = std::max(MinRttMs + 8.0, MinRttMs * 3.0);
-                const double CleanLimit = std::max(MinRttMs + 3.5, MinRttMs * 2.0);
-                if (Feedback.DeltaDropped > 0)
-                {
-                    CleanWindows = 0;
-                    InflateWindows = 0;
-                    const unsigned Anchor =
-                        (Feedback.RxKbps >= FloorKbps && Feedback.RxKbps >= (BbrKbps / 2u))
-                        ? std::min(BbrKbps, Feedback.RxKbps)
-                        : BbrKbps;
-                    BbrKbps = std::max(FloorKbps, (Anchor * 85u) / 100u);
-                    return TryApply(BbrKbps);
-                }
-                if (RttMs > InflateLimit && MinRttMs < 100.0)
-                {
-                    CleanWindows = 0;
-                    if (++InflateWindows >= 2)
-                    {
-                        InflateWindows = 0;
-                        BbrKbps = std::max(FloorKbps, (BbrKbps * 88u) / 100u);
-                        return TryApply(BbrKbps);
-                    }
-                    return std::nullopt;
-                }
-                if (RttMs <= CleanLimit || MinRttMs >= 100.0)
-                {
-                    InflateWindows = 0;
-                    ++CleanWindows;
-                    if (CleanWindows >= 2 && BbrKbps < MaxTarget)
-                    {
-                        BbrKbps = std::min(MaxTarget, (BbrKbps * 112u) / 100u + 6000u);
-                        return TryApply(BbrKbps);
-                    }
-                    return std::nullopt;
-                }
-                InflateWindows = 0;
-                return std::nullopt;
-            }
-        };
 
         /** @brief 接收端分块 AU 重组槽位。 */
         struct AuSlot
@@ -283,7 +182,7 @@ namespace lr::media
                 std::uint32_t ChunkSeq = 0;
                 std::vector<std::uint8_t> ChunkScratch;
                 ChunkScratch.reserve(DirectChunkHeaderSize + DirectMaxChunkPayload);
-                DirectSenderBbr Bbr(DesiredKbps.load(std::memory_order_acquire));
+                detail::DirectSenderBbr Bbr(DesiredKbps.load(std::memory_order_acquire));
                 Clock::time_point LastSenderKeyframe{};
 
                 const auto ServiceControl = [&]()
@@ -360,12 +259,27 @@ namespace lr::media
                                 {
                                     ++AuId;
                                     const unsigned FecPct = IsKeyframe ? 20u : 12u;
-                                    // 局域网禁用逐块 SetWaitableTimer，并在大帧发送间隙穿插 PollControl(8) 保证 Ping->Pong 亚毫秒直返。
+                                    // 单块普通 P 帧 0µs 零等待直发；多块超大拖拽/IDR 帧按链路实测速率微整形发包，
+                                    // 防止单帧 200~400 KiB 在 0.2ms 内灌爆百兆/Wi-Fi 路由器队列导致 50ms 缓冲膨胀与尾包连丢。
+                                    const unsigned ActiveRateKbps = std::max(
+                                        40000u,
+                                        Bbr.BottleneckKbps >= 8000u
+                                            ? (Bbr.BottleneckKbps * 115u) / 100u
+                                            : std::max(Bbr.BbrKbps, TargetKbps.load(std::memory_order_relaxed)) *
+                                                125u / 100u);
+                                    auto NextChunkDue = Clock::now();
                                     for (std::size_t Idx = 0; Idx < ChunkCount; ++Idx)
                                     {
-                                        if (Idx > 0 && (Idx & 1u) == 0 && ChunkCount >= 4)
+                                        if (Idx > 0 && ChunkCount >= 2)
                                         {
                                             DirectTransport->PollControl(8);
+                                            while (Clock::now() < NextChunkDue &&
+                                                !Stop.stop_requested() &&
+                                                !Stopping.load(std::memory_order_acquire))
+                                            {
+                                                DirectTransport->PollControl(4);
+                                                SwitchToThread();
+                                            }
                                         }
                                         const std::size_t Offset = Idx * DirectMaxChunkPayload;
                                         const std::size_t Len =
@@ -380,6 +294,17 @@ namespace lr::media
                                             Map.data + Offset, Len);
                                         (void)DirectTransport->SendVideoFrame(
                                             ++ChunkSeq, ChunkScratch, IsKeyframe, NowUs, FecPct);
+                                        if (ChunkCount >= 2 && Idx + 1 < ChunkCount)
+                                        {
+                                            const auto WireBits =
+                                                static_cast<std::uint64_t>(Len + 2048u) * 8ull * (100u + FecPct) /
+                                                100u;
+                                            const auto PaceUs = std::clamp<std::int64_t>(
+                                                static_cast<std::int64_t>(
+                                                    (WireBits * 1000ull) / ActiveRateKbps),
+                                                0, 2200);
+                                            NextChunkDue = Clock::now() + std::chrono::microseconds(PaceUs);
+                                        }
                                     }
                                     const auto TotalSent = DirectTransport->BytesSent();
                                     const auto Prev = RtpBytes.exchange(TotalSent, std::memory_order_relaxed);
@@ -544,10 +469,10 @@ namespace lr::media
                         LastNackCheck = Now;
                         (void)DirectTransport->SendPendingNacks();
                     }
-                    // 静态桌面残缺尾帧超时检测：超过 max(18ms, 3*RTT) 仍未收齐分块立即驱逐并重请 IDR。
+                    // 静态桌面残缺尾帧超时检测：给 Wi-Fi 轻抖动 + 3ms NACK 补发留出合理窗口（26~90ms），避免误杀触发 IDR 风暴。
                     bool HasPendingAu = false;
                     const auto SlotTimeoutMs = std::clamp<std::int64_t>(
-                        CurRttMs > 0.0 ? static_cast<std::int64_t>(CurRttMs * 3.0 + 12.0) : 20, 18, 80);
+                        CurRttMs > 0.0 ? static_cast<std::int64_t>(CurRttMs * 3.0 + 18.0) : 28, 26, 90);
                     for (auto& Slot : AuSlots)
                     {
                         if (!Slot.Active)
