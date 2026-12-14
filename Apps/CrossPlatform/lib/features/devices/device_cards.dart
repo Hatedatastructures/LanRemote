@@ -375,10 +375,15 @@ class DeviceConnectButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext Context) {
+    final DirectPhoneHost =
+        Device.PhoneHost &&
+        Device.Nearby &&
+        (Device.Account || Device.LanShare || Device.TrustedLanDirect);
     final Paired =
         Device.Trusted ||
         Device.Account ||
-        (Device.TrustedLanDirect && Device.Nearby);
+        (Device.TrustedLanDirect && Device.Nearby) ||
+        DirectPhoneHost;
     final CanConnect =
         View.CanConnect &&
         !Model.Busy('device-${Device.Id}') &&

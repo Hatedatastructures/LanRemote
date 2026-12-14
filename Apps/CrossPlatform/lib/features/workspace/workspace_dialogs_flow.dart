@@ -108,9 +108,14 @@ mixin _WorkspaceDialogsFlow on State<WorkspaceScreen> {
     switch (Action) {
       case 'connect':
         if (!_Model.View!.CanConnect) return;
+        final DirectPhoneHost =
+            Device.PhoneHost &&
+            Device.Nearby &&
+            (Device.Account || Device.LanShare || Device.TrustedLanDirect);
         if (!Device.Trusted &&
             !Device.Account &&
-            !(Device.TrustedLanDirect && Device.Nearby)) {
+            !(Device.TrustedLanDirect && Device.Nearby) &&
+            !DirectPhoneHost) {
           _Add(Device);
           return;
         }

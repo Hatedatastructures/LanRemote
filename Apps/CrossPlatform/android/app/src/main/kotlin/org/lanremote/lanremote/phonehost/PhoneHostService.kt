@@ -428,7 +428,7 @@ class PhoneHostService : Service() {
             val secretHex = prefs.getString("account_secret_hex", "") ?: ""
             val accountSecret = if (secretHex.length == 64) PhoneHostCrypto.fromHex(secretHex) else null
             val lanShare = prefs.getBoolean("lan_share", false)
-            val trustedLan = prefs.getBoolean("trusted_lan_direct", false)
+            val trustedLan = lanShare && prefs.getBoolean("trusted_lan_direct", false)
 
             val sameAccountOk = authMode == PhoneHostCrypto.AUTH_MODE_ACCOUNT &&
                 PhoneHostCrypto.verifyAccountAuthProof(

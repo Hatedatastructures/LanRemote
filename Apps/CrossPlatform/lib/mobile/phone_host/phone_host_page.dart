@@ -73,8 +73,15 @@ class _PhoneHostPageState extends State<PhoneHostPage>
       HapticCue.Toggle(Enabled);
       final Next = await PhoneHostChannel.SetEnabled(Enabled);
       if (mounted) setState(() => _State = Next);
-      if (Enabled && !Next.DaemonReady) {
-        _Toast('服务已启动。首次使用真息屏请在电脑端插 USB 点击「一键激活 USB 手机」。');
+      if (Enabled) {
+        // 等待后台真息屏引擎完成本地套接字握手（通常 200~500ms）后再判断是否需要引导激活
+        await Future<void>.delayed(const Duration(milliseconds: 900));
+        if (!mounted) return;
+        final Settled = await PhoneHostChannel.GetState();
+        if (mounted) setState(() => _State = Settled);
+        if (Settled.Running && !Settled.DaemonReady) {
+          _Toast('服务已启动。如尚未激活真息屏，请在电脑端插 USB 点击「一键激活 USB 手机」。');
+        }
       }
     } finally {
       if (mounted) setState(() => _Busy = false);
@@ -226,6 +233,7 @@ class _PhoneHostPageState extends State<PhoneHostPage>
                             OnChanged: (V) async {
                               final Next = await PhoneHostChannel.UpdateSettings(
                                 LanShareEnabled: V,
+                                TrustedLanDirect: V ? null : false,
                               );
                               if (mounted) setState(() => _State = Next);
                             },
@@ -241,16 +249,19 @@ class _PhoneHostPageState extends State<PhoneHostPage>
                           Glyph: ColorOsGlyph.Lock,
                           Tone: Red,
                           Title: '局域网免批准直连',
-                          Subtitle: '关闭时（推荐）：非同账号电脑连接会弹出真实 IP 审批窗口供核查',
+                          Subtitle: _State.LanShareEnabled
+                              ? '关闭时（推荐）：非同账号电脑连接会弹出真实 IP 审批窗口供核查'
+                              : '需先开启上方「局域网共享」后才可配置',
                           Trailing: ColorOsSwitch(
-                            Value: _State.TrustedLanDirect,
-                            OnChanged: (V) async {
-                              final Next = await PhoneHostChannel.UpdateSettings(
-                                TrustedLanDirect: V,
-                                LanShareEnabled: V ? true : null,
-                              );
-                              if (mounted) setState(() => _State = Next);
-                            },
+                            Value: _State.LanShareEnabled && _State.TrustedLanDirect,
+                            OnChanged: !_State.LanShareEnabled
+                                ? null
+                                : (V) async {
+                                    final Next = await PhoneHostChannel.UpdateSettings(
+                                      TrustedLanDirect: V,
+                                    );
+                                    if (mounted) setState(() => _State = Next);
+                                  },
                           ),
                         ),
                         Divider(

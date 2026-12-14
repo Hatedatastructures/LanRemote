@@ -278,6 +278,8 @@ class UdpLanDiscovery {
       if (Fingerprint.length != 64 ||
           Port <= 0 ||
           Port > 65535 ||
+          Port == 45865 ||
+          System.toLowerCase().contains('android') ||
           Name.isEmpty) {
         return null;
       }
@@ -305,6 +307,7 @@ class UdpLanDiscovery {
       if (Fingerprint.length != 64 ||
           Port <= 0 ||
           Port > 65535 ||
+          Port == 45865 ||
           Name.isEmpty) {
         return null;
       }

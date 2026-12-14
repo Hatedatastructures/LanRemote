@@ -57,7 +57,10 @@ class PhoneHostBridge(private val context: Context) {
                     } else {
                         context.startService(intent)
                     }
-                    result.success(PhoneHostService.buildStaticSnapshot(context))
+                    // 乐观返回目标开关态，避免前台服务异步拉起前 UI 开关回弹；真实引擎就绪态由 EventChannel 随后推送。
+                    val snap = PhoneHostService.buildStaticSnapshot(context).toMutableMap()
+                    snap["running"] = enabled
+                    result.success(snap)
                 }
                 "updateSettings" -> {
                     val editor = prefs.edit()

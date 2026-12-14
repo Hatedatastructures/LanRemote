@@ -125,7 +125,7 @@ class PhoneHostBeacon(private val context: Context) {
         val cfg = config
         if (cfg.fingerprintHex.length != 64) return null
         // Strict visibility gate: if neither logged into an account nor LAN Share enabled, stay silent
-        if (cfg.accountTagHex.length != 32 && !cfg.lanShareEnabled && !cfg.trustedLanDirect) {
+        if (cfg.accountTagHex.length != 32 && !cfg.lanShareEnabled) {
             return null
         }
         val tagField = if (cfg.accountTagHex.length == 32) cfg.accountTagHex else "-"
@@ -138,8 +138,10 @@ class PhoneHostBeacon(private val context: Context) {
         sb.append("Android").append('\n')
         sb.append(cleanName).append('\n')
         val flags = mutableListOf<String>()
-        if (cfg.trustedLanDirect) flags.add("lan_open=1")
-        if (cfg.lanShareEnabled || cfg.trustedLanDirect) flags.add("lan_share=1")
+        if (cfg.lanShareEnabled) {
+            flags.add("lan_share=1")
+            if (cfg.trustedLanDirect) flags.add("lan_open=1")
+        }
         if (flags.isNotEmpty()) {
             sb.append(flags.joinToString(",")).append('\n')
         }
