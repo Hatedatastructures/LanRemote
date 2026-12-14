@@ -178,20 +178,25 @@ final class DisplayBridge {
         } catch (Throwable ignored) {
         }
         if (on && ok) {
-            // OnePlus ColorOS Android 14+ leaves hardware OLED backlight at 0 after SurfaceControl power-on
-            // until a wakeup keyevent + brightness nudge forces OplusDisplayPowerController to re-apply backlight!
+            // OnePlus ColorOS Android 14+ leaves hardware OLED backlight at 0 and traps refresh rate at 60Hz
+            // after SurfaceControl power-on until wakeup + userActivity + brightness nudge runs!
             try {
                 injectKey(KeyEvent.KEYCODE_WAKEUP, KeyEvent.ACTION_DOWN, 0);
                 injectKey(KeyEvent.KEYCODE_WAKEUP, KeyEvent.ACTION_UP, 0);
+                pokeUserActivity(true);
             } catch (Throwable ignored) {
             }
             final String restoreVal = savedBrightnessNorm.isEmpty() ? "0.55" : savedBrightnessNorm;
             savedBrightnessNorm = "";
+            final DisplayMetricsInfo dm = getDisplayInfo();
+            final int natW = Math.min(dm.width, dm.height);
+            final int natH = Math.max(dm.width, dm.height);
+            final int maxHz = dm.refreshRate;
             Thread wake = new Thread(() -> {
                 try {
-                    Runtime.getRuntime().exec(new String[]{
-                            "sh", "-c", "cmd display set-brightness " + restoreVal + " 2>/dev/null"
-                    }).waitFor();
+                    String cmd = "cmd display set-brightness " + restoreVal + " 2>/dev/null; "
+                            + "cmd display set-user-preferred-display-mode " + natW + " " + natH + " " + maxHz + " 0 2>/dev/null";
+                    Runtime.getRuntime().exec(new String[]{"sh", "-c", cmd}).waitFor();
                 } catch (Throwable ignored) {
                 }
             }, "LanRemoteBacklightWake");
@@ -312,6 +317,56 @@ final class DisplayBridge {
 
     private static Object inputManagerInstance;
     private static Method injectInputMethod;
+    private static Object powerManagerInstance;
+    private static Method userActivityMethod;
+    private static boolean powerManagerResolved;
+    private static volatile long lastUserActivityMs = 0;
+
+    /** Pre-resolves InputManager & PowerManager reflection at daemon startup so the very first touch has 0ms cold overhead. */
+    static void warmup() {
+        try { ensureInputManager(); } catch (Throwable ignored) {}
+        try { ensurePowerManager(); } catch (Throwable ignored) {}
+    }
+
+    private static void ensurePowerManager() {
+        if (powerManagerResolved) return;
+        powerManagerResolved = true;
+        try {
+            Class<?> sm = Class.forName("android.os.ServiceManager");
+            IBinder binder = (IBinder) sm.getMethod("getService", String.class).invoke(null, "power");
+            if (binder == null) return;
+            Class<?> stub = Class.forName("android.os.IPowerManager$Stub");
+            powerManagerInstance = stub.getMethod("asInterface", IBinder.class).invoke(null, binder);
+            for (Method m : powerManagerInstance.getClass().getMethods()) {
+                if ("userActivity".equals(m.getName()) && m.getParameterTypes().length == 4) {
+                    userActivityMethod = m;
+                    break;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Borrowed from scrcpy Device.keepActive(): signals PowerManager USER_ACTIVITY_EVENT_TOUCH
+     * so HyperOS / ColorOS touch-boost governors keep Display 0 VSync & CPU/GPU awake at 120-144Hz.
+     * Throttled to >=500ms so it never adds Binder overhead to the touch critical path.
+     */
+    static void pokeUserActivity(boolean force) {
+        long now = SystemClock.uptimeMillis();
+        if (!force && (now - lastUserActivityMs) < 500) {
+            return;
+        }
+        lastUserActivityMs = now;
+        ensurePowerManager();
+        if (powerManagerInstance != null && userActivityMethod != null) {
+            try {
+                // userActivity(displayId=0, eventTime, event=USER_ACTIVITY_EVENT_TOUCH(2), flags=0)
+                userActivityMethod.invoke(powerManagerInstance, Display.DEFAULT_DISPLAY, now, 2, 0);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
 
     private static void ensureInputManager() throws Exception {
         if (injectInputMethod != null) {

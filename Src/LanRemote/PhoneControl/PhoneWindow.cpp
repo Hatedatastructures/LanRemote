@@ -590,6 +590,10 @@ namespace lr::phone::detail
                 {
                     Meta += L" · " + std::to_wstring(Telemetry_.RttMs) + L" ms";
                 }
+                if (Telemetry_.UsbFastPath && AvailW >= 165.0f)
+                {
+                    Meta += L" · USB";
+                }
                 if (AvailW >= 390.0f)
                 {
                     Meta += Telemetry_.IsHevc ? L" · HEVC" : L" · H.264";

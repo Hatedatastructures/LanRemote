@@ -178,41 +178,72 @@ namespace lr::phone::detail
         return {KeyC2S, KeyS2C};
     }
 
+    namespace
+    {
+        struct ThreadLocalCipherCtx
+        {
+            EVP_CIPHER_CTX* Ctx = nullptr;
+            ThreadLocalCipherCtx() : Ctx(EVP_CIPHER_CTX_new()) {}
+            ~ThreadLocalCipherCtx()
+            {
+                if (Ctx)
+                {
+                    EVP_CIPHER_CTX_free(Ctx);
+                }
+            }
+        };
+
+        auto GetThreadCipherCtx()
+            -> EVP_CIPHER_CTX*
+        {
+            thread_local ThreadLocalCipherCtx Holder;
+            if (!Holder.Ctx)
+            {
+                Holder.Ctx = EVP_CIPHER_CTX_new();
+            }
+            if (!Holder.Ctx)
+            {
+                throw std::runtime_error("AES-GCM cipher context failed");
+            }
+            EVP_CIPHER_CTX_reset(Holder.Ctx);
+            return Holder.Ctx;
+        }
+    } // namespace
+
     auto EncryptGcmFrame(const Key32& Key, std::uint64_t Seq, std::uint8_t Type,
         std::span<const std::uint8_t> Payload)
         -> Bytes
     {
         const auto Nonce = BuildNonce(Seq);
-        Bytes Plain(1 + Payload.size());
-        Plain[0] = Type;
-        if (!Payload.empty())
-        {
-            std::memcpy(Plain.data() + 1, Payload.data(), Payload.size());
-        }
-        EVP_CIPHER_CTX* Ctx = EVP_CIPHER_CTX_new();
-        if (!Ctx)
-        {
-            throw std::runtime_error("AES-GCM encrypt context failed");
-        }
-        const std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)> Guard(Ctx, EVP_CIPHER_CTX_free);
-        Bytes Out(Plain.size() + 16);
+        EVP_CIPHER_CTX* Ctx = GetThreadCipherCtx();
+        Bytes Out(1 + Payload.size() + 16);
         int Len1 = 0;
         int Len2 = 0;
+        int Len3 = 0;
         if (EVP_EncryptInit_ex(Ctx, EVP_aes_256_gcm(), nullptr, nullptr, nullptr) != 1 ||
             EVP_CIPHER_CTX_ctrl(Ctx, EVP_CTRL_GCM_SET_IVLEN, static_cast<int>(Nonce.size()), nullptr) != 1 ||
             EVP_EncryptInit_ex(Ctx, nullptr, nullptr, Key.data(), Nonce.data()) != 1 ||
-            EVP_EncryptUpdate(Ctx, Out.data(), &Len1, Plain.data(), static_cast<int>(Plain.size())) != 1 ||
-            EVP_EncryptFinal_ex(Ctx, Out.data() + Len1, &Len2) != 1 ||
-            EVP_CIPHER_CTX_ctrl(Ctx, EVP_CTRL_GCM_GET_TAG, 16, Out.data() + Len1 + Len2) != 1)
+            EVP_EncryptUpdate(Ctx, Out.data(), &Len1, &Type, 1) != 1)
         {
-            throw std::runtime_error("AES-GCM encryption failed");
+            throw std::runtime_error("AES-GCM encryption init failed");
         }
-        Out.resize(static_cast<std::size_t>(Len1 + Len2 + 16));
+        if (!Payload.empty() &&
+            EVP_EncryptUpdate(Ctx, Out.data() + Len1, &Len2, Payload.data(), static_cast<int>(Payload.size())) != 1)
+        {
+            throw std::runtime_error("AES-GCM encryption update failed");
+        }
+        if (EVP_EncryptFinal_ex(Ctx, Out.data() + Len1 + Len2, &Len3) != 1 ||
+            EVP_CIPHER_CTX_ctrl(Ctx, EVP_CTRL_GCM_GET_TAG, 16, Out.data() + Len1 + Len2 + Len3) != 1)
+        {
+            throw std::runtime_error("AES-GCM encryption final failed");
+        }
+        Out.resize(static_cast<std::size_t>(Len1 + Len2 + Len3 + 16));
         return Out;
     }
 
-    auto DecryptGcmFrame(const Key32& Key, std::uint64_t Seq, std::span<const std::uint8_t> Ciphertext)
-        -> std::pair<std::uint8_t, Bytes>
+    auto DecryptGcmFrameInto(const Key32& Key, std::uint64_t Seq, std::span<const std::uint8_t> Ciphertext,
+        Bytes& OutPlain)
+        -> std::uint8_t
     {
         if (Ciphertext.size() < 17)
         {
@@ -220,22 +251,17 @@ namespace lr::phone::detail
         }
         const auto Nonce = BuildNonce(Seq);
         const std::size_t BodyLen = Ciphertext.size() - 16;
-        EVP_CIPHER_CTX* Ctx = EVP_CIPHER_CTX_new();
-        if (!Ctx)
-        {
-            throw std::runtime_error("AES-GCM decrypt context failed");
-        }
-        const std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)> Guard(Ctx, EVP_CIPHER_CTX_free);
-        Bytes Plain(BodyLen);
+        EVP_CIPHER_CTX* Ctx = GetThreadCipherCtx();
+        OutPlain.resize(BodyLen);
         int Len1 = 0;
         int Len2 = 0;
         if (EVP_DecryptInit_ex(Ctx, EVP_aes_256_gcm(), nullptr, nullptr, nullptr) != 1 ||
             EVP_CIPHER_CTX_ctrl(Ctx, EVP_CTRL_GCM_SET_IVLEN, static_cast<int>(Nonce.size()), nullptr) != 1 ||
             EVP_DecryptInit_ex(Ctx, nullptr, nullptr, Key.data(), Nonce.data()) != 1 ||
-            EVP_DecryptUpdate(Ctx, Plain.data(), &Len1, Ciphertext.data(), static_cast<int>(BodyLen)) != 1 ||
+            EVP_DecryptUpdate(Ctx, OutPlain.data(), &Len1, Ciphertext.data(), static_cast<int>(BodyLen)) != 1 ||
             EVP_CIPHER_CTX_ctrl(Ctx, EVP_CTRL_GCM_SET_TAG, 16,
                 const_cast<std::uint8_t*>(Ciphertext.data() + BodyLen)) != 1 ||
-            EVP_DecryptFinal_ex(Ctx, Plain.data() + Len1, &Len2) != 1)
+            EVP_DecryptFinal_ex(Ctx, OutPlain.data() + Len1, &Len2) != 1)
         {
             throw std::runtime_error("AES-GCM authentication failed");
         }
@@ -244,8 +270,7 @@ namespace lr::phone::detail
         {
             throw std::runtime_error("Empty decrypted frame");
         }
-        const std::uint8_t Type = Plain[0];
-        Bytes Body(Plain.begin() + 1, Plain.begin() + static_cast<std::ptrdiff_t>(Total));
-        return {Type, std::move(Body)};
+        OutPlain.resize(Total);
+        return OutPlain[0];
     }
 } // namespace lr::phone::detail

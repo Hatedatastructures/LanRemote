@@ -1,4 +1,5 @@
 #include <LanRemote/PhoneControl/PhoneControl.hpp>
+#include "PhoneWire.hpp"
 
 #include <windows.h>
 
@@ -461,4 +462,103 @@ namespace lr::phone
         return {true, Chosen->Model,
             "已激活「" + FormatCandidateLabel(*Chosen) + "」真息屏引擎，现在可以直接拔线并点击「连接手机」！"};
     }
+
+    namespace detail
+    {
+        auto TryForwardUsbDirectPort(std::string_view TargetAddress, std::string_view TargetName,
+            std::uint16_t RemotePort)
+            -> UsbForwardTunnel
+        {
+            UsbForwardTunnel Out;
+            if (RemotePort == 0)
+            {
+                return Out;
+            }
+            wchar_t ExeBuf[MAX_PATH]{};
+            std::filesystem::path AppDir;
+            if (GetModuleFileNameW(nullptr, ExeBuf, MAX_PATH) > 0)
+            {
+                AppDir = std::filesystem::path(ExeBuf).parent_path();
+            }
+            const auto Adb = FindAdbExecutable(AppDir);
+            if (Adb.empty())
+            {
+                return Out;
+            }
+            const auto [DevCode, DevOut] = RunHiddenProcess(Adb, L"devices", 1200);
+            if (DevCode != 0)
+            {
+                return Out;
+            }
+            std::vector<UsbPhoneCandidate> Candidates;
+            std::istringstream Lines(DevOut);
+            std::string Line;
+            while (std::getline(Lines, Line))
+            {
+                Line = Trim(Line);
+                if (Line.empty() || Line.starts_with("List of devices")) continue;
+                const auto Tab = Line.find_first_of("\t ");
+                if (Tab == std::string::npos) continue;
+                const std::string Serial = Line.substr(0, Tab);
+                const std::string State = Trim(Line.substr(Tab + 1));
+                // 仅选就绪的物理 USB 设备（排除 ip:port 无线 ADB），确保真正走 0.3ms USB 物理总线！
+                if (State == "device" && Serial.find(':') == std::string::npos)
+                {
+                    Candidates.push_back(ProbeUsbCandidate(Adb, Serial));
+                }
+            }
+            if (Candidates.empty())
+            {
+                return Out;
+            }
+            const auto Selected = SelectTargetCandidate(Candidates, TargetAddress, TargetName);
+            if (!Selected)
+            {
+                return Out;
+            }
+            const std::wstring WSerial(Selected->Serial.begin(), Selected->Serial.end());
+            const std::wstring Args = L"-s " + WSerial + L" forward tcp:0 tcp:" + std::to_wstring(RemotePort);
+            const auto [Code, OutText] = RunHiddenProcess(Adb, Args, 1500);
+            if (Code != 0)
+            {
+                return Out;
+            }
+            const std::string Trimmed = Trim(OutText);
+            unsigned long ParsedPort = 0;
+            try
+            {
+                ParsedPort = std::stoul(Trimmed);
+            }
+            catch (...)
+            {
+                return Out;
+            }
+            if (ParsedPort < 1024 || ParsedPort > 65535)
+            {
+                return Out;
+            }
+            Out.AdbPath = Adb.wstring();
+            Out.Serial = WSerial;
+            Out.LocalPort = static_cast<std::uint16_t>(ParsedPort);
+            return Out;
+        }
+
+        auto RemoveUsbDirectForward(const UsbForwardTunnel& Tunnel) noexcept
+            -> void
+        {
+            if (Tunnel.AdbPath.empty() || Tunnel.Serial.empty() || Tunnel.LocalPort == 0)
+            {
+                return;
+            }
+            try
+            {
+                const std::wstring Args = L"-s " + Tunnel.Serial + L" forward --remove tcp:" +
+                    std::to_wstring(Tunnel.LocalPort);
+                (void)RunHiddenProcess(std::filesystem::path(Tunnel.AdbPath), Args, 1000);
+            }
+            catch (...)
+            {
+            }
+        }
+    } // namespace detail
 } // namespace lr::phone

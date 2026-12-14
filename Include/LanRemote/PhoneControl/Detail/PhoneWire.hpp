@@ -86,10 +86,22 @@ namespace lr::phone::detail
         std::span<const std::uint8_t> Payload)
         -> Bytes;
 
-    /** @brief 使用 AES-256-GCM 解密并验签单帧，返回 (Type, Payload)。 */
-    [[nodiscard]] auto DecryptGcmFrame(const Key32& Key, std::uint64_t Seq,
-        std::span<const std::uint8_t> Ciphertext)
-        -> std::pair<std::uint8_t, Bytes>;
+    /** @brief 零拷贝原地 AES-256-GCM 解密并验签单帧：复用线程本地 EVP_CIPHER_CTX 与缓冲，返回消息类型并写入 OutPlain[1..]。 */
+    [[nodiscard]] auto DecryptGcmFrameInto(const Key32& Key, std::uint64_t Seq,
+        std::span<const std::uint8_t> Ciphertext, Bytes& OutPlain)
+        -> std::uint8_t;
+
+    struct UsbForwardTunnel
+    {
+        std::wstring AdbPath;
+        std::wstring Serial;
+        std::uint16_t LocalPort = 0;
+    };
+
+    /** @brief 若目标手机当前同时通过 USB 连接本机，自动建立 adb forward 零抖动高速通道（<1ms RTT）。 */
+    [[nodiscard]] auto TryForwardUsbDirectPort(std::string_view TargetAddress, std::string_view TargetName,
+        std::uint16_t RemotePort) -> UsbForwardTunnel;
+    auto RemoveUsbDirectForward(const UsbForwardTunnel& Tunnel) noexcept -> void;
 
     class PhoneVideoDecoder;
     [[nodiscard]] auto CreatePhoneDecoder() -> std::shared_ptr<PhoneVideoDecoder>;
@@ -111,6 +123,7 @@ namespace lr::phone::detail
         bool Connected = false;
         bool ScreenOff = false;
         bool CanScreenOff = false;
+        bool UsbFastPath = false;
         std::uint16_t MaxDimSetting = 0; // 0 = 原画物理分辨率, 2160 = 2K, 1600 = 1080p
         std::uint8_t TargetFpsSetting = 144;
     };

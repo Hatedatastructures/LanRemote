@@ -4,11 +4,13 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <timeapi.h>
 
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <mutex>
@@ -148,7 +150,9 @@ namespace lr::phone
         auto RunInputSender()
             -> void
         {
-            auto LastMoveSent = std::chrono::steady_clock::now() - std::chrono::milliseconds(16);
+            // 提升输入线程优先级并消除 15.6ms 默认 Windows 定时器休眠：ACTION_MOVE 零等待立刻发包，
+            // 仅在网卡发送期间自然合并最新坐标，实现真正零排队跟手拖动！
+            (void)SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
             while (!Stopping_.load(std::memory_order_acquire))
             {
                 OutgoingCmd Cmd{};
@@ -168,16 +172,8 @@ namespace lr::phone
                     }
                     else if (HasPendingMove_)
                     {
-                        const auto Now = std::chrono::steady_clock::now();
-                        const auto Since = std::chrono::duration_cast<std::chrono::milliseconds>(Now - LastMoveSent);
-                        if (Since.count() < 2)
-                        {
-                            InputCv_.wait_for(Lock, std::chrono::milliseconds(2 - Since.count()));
-                            continue;
-                        }
                         Cmd = {detail::MsgTouch, std::move(PendingMove_)};
                         HasPendingMove_ = false;
-                        LastMoveSent = std::chrono::steady_clock::now();
                         HaveCmd = true;
                     }
                 }
@@ -298,47 +294,70 @@ namespace lr::phone
             }
         }
 
-        auto ConnectDirectMedia(std::uint16_t DirectPort, std::span<const std::uint8_t> Token32)
+        auto ConnectDirectMedia(std::uint16_t DirectPort, std::span<const std::uint8_t> Token32,
+            bool AllowUsb, bool& OutUsedUsb)
             -> SOCKET
         {
+            OutUsedUsb = false;
             if (Token32.size() != 32 || DirectPort == 0) return INVALID_SOCKET;
-            for (int Attempt = 0; Attempt < 4; ++Attempt)
-            {
-                if (Attempt > 0) Sleep(50);
-                SOCKET Ds = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-                if (Ds == INVALID_SOCKET) return INVALID_SOCKET;
-                const BOOL NoDelay = TRUE;
-                setsockopt(Ds, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&NoDelay), sizeof(NoDelay));
-                const int RcvBuf = 1024 * 1024;
-                const int SndBuf = 256 * 1024;
-                setsockopt(Ds, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&RcvBuf), sizeof(RcvBuf));
-                setsockopt(Ds, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&SndBuf), sizeof(SndBuf));
-                const int DscpEf = 0xB8;
-                setsockopt(Ds, IPPROTO_IP, IP_TOS, reinterpret_cast<const char*>(&DscpEf), sizeof(DscpEf));
-                const DWORD SetupTimeout = 2000;
-                setsockopt(Ds, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&SetupTimeout), sizeof(SetupTimeout));
-                setsockopt(Ds, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&SetupTimeout), sizeof(SetupTimeout));
 
-                sockaddr_in Addr{};
-                Addr.sin_family = AF_INET;
-                Addr.sin_port = htons(DirectPort);
-                Addr.sin_addr.S_un.S_addr = htonl(Options_.Address.Value);
-                if (connect(Ds, reinterpret_cast<const sockaddr*>(&Addr), sizeof(Addr)) != 0)
+            auto TryConnectEndpoint = [&](std::uint32_t HostOrderIpv4, std::uint16_t Port) -> SOCKET
+            {
+                for (int Attempt = 0; Attempt < 3; ++Attempt)
                 {
-                    closesocket(Ds);
-                    continue;
+                    if (Attempt > 0) Sleep(40);
+                    SOCKET Ds = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+                    if (Ds == INVALID_SOCKET) return INVALID_SOCKET;
+                    const BOOL NoDelay = TRUE;
+                    setsockopt(Ds, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&NoDelay), sizeof(NoDelay));
+                    const int RcvBuf = 1024 * 1024;
+                    const int SndBuf = 256 * 1024;
+                    setsockopt(Ds, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&RcvBuf), sizeof(RcvBuf));
+                    setsockopt(Ds, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&SndBuf), sizeof(SndBuf));
+                    const int DscpEf = 0xB8;
+                    setsockopt(Ds, IPPROTO_IP, IP_TOS, reinterpret_cast<const char*>(&DscpEf), sizeof(DscpEf));
+                    const DWORD SetupTimeout = 1500;
+                    setsockopt(Ds, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&SetupTimeout), sizeof(SetupTimeout));
+                    setsockopt(Ds, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&SetupTimeout), sizeof(SetupTimeout));
+
+                    sockaddr_in Addr{};
+                    Addr.sin_family = AF_INET;
+                    Addr.sin_port = htons(Port);
+                    Addr.sin_addr.S_un.S_addr = htonl(HostOrderIpv4);
+                    if (connect(Ds, reinterpret_cast<const sockaddr*>(&Addr), sizeof(Addr)) != 0)
+                    {
+                        closesocket(Ds);
+                        continue;
+                    }
+                    std::uint8_t Ack = 0xFF;
+                    if (!SendAll(Ds, Token32.data(), Token32.size()) || !RecvAll(Ds, &Ack, 1) || Ack != 0)
+                    {
+                        closesocket(Ds);
+                        continue;
+                    }
+                    const DWORD StreamTimeout = 500;
+                    setsockopt(Ds, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&StreamTimeout), sizeof(StreamTimeout));
+                    return Ds;
                 }
-                std::uint8_t Ack = 0xFF;
-                if (!SendAll(Ds, Token32.data(), Token32.size()) || !RecvAll(Ds, &Ack, 1) || Ack != 0)
+                return INVALID_SOCKET;
+            };
+
+            if (AllowUsb)
+            {
+                auto Tunnel = detail::TryForwardUsbDirectPort(Options_.Address.Str(), Options_.PhoneName, DirectPort);
+                if (Tunnel.LocalPort > 0)
                 {
-                    closesocket(Ds);
-                    continue;
+                    const SOCKET UsbSock = TryConnectEndpoint(0x7F000001u, Tunnel.LocalPort);
+                    if (UsbSock != INVALID_SOCKET)
+                    {
+                        UsbTunnel_ = std::move(Tunnel);
+                        OutUsedUsb = true;
+                        return UsbSock;
+                    }
+                    detail::RemoveUsbDirectForward(Tunnel);
                 }
-                const DWORD StreamTimeout = 500;
-                setsockopt(Ds, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&StreamTimeout), sizeof(StreamTimeout));
-                return Ds;
             }
-            return INVALID_SOCKET;
+            return TryConnectEndpoint(Options_.Address.Value, DirectPort);
         }
 
         auto Stop()
@@ -381,6 +400,7 @@ namespace lr::phone
             T.Connected = Connected_;
             T.ScreenOff = ScreenOff_;
             T.CanScreenOff = CanScreenOff_;
+            T.UsbFastPath = UsbFastPath_;
             T.MaxDimSetting = MaxDimSetting_;
             T.TargetFpsSetting = TargetFpsSetting_;
             detail::UpdatePhoneWindowState(Window_, std::move(T));
@@ -393,26 +413,30 @@ namespace lr::phone
         auto RunNetwork()
             -> void
         {
+            (void)timeBeginPeriod(1);
+            struct ScopedTimerEnd { ~ScopedTimerEnd() { (void)timeEndPeriod(1); } } TimerGuard;
+            (void)SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
             WSADATA Wsa{};
             (void)WSAStartup(MAKEWORD(2, 2), &Wsa);
+            const bool LogStats = GetEnvironmentVariableW(L"LR_PHONE_STATS_LOG", nullptr, 0) > 0;
+            bool AllowUsb = GetEnvironmentVariableW(L"LR_PHONE_NO_USB", nullptr, 0) == 0;
+
+            for (int Attempt = 0; Attempt < 2 && !Stopping_.load(std::memory_order_acquire); ++Attempt)
+            {
             SOCKET Sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
             if (Sock == INVALID_SOCKET)
             {
                 PushUiState(L"创建网络连接失败", "创建网络连接失败");
-                Active_.store(false, std::memory_order_release);
-                return;
+                break;
             }
             const BOOL NoDelay = TRUE;
             setsockopt(Sock, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&NoDelay), sizeof(NoDelay));
-            const int RcvBuf = 512 * 1024;
-            const int SndBuf = 256 * 1024;
+            const int RcvBuf = 512 * 1024, SndBuf = 256 * 1024;
             setsockopt(Sock, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&RcvBuf), sizeof(RcvBuf));
             setsockopt(Sock, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&SndBuf), sizeof(SndBuf));
             const DWORD HandshakeTimeoutMs = 35000;
-            setsockopt(Sock, SOL_SOCKET, SO_RCVTIMEO,
-                reinterpret_cast<const char*>(&HandshakeTimeoutMs), sizeof(HandshakeTimeoutMs));
-            setsockopt(Sock, SOL_SOCKET, SO_SNDTIMEO,
-                reinterpret_cast<const char*>(&HandshakeTimeoutMs), sizeof(HandshakeTimeoutMs));
+            setsockopt(Sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&HandshakeTimeoutMs), sizeof(HandshakeTimeoutMs));
+            setsockopt(Sock, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&HandshakeTimeoutMs), sizeof(HandshakeTimeoutMs));
 
             sockaddr_in Addr{};
             Addr.sin_family = AF_INET;
@@ -420,13 +444,13 @@ namespace lr::phone
             Addr.sin_addr.S_un.S_addr = htonl(Options_.Address.Value);
 
             Connected_ = false;
-            PushUiState(L"正在连接 " + Utf8ToWide(Options_.Address.Str()) + L"…");
+            PushUiState(Attempt == 0 ? (L"正在连接 " + Utf8ToWide(Options_.Address.Str()) + L"…")
+                : L"USB 已断开，无缝切换 Wi-Fi 直连…");
             if (connect(Sock, reinterpret_cast<const sockaddr*>(&Addr), sizeof(Addr)) != 0)
             {
                 closesocket(Sock);
                 PushUiState(L"无法连接手机，请确认手机已开启「允许电脑远控」且在同一局域网。", "连接手机失败");
-                Active_.store(false, std::memory_order_release);
-                return;
+                break;
             }
             {
                 std::scoped_lock Lock(WriteMtx_);
@@ -535,6 +559,8 @@ namespace lr::phone
                 std::uint64_t BytesInWindow = 0;
                 std::vector<std::uint8_t> Cipher;
                 Cipher.reserve(256 * 1024);
+                Bytes PlainBuf;
+                PlainBuf.reserve(256 * 1024);
 
                 while (!Stopping_.load(std::memory_order_acquire))
                 {
@@ -586,13 +612,17 @@ namespace lr::phone
                     {
                         break;
                     }
-                    const auto [Type, Body] = detail::DecryptGcmFrame(KeyS2C_, ReadSeq++, Cipher);
+                    const std::uint8_t Type = detail::DecryptGcmFrameInto(KeyS2C_, ReadSeq++, Cipher, PlainBuf);
+                    const auto Body = PlainBuf.size() > 1
+                        ? std::span<const std::uint8_t>(PlainBuf.data() + 1, PlainBuf.size() - 1)
+                        : std::span<const std::uint8_t>{};
                     if (Type == detail::MsgDirectEndpoint && Body.size() >= 34 && ActiveRxSock == Sock)
                     {
                         const std::uint16_t DirectPort =
                             static_cast<std::uint16_t>((static_cast<unsigned>(Body[0]) << 8) | Body[1]);
+                        bool UsedUsb = false;
                         const SOCKET Ds = ConnectDirectMedia(DirectPort,
-                            std::span<const std::uint8_t>(Body.data() + 2, 32));
+                            std::span<const std::uint8_t>(Body.data() + 2, 32), AllowUsb, UsedUsb);
                         if (Ds != INVALID_SOCKET)
                         {
                             {
@@ -600,6 +630,7 @@ namespace lr::phone
                                 DirectSock_ = Ds;
                                 DirectWriteSeq_ = 0;
                             }
+                            UsbFastPath_ = UsedUsb;
                             ActiveRxSock = Ds;
                             ReadSeq = 0;
                             PingPending = false;
@@ -649,6 +680,12 @@ namespace lr::phone
                             {
                                 LiveFps_ = FramesInWindow * 1000.0 / static_cast<double>(ElapsedMs);
                                 LiveMbps_ = (BytesInWindow * 8.0) / (static_cast<double>(ElapsedMs) * 1000.0);
+                                if (LogStats)
+                                {
+                                    std::fprintf(stderr, "[PHONE-STATS] fps=%.1f mbps=%.1f rtt=%dms path=%s codec=%s\n",
+                                        LiveFps_, LiveMbps_, LastRttMs_, UsbFastPath_ ? "USB" : "WiFi",
+                                        IsHevc_ ? "HEVC" : "H264");
+                                }
                                 FramesInWindow = 0;
                                 BytesInWindow = 0;
                                 StatsWindowStart = std::chrono::steady_clock::now();
@@ -675,6 +712,16 @@ namespace lr::phone
                     }
                 }
                 Connected_ = false;
+                if (UsbFastPath_ && Attempt == 0 && !Stopping_.load(std::memory_order_acquire))
+                {
+                    CloseSocket();
+                    detail::RemoveUsbDirectForward(UsbTunnel_);
+                    UsbTunnel_ = {};
+                    UsbFastPath_ = false;
+                    AllowUsb = false;
+                    Sleep(150);
+                    continue;
+                }
                 if (!Stopping_.load(std::memory_order_acquire))
                 {
                     PushUiState(L"手机远控已断开（手机已自动恢复亮屏）");
@@ -688,7 +735,12 @@ namespace lr::phone
                     PushUiState(Utf8ToWide(Err.what()), Err.what());
                 }
             }
+            break;
+            }
             CloseSocket();
+            detail::RemoveUsbDirectForward(UsbTunnel_);
+            UsbTunnel_ = {};
+            UsbFastPath_ = false;
             detail::StopPhoneDecoder(Decoder_);
             Active_.store(false, std::memory_order_release);
         }
@@ -725,6 +777,8 @@ namespace lr::phone
         bool Connected_ = false;
         bool ScreenOff_ = false;
         bool CanScreenOff_ = false;
+        bool UsbFastPath_ = false;
+        detail::UsbForwardTunnel UsbTunnel_;
         std::uint16_t MaxDimSetting_ = 0;
         std::uint8_t TargetFpsSetting_ = 144;
     };
