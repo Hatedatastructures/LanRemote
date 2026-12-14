@@ -150,7 +150,7 @@ class PhoneHostService : Service() {
     @Volatile private var daemonOut: DataOutputStream? = null
     @Volatile private var activeClientSocket: Socket? = null
     @Volatile private var activeClientChannel: EncryptedFrameChannel? = null
-    private val txQueue = ArrayBlockingQueue<Pair<Int, ByteArray>>(8)
+    private val txQueue = ArrayBlockingQueue<Pair<Int, ByteArray>>(2)
     @Volatile private var txThread: Thread? = null
 
     private var daemonAcceptThread: Thread? = null
@@ -293,7 +293,7 @@ class PhoneHostService : Service() {
                 while (running.get()) {
                     val sock = server.accept()
                     sock.tcpNoDelay = true
-                    runCatching { sock.receiveBufferSize = 2 * 1024 * 1024 }
+                    runCatching { sock.receiveBufferSize = 256 * 1024 }
                     Thread({ handleDaemonSocket(sock) }, "LanRemotePhoneDaemonConn").apply {
                         isDaemon = true
                         start()
@@ -419,13 +419,14 @@ class PhoneHostService : Service() {
         try {
             socket.tcpNoDelay = true
             runCatching {
-                socket.sendBufferSize = 2 * 1024 * 1024
-                socket.receiveBufferSize = 512 * 1024
+                // 限制内核发送缓冲为 256KB，彻底消除 Wi-Fi 高码率下的 TCP Bufferbloat 堆积延迟
+                socket.sendBufferSize = 256 * 1024
+                socket.receiveBufferSize = 256 * 1024
                 socket.trafficClass = 0x10 // IPTOS_LOWDELAY
             }
             socket.soTimeout = 15000
-            val input = DataInputStream(BufferedInputStream(socket.getInputStream(), 65536))
-            val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 262144))
+            val input = DataInputStream(BufferedInputStream(socket.getInputStream(), 32768))
+            val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 65536))
 
             val serverFp = PhoneHostCrypto.getOrCreateHostFingerprint(this)
             val serverNonce = PhoneHostCrypto.randomBytes(32)
@@ -527,11 +528,11 @@ class PhoneHostService : Service() {
             publishState()
 
             val autoScreenOff = prefs.getBoolean("auto_screen_off", true) && ((clientFlags and 1) != 0)
-            // Native 1:1 physical resolution (maxDim=0), up to 120fps, 36Mbps HEVC low-latency LAN stream
+            // Native 1:1 physical resolution (maxDim=0), auto max refresh up to 144Hz (Pad=144Hz, OnePlus=120Hz), 20Mbps zero-bufferbloat HEVC
             val startCfg = byteArrayOf(
                 0.toByte(), 0.toByte(),
-                120.toByte(),
-                (36000 shr 16).toByte(), ((36000 shr 8) and 0xFF).toByte(), (36000 and 0xFF).toByte(),
+                144.toByte(),
+                (20000 shr 16).toByte(), ((20000 shr 8) and 0xFF).toByte(), (20000 and 0xFF).toByte(),
                 1.toByte(),
                 if (autoScreenOff) 1.toByte() else 0.toByte()
             )

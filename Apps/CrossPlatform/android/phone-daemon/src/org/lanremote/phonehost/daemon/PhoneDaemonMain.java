@@ -87,8 +87,8 @@ public final class PhoneDaemonMain {
         while (true) {
             try (Socket socket = new Socket(InetAddress.getByName("127.0.0.1"), ipcPort)) {
                 socket.setTcpNoDelay(true);
-                socket.setSendBufferSize(2 * 1024 * 1024);
-                socket.setReceiveBufferSize(512 * 1024);
+                socket.setSendBufferSize(256 * 1024);
+                socket.setReceiveBufferSize(256 * 1024);
                 lastErr = "";
                 System.out.println("LanRemote PhoneDaemon connected to app on 127.0.0.1:" + ipcPort);
                 handleAppConnection(socket);
@@ -265,7 +265,7 @@ public final class PhoneDaemonMain {
             activeDisplayH = info.height;
             activeRotation = info.rotation;
 
-            int targetFps = fps > 0 ? Math.min(fps, Math.max(60, info.refreshRate)) : Math.max(60, Math.min(120, info.refreshRate));
+            int targetFps = fps > 0 ? Math.min(fps, Math.max(60, info.refreshRate)) : Math.max(60, Math.min(144, info.refreshRate));
             int encW = info.width;
             int encH = info.height;
             // maxDim == 0 means true 1:1 native physical resolution!
@@ -426,7 +426,7 @@ public final class PhoneDaemonMain {
         try {
             // Zero B-frames + Android 11+ official KEY_LOW_LATENCY + Qualcomm/MTK ultra-low-latency vendor hints
             fmt.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
-            fmt.setInteger(MediaFormat.KEY_OPERATING_RATE, Math.max(fps, 120));
+            fmt.setInteger(MediaFormat.KEY_OPERATING_RATE, Math.max(fps, 144));
             fmt.setInteger(MediaFormat.KEY_PRIORITY, 0);
             fmt.setInteger("low-latency", 1);
             fmt.setInteger(MediaFormat.KEY_LATENCY, 1);

@@ -111,7 +111,7 @@ namespace lr::phone::detail
         bool ScreenOff = false;
         bool CanScreenOff = false;
         std::uint16_t MaxDimSetting = 0; // 0 = 原画物理分辨率, 2160 = 2K, 1600 = 1080p
-        std::uint8_t TargetFpsSetting = 120;
+        std::uint8_t TargetFpsSetting = 144;
     };
 
     struct PhoneWindowCallbacks

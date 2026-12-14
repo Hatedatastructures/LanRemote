@@ -694,10 +694,10 @@ namespace lr::phone::detail
                 if (Callbacks_.OnStreamConfig)
                 {
                     std::uint16_t NextDim = 0;
-                    std::uint32_t NextBitrate = 36000;
-                    if (Telemetry_.MaxDimSetting == 0) { NextDim = 2160; NextBitrate = 26000; }
-                    else if (Telemetry_.MaxDimSetting == 2160) { NextDim = 1600; NextBitrate = 18000; }
-                    else { NextDim = 0; NextBitrate = 36000; }
+                    std::uint32_t NextBitrate = 20000;
+                    if (Telemetry_.MaxDimSetting == 0) { NextDim = 2160; NextBitrate = 16000; }
+                    else if (Telemetry_.MaxDimSetting == 2160) { NextDim = 1600; NextBitrate = 10000; }
+                    else { NextDim = 0; NextBitrate = 20000; }
                     Telemetry_.MaxDimSetting = NextDim;
                     Callbacks_.OnStreamConfig(NextDim, Telemetry_.TargetFpsSetting, NextBitrate);
                     InvalidateRect(Hwnd, nullptr, FALSE);
@@ -706,13 +706,14 @@ namespace lr::phone::detail
             case PillId::FpsMode:
                 if (Callbacks_.OnStreamConfig)
                 {
-                    std::uint8_t NextFps = 120;
-                    if (Telemetry_.TargetFpsSetting >= 120) NextFps = 90;
+                    std::uint8_t NextFps = 144;
+                    if (Telemetry_.TargetFpsSetting >= 144) NextFps = 120;
+                    else if (Telemetry_.TargetFpsSetting >= 120) NextFps = 90;
                     else if (Telemetry_.TargetFpsSetting >= 90) NextFps = 60;
-                    else NextFps = 120;
+                    else NextFps = 144;
                     Telemetry_.TargetFpsSetting = NextFps;
-                    const std::uint32_t Bitrate = Telemetry_.MaxDimSetting == 0 ? 36000u
-                        : (Telemetry_.MaxDimSetting == 2160 ? 26000u : 18000u);
+                    const std::uint32_t Bitrate = Telemetry_.MaxDimSetting == 0 ? 20000u
+                        : (Telemetry_.MaxDimSetting == 2160 ? 16000u : 10000u);
                     Callbacks_.OnStreamConfig(Telemetry_.MaxDimSetting, NextFps, Bitrate);
                     InvalidateRect(Hwnd, nullptr, FALSE);
                 }

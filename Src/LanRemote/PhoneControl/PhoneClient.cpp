@@ -178,7 +178,7 @@ namespace lr::phone
             Stopping_.store(false, std::memory_order_release);
             Active_.store(true, std::memory_order_release);
             MaxDimSetting_ = 0; // 默认真原生物理分辨率
-            TargetFpsSetting_ = 120;
+            TargetFpsSetting_ = 144; // 默认按设备最高刷新率（小米平板 144Hz / 一加 120Hz）
             Decoder_ = detail::CreatePhoneDecoder();
 
             auto Self = shared_from_this();
@@ -346,9 +346,10 @@ namespace lr::phone
             }
             const BOOL NoDelay = TRUE;
             setsockopt(Sock, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&NoDelay), sizeof(NoDelay));
-            const int SockBuf = 2 * 1024 * 1024;
-            setsockopt(Sock, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&SockBuf), sizeof(SockBuf));
-            setsockopt(Sock, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&SockBuf), sizeof(SockBuf));
+            const int RcvBuf = 512 * 1024;
+            const int SndBuf = 256 * 1024;
+            setsockopt(Sock, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&RcvBuf), sizeof(RcvBuf));
+            setsockopt(Sock, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&SndBuf), sizeof(SndBuf));
             const DWORD HandshakeTimeoutMs = 35000;
             setsockopt(Sock, SOL_SOCKET, SO_RCVTIMEO,
                 reinterpret_cast<const char*>(&HandshakeTimeoutMs), sizeof(HandshakeTimeoutMs));
@@ -627,7 +628,7 @@ namespace lr::phone
         bool ScreenOff_ = false;
         bool CanScreenOff_ = false;
         std::uint16_t MaxDimSetting_ = 0;
-        std::uint8_t TargetFpsSetting_ = 120;
+        std::uint8_t TargetFpsSetting_ = 144;
     };
 
     PhoneController::PhoneController()
