@@ -2,7 +2,7 @@
 
 ## 框架选择
 
-LanRemote 采用 Flutter 共享设备、接收、配对和设置界面。C++ 管理设备身份、授权、寻址、编解码及键鼠。Windows 通过 MethodChannel 提交命令，EventChannel 发送变化的状态快照，恢复前台时读取一次当前状态。Windows 的键鼠和视频送显在独立 Win32/D3D11 会话内完成。Qt 依赖为零。[接入代码](../Apps/CrossPlatform/windows/runner/WorkspaceBridge.cpp) · [Flutter 原生互操作](https://docs.flutter.dev/platform-integration/platform-channels)
+LanRemote 采用 Flutter 共享设备、接收、配对和设置界面。C++ 管理设备身份、授权、寻址、编解码及键鼠。Windows 通过 MethodChannel 提交命令，EventChannel 发送变化的状态快照，恢复前台时读取一次当前状态。Windows 的键鼠和视频送显在独立 Win32/D3D11 会话内完成。Qt 依赖为零。[接入代码](../Apps/CrossPlatform/windows/runner/Workspace/Bridge.cpp) · [Flutter 原生互操作](https://docs.flutter.dev/platform-integration/platform-channels)
 
 | 框架 | 适合的范围与需要验证的成本 |
 | --- | --- |
@@ -26,9 +26,9 @@ Windows 主窗口的关闭按钮将界面隐藏到系统托盘。点击图标恢
 
 Windows 新配置默认浅色。侧栏与主区使用不同明度的底色，选中项与主按钮跟随 Windows 强调色。「设置 → 常规」支持跟随系统、浅色或深色。未保存偏好时可通过 `LanRemote.exe --theme=light` 或 `LanRemote.exe --theme=dark` 指定启动主题。[工作区配色](../Apps/CrossPlatform/lib/winui3_controls.dart) · [会话配色](../Include/LanRemote/Platform/Windows/Detail/SessionStyle.hpp)
 
-标题栏的「会话控制」位于窗体三键左侧。主菜单显示当前显示器、串流尺寸、声音状态和连接详情。通过显示器列表在同一个会话窗口切换画面。列表末尾提供全屏和红字「退出远控」，F11 显示为快捷键。剪贴板、文件、输入文字和触控方式位于「会话工具」。打开时释放远端按键，按 Esc 或点回有效画面后继续远控。全屏时将指针移到顶部中央，或按默认的 Ctrl+Alt+Home 唤出控制。断开后可在同一窗口重试。[原生会话窗口](../Src/LanRemote/Platform/Windows/Desktop.cpp) · [Segoe Fluent Icons](https://learn.microsoft.com/en-us/windows/apps/design/iconography/segoe-fluent-icons-font)
+标题栏的「会话控制」位于窗体三键左侧。主菜单显示当前显示器、串流尺寸、声音状态和连接详情。通过显示器列表在同一个会话窗口切换画面。列表末尾提供全屏和红字「退出远控」，F11 显示为快捷键。剪贴板、文件、输入文字和触控方式位于「会话工具」。打开时释放远端按键，按 Esc 或点回有效画面后继续远控。全屏时将指针移到顶部中央，或按默认的 Ctrl+Alt+Home 唤出控制。断开后可在同一窗口重试。[原生会话窗口](../Src/LanRemote/Platform/Windows/Desktop/SessionWindow.cpp) · [Segoe Fluent Icons](https://learn.microsoft.com/en-us/windows/apps/design/iconography/segoe-fluent-icons-font)
 
-「设置 → 常规」提供账号登录，「设置 → 网络与服务」提供自建服务和网络偏好入口。会话控制里的显示器、画质和工具在选中行右侧展开。鼠标斜着移向子菜单时短暂保留原选项，竖直移向另一行立即切换，点击和键盘可直接选择。「详细画质」和「管理显示器」仍在会话内展开。画质请求按会话代次校验，关闭后释放 Flutter 视图并回到画面。[会话菜单](../Src/LanRemote/Platform/Windows/Desktop.cpp) · [鼠标指向子菜单的交互原理](https://github.com/kamens/jQuery-menu-aim)
+「设置 → 常规」提供账号登录，「设置 → 网络与服务」提供自建服务和网络偏好入口。会话控制里的显示器、画质和工具在选中行右侧展开。鼠标斜着移向子菜单时短暂保留原选项，竖直移向另一行立即切换，点击和键盘可直接选择。「详细画质」和「管理显示器」仍在会话内展开。画质请求按会话代次校验，关闭后释放 Flutter 视图并回到画面。[会话菜单](../Src/LanRemote/Platform/Windows/Desktop/SessionMenus.cpp) · [鼠标指向子菜单的交互原理](https://github.com/kamens/jQuery-menu-aim)
 
 Windows 0.6.2 的应用界面以系统微软雅黑 UI 为首选，并为缺字提供后备字体。弹窗用字级和行距区分标题、说明和选项。内容滚动时标题与底部操作留在原位。分辨率选项按可用宽度等宽排列，在窄窗和较大文字缩放下自动换行。[字体参考](https://learn.microsoft.com/en-us/typography/font-list/microsoft-yahei) · [深色画质实拍](Evidence/0.6.2/quality-narrow-dark.png)
 
