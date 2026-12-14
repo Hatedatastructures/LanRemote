@@ -298,9 +298,9 @@ namespace lr::windows
         -> bool
     {
         const auto Now = Clock::now();
-        // 高频移动事件仅缓存 30ms，离散点击/按键传入 ForceRefresh=true 立即核对输入桌面，
-        // 消除 UAC 弹出后长达 1000ms 停留在旧 Default 桌面导致 SendInput 静默落空的缺陷。
-        if (!ForceRefresh && AttachedDesktop && Now - LastDesktopCheck < std::chrono::milliseconds(30))
+        // 高频移动事件缓存 100ms 减少系统桌面查询开销，离散点击/按键传入 ForceRefresh=true 立即核对输入桌面，
+        // 消除 UAC 弹出后停留在旧 Default 桌面导致 SendInput 静默落空的缺陷。
+        if (!ForceRefresh && AttachedDesktop && Now - LastDesktopCheck < std::chrono::milliseconds(100))
         {
             return true;
         }

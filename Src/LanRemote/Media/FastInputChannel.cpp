@@ -125,7 +125,7 @@ namespace lr::media
                         Socket_.send_to(asio::buffer(Pkt), *LastClient_, 0, SendEc);
                     }
                 }
-                CursorTimer_.expires_after(std::chrono::milliseconds(16));
+                CursorTimer_.expires_after(std::chrono::milliseconds(4));
                 auto [Ec] = co_await CursorTimer_.async_wait(asio::as_tuple(asio::use_awaitable));
                 if (Ec)
                 {

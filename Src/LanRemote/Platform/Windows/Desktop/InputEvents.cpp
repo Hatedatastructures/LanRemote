@@ -369,14 +369,10 @@ namespace lr::windows
         SetPointerMode(false);
         if (auto Point = Position(GET_X_LPARAM(LParam), GET_Y_LPARAM(LParam), Captured.any()))
         {
-            // 悬停保持 1000Hz (1ms) 瞬时响应；拖拽窗口时对齐 2×刷新率（2~4ms = 250~500Hz）消除 Win11 云母窗口
-            // 在 1000Hz 坐标轰炸下的重绘顿挫，同时对队列中连续 WM_MOUSEMOVE 合并并在抬起前原子冲刷末点。
+            // 悬停与窗口拖拽统一保持 1000Hz (1ms) 瞬时直发（被控端连续 Move 允许系统自然合并，无额外重绘卡顿），
+            // 彻底移除旧的 3~4ms 拖拽节流延迟，对队列中连续 WM_MOUSEMOVE 合并并在抬起前原子冲刷末点。
             PendingMove = Point;
-            const auto Interval = Captured.any()
-                ? std::chrono::microseconds(
-                      std::clamp(500'000u / std::clamp(SourceRefresh ? SourceRefresh : 120u, 60u, 240u),
-                          2000u, 4000u))
-                : std::chrono::microseconds(1000);
+            constexpr auto Interval = std::chrono::microseconds(1000);
             if (Clock::now() - LastMoveEmit >= Interval)
             {
                 FlushMove();

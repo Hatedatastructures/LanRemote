@@ -329,8 +329,8 @@ namespace lr::media::detail
         }
         else if (Plan.NativeSource)
         {
-            // 2 帧浅缓冲（1 帧编码中 + 1 帧最新待编），既防止 165Hz 相邻帧被 leaky 误杀，又杜绝多帧排队延迟。
-            Source = "appsrc name=capture is-live=true do-timestamp=true format=time max-buffers=2 "
+            // 单帧零积压直通（max-buffers=1 leaky）：始终编码采集器最新一帧，彻底消除拖拽时的队列滞留延迟。
+            Source = "appsrc name=capture is-live=true do-timestamp=true format=time max-buffers=1 "
                      "max-bytes=0 leaky-type=downstream";
             Plan.Backend = Config.CaptureHdr
                 ? (Hdr ? "WGC scRGB / HDR10" : "WGC scRGB / SDR tone mapping")
@@ -361,7 +361,7 @@ namespace lr::media::detail
             Plan.Chain += " caps-change-mode=delayed";
         }
         Plan.Chain += " caps=\"" + RawD3d11VideoCaps(Config.Video) +
-            "\" ! queue max-size-buffers=2 max-size-bytes=0 max-size-time=0 leaky=downstream ! ";
+            "\" ! queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream ! ";
 
         Plan.Factory = SelectSenderVideoFactory(Config.Video, Config.NvencH264, Plan.Hardware);
         const bool DirectVideo = Config.DirectLanKey.has_value();

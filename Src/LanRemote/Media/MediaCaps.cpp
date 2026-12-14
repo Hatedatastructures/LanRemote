@@ -337,7 +337,7 @@ namespace lr::media
             {
                 Plan.Chain =
                     std::string("appsrc name=direct_src is-live=true do-timestamp=true emit-signals=false "
-                                "format=time max-buffers=2 max-bytes=0 stream-type=stream caps=\"") +
+                                "format=time max-buffers=1 max-bytes=0 stream-type=stream caps=\"") +
                     DirectStreamCaps(Config.Video.Codec) + "\" ! " +
                     CodecParserName(Config.Video.Codec) + " ! ";
             }
@@ -381,11 +381,10 @@ namespace lr::media
             {
                 Plan.Chain += "video/x-raw(memory:D3D11Memory),format=P010_10LE,colorimetry=bt2100-pq ! ";
             }
-            Plan.Chain += "queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream ! ";
             if (Config.VideoWindow && IsD3d11HwDec && !TrueColor && !Hdr)
             {
-                // 原生零队列 DXGI FLIP_DISCARD 硬件呈现器：显式锁定 D3D11Memory 零拷贝直出 GPU 纹理，
-                // 绕过 GStreamer d3d11videosink 与 DWM 排队缓冲，压平最后 10~25ms 上屏延迟。
+                // 原生零队列 DXGI FLIP_DISCARD 硬件呈现器：省去解码器到呈现器之间的冗余 queue 线程跳变与缓冲槽，
+                // 解码出帧同线程 0ms 直调 VideoProcessorBlt + Present(0)，将鼠标操作到上屏延迟压到物理极限。
                 Plan.NativePresenter = true;
                 Plan.Chain += "appsink name=render "
                               "caps=\"video/x-raw(memory:D3D11Memory),format={NV12,BGRA,P010_10LE}\" "
@@ -394,6 +393,7 @@ namespace lr::media
             }
             else if (Config.VideoWindow)
             {
+                Plan.Chain += "queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream ! ";
                 // 关闭 qos 并将 processing-deadline 与 throttle-time 压至 0，消除 GstBaseSink 默认 20ms 隐式处理余量。
                 Plan.Chain += "d3d11videosink name=render sync=false async=false qos=false "
                               "processing-deadline=0 max-lateness=-1 throttle-time=0 force-aspect-ratio=true "
@@ -407,6 +407,7 @@ namespace lr::media
             }
             else
             {
+                Plan.Chain += "queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream ! ";
                 Plan.Chain += "fakesink name=render sync=false async=false qos=false processing-deadline=0";
             }
             return Plan;
