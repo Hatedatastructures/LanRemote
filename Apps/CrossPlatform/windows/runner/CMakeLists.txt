@@ -45,7 +45,7 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 
 # Add dependency libraries and include directories. Add any application-specific
 # dependencies here.
-target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app lr_runtime lr_installed_receiver wtsapi32)
+target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app lr_runtime lr_phone_control lr_installed_receiver wtsapi32)
 target_link_libraries(${BINARY_NAME} PRIVATE dwmapi comctl32 winmm)
 target_include_directories(${BINARY_NAME} PRIVATE
   "${CMAKE_SOURCE_DIR}"

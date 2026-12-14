@@ -17,6 +17,7 @@ import '../files_page.dart';
 import '../lan_link.dart';
 import '../mobile_pairing.dart';
 import '../native_bridges.dart';
+import '../phone_host/phone_host_bridge.dart';
 import '../nearby_devices.dart';
 import '../qr_scanner_page.dart';
 import '../relay.dart';
@@ -217,6 +218,12 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
           _AccountTag = _AccountSecret == null
               ? ''
               : DeriveAccountLanTag(_AccountSecret!);
+          unawaited(
+            PhoneHostChannel.SyncAccountCredentials(
+              _AccountTag,
+              _AccountSecretHex,
+            ),
+          );
         } catch (_) {}
       }
       if (PrefRaw != null && PrefRaw.isNotEmpty) {
@@ -391,6 +398,7 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
       _AccountSecret = HexToSecretBytes(Saved.SecretHex);
       _AccountTag = Saved.Tag;
     });
+    unawaited(PhoneHostChannel.SyncAccountCredentials(Saved.Tag, Saved.SecretHex));
   }
 
   Future<void> _SaveAccountName() async {

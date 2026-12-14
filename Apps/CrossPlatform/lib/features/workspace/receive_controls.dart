@@ -360,6 +360,26 @@ class _ReceiveControlsState extends State<ReceiveControls> {
                 ),
                 CommandIssue(Model, 'virtualInstall'),
               ],
+              const SectionLabel('局域网远控手机'),
+              WinUiSettingsCard(
+                IconWidget: const Icon(fluent.FluentIcons.cell_phone, size: 18),
+                Title: '手机真息屏被控激活',
+                Description: '首次用 USB 连接手机并点击激活，授予自动无线调试权限并推送真息屏引擎，之后即可拔线局域网免批直连',
+                Trailing: WinUiButton(
+                  Label: Model.Busy('phoneHostActivate')
+                      ? '正在激活…'
+                      : '一键激活 USB 手机',
+                  Accent: true,
+                  Compact: true,
+                  OnPressed: Model.Busy('phoneHostActivate')
+                      ? null
+                      : () => Model.Run(
+                          'phoneHostActivate',
+                          'activatePhoneHost',
+                        ),
+                ),
+              ),
+              CommandIssue(Model, 'phoneHostActivate'),
               if (View.SupportsHub) ...[
                 const SectionLabel('连接选项'),
                 WinUiSettingsCard(

@@ -209,6 +209,23 @@ auto WorkspaceBridge::State::Devices(const win::DesktopState& Current) const
             }
             continue;
         }
+        const bool IsPhoneHost = Device.Address.Port == lr::phone::PhoneControlPort;
+        if (IsPhoneHost)
+        {
+            // 手机被控严格遵循安全可见性：仅同账号或手机显式开启「局域网共享 / 免批准直连」才展示。
+            if (!Device.Fingerprint.has_value() ||
+                (!SameAccountLan && !Device.LanShare && !Device.TrustedLanDirect))
+            {
+                continue;
+            }
+            const auto Saved = Preferences_.find(*Device.Fingerprint);
+            const auto Prefs = Saved == Preferences_.end() ? win::DevicePreference{} : Saved->second;
+            Rows.push_back({lr::Hex(*Device.Fingerprint), Prefs.Alias.empty() ? Device.Name : Prefs.Alias,
+                Device.System, Device.Address, false, true, false, Prefs.Pinned, false,
+                Prefs.LastConnected, SameAccountLan, SameAccountLan, Device.TrustedLanDirect, true,
+                Device.LanShare});
+            continue;
+        }
         if (SameAccountLan || (Device.TrustedLanDirect && Device.Fingerprint.has_value()))
         {
             const auto Saved = Preferences_.find(*Device.Fingerprint);

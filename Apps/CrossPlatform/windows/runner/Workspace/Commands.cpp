@@ -330,14 +330,46 @@ auto WorkspaceBridge::State::HandleDeviceCommand(std::string_view Action, const 
     const bool SameAccountLan = DiscoveredHint != Nearby.end() && Current.Account.LanTag.has_value() &&
         DiscoveredHint->AccountTag == Current.Account.LanTag;
     const bool TrustedLanDirect = DiscoveredHint != Nearby.end() && DiscoveredHint->TrustedLanDirect;
+    const bool IsPhoneHost =
+        DiscoveredHint != Nearby.end() && DiscoveredHint->Address.Port == lr::phone::PhoneControlPort;
+    const bool AllowedPhoneHost =
+        IsPhoneHost && (SameAccountLan || DiscoveredHint->LanShare || TrustedLanDirect);
     if (!Id ||
         (Peer == Current.Peers.end() && Account == Current.Account.Devices.end() && !SameAccountLan &&
-            !TrustedLanDirect))
+            !TrustedLanDirect && !AllowedPhoneHost))
     {
         throw std::runtime_error("此设备需要重新配对或重新登录账号。");
     }
     if (Action == "connect")
     {
+        if (AllowedPhoneHost)
+        {
+            lr::phone::PhoneConnectOptions Opts;
+            Opts.PhoneName = DiscoveredHint->Name;
+            Opts.Address = DiscoveredHint->Address.Ip;
+            Opts.Port = DiscoveredHint->Address.Port;
+            Opts.ClientFingerprint = Service_->Fingerprint();
+            Opts.ClientName = Machine_;
+            if (SameAccountLan)
+            {
+                const auto [User, Secret] = Service_->AccountLanCredentials();
+                static_cast<void>(User);
+                Opts.AccountLanSecret = Secret;
+            }
+            Opts.StartScreenOff = true;
+            Opts.DarkTheme = DarkMode_;
+            Opts.OwnerWindow = Window_;
+            Opts.OnStatus = [this](std::string Msg)
+            {
+                PostWorkspaceTask([this, M = std::move(Msg)]() mutable
+                {
+                    LocalStatus_ = std::move(M);
+                    Wake_->Post();
+                });
+            };
+            PhoneControl_.Connect(std::move(Opts));
+            return;
+        }
         const auto Manual = workspace::Text(Args, "address");
         const bool AllowLanDirect =
             Internet_.RouteMode == win::RouteMode::Automatic || Internet_.RouteMode == win::RouteMode::Lan;
@@ -542,6 +574,18 @@ auto WorkspaceBridge::State::Command(std::string_view Action, const workspace::V
         {
             AllowVirtual(true);
         }
+    }
+    else if (Action == "activatePhoneHost")
+    {
+        wchar_t ExePath[MAX_PATH]{};
+        GetModuleFileNameW(nullptr, ExePath, MAX_PATH);
+        const auto AppDir = std::filesystem::path(ExePath).parent_path();
+        const auto Res = lr::phone::ActivateUsbPhoneHost(AppDir);
+        if (!Res.Ok)
+        {
+            throw std::runtime_error(Res.Message);
+        }
+        LocalStatus_ = Res.Message;
     }
     else if (Action == "screenModes")
     {

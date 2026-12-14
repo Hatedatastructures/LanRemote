@@ -38,6 +38,7 @@ class MainActivity : FlutterFragmentActivity() {
     private val AudioBridge by lazy { AudioRouteBridge(this) }
     private val Haptics by lazy { HapticsBridge(this) }
     private val NetworkWatcher by lazy { NetworkMonitor(applicationContext) }
+    private val PhoneHost by lazy { org.lanremote.lanremote.phonehost.PhoneHostBridge(applicationContext) }
     private val ChannelCleanups = mutableListOf<() -> Unit>()
     private var NativeDesktop: NativeDesktopPlayer? = null
     private var MulticastLock: WifiManager.MulticastLock? = null
@@ -428,5 +429,6 @@ class MainActivity : FlutterFragmentActivity() {
             }
         }
         ChannelCleanups.add { DisplayCh.setMethodCallHandler(null) }
+        ChannelCleanups.add(PhoneHost.attach(flutterEngine))
     }
 }

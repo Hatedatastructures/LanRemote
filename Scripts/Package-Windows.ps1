@@ -203,6 +203,9 @@ try {
     if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'Install-VirtualDisplayDriver.ps1') -PathType Leaf) {
         Copy-File (Join-Path $PSScriptRoot 'Install-VirtualDisplayDriver.ps1') 'Install-VirtualDisplayDriver.ps1'
     }
+    if (Test-Path -LiteralPath (Join-Path $Layout 'phone_host_daemon.dex') -PathType Leaf) {
+        Copy-File (Join-Path $Layout 'phone_host_daemon.dex') 'phone_host_daemon.dex'
+    }
 
     $VcRuntimeVersion = (Get-Item -LiteralPath (Join-Path $VCRedistDirectory 'msvcp140.dll')).VersionInfo.FileVersion
     $BoostVersion = (Select-String -LiteralPath (Join-Path $Boost 'boost\version.hpp') -Pattern '^#define BOOST_LIB_VERSION "([^"]+)"').Matches.Groups[1].Value.Replace('_','.')

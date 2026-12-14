@@ -6,7 +6,10 @@ import 'package:material_ui/material_ui.dart';
 import 'coloros_icons.dart';
 import 'coloros_style.dart';
 import 'live_island.dart';
+import 'motion/page_routes.dart';
 import 'native_bridges.dart';
+import 'phone_host/phone_host_bridge.dart';
+import 'phone_host/phone_host_page.dart';
 
 /// 移动端独立「设置」二级页：集中收纳外观显示、安全认证、细腻触觉反馈与系统实况通知（ColorOS 17 分组风格）。
 class MobileSettingsPage extends StatefulWidget {
@@ -249,18 +252,40 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
               LuminousGlassCard(
                 Radius: 22,
                 Padding: EdgeInsets.zero,
-                Child: ColorOsSettingRow(
-                  Glyph: ColorOsGlyph.Lock,
-                  Tone: Mint,
-                  Title: '离开后验证身份',
-                  Subtitle: _AuthSupported
-                      ? '切后台或锁屏后需本机认证'
-                      : '需先在系统设置中开启锁屏密码或指纹',
-                  Trailing: ColorOsSwitch(
-                    Value: _Locked,
-                    AutoHaptic: false,
-                    OnChanged: _Busy ? null : _HandleLock,
-                  ),
+                Child: Column(
+                  children: [
+                    ColorOsSettingRow(
+                      Glyph: ColorOsGlyph.Lock,
+                      Tone: Mint,
+                      Title: '离开后验证身份',
+                      Subtitle: _AuthSupported
+                          ? '切后台或锁屏后需本机认证'
+                          : '需先在系统设置中开启锁屏密码或指纹',
+                      Trailing: ColorOsSwitch(
+                        Value: _Locked,
+                        AutoHaptic: false,
+                        OnChanged: _Busy ? null : _HandleLock,
+                      ),
+                    ),
+                    if (PhoneHostChannel.Supported) ...[
+                      Divider(
+                        height: 0.5,
+                        thickness: 0.5,
+                        indent: 64,
+                        color: Hairline,
+                      ),
+                      ColorOsSettingRow(
+                        Glyph: ColorOsGlyph.Desktop,
+                        Tone: Accent,
+                        Title: '电脑远控本机（真息屏）',
+                        Subtitle: '允许同账号或局域网共享的电脑远控本机并核验来源 IP',
+                        OnTap: () => Navigator.push<void>(
+                          Context,
+                          ColorOsPageRoute((_) => const PhoneHostPage()),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
               ),
               const ColorOsSectionTitle('触感与实况通知'),

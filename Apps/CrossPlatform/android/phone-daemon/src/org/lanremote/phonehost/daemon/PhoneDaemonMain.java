@@ -1,0 +1,409 @@
+package org.lanremote.phonehost.daemon;
+
+import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
+import android.media.MediaFormat;
+import android.net.LocalSocket;
+import android.net.LocalSocketAddress;
+import android.os.Bundle;
+import android.os.SystemClock;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.Surface;
+
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.EOFException;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Standalone shell-privileged daemon (runs via app_process).
+ * Bridges true screen-off display capture (H.265/H.264) and input injection
+ * exclusively over a local abstract Unix socket to the LanRemote Android app.
+ */
+public final class PhoneDaemonMain {
+    private static final String DEFAULT_SOCKET = "lanremote_phonehost_v1";
+
+    private static final int CMD_START_STREAM = 0x01;
+    private static final int CMD_STOP_STREAM = 0x02;
+    private static final int CMD_SET_POWER = 0x03;
+    private static final int CMD_TOUCH = 0x04;
+    private static final int CMD_KEY = 0x05;
+    private static final int CMD_SCROLL = 0x06;
+    private static final int CMD_CLIPBOARD = 0x07;
+    private static final int CMD_KEYFRAME = 0x08;
+    private static final int CMD_PING = 0x09;
+    private static final int CMD_TEXT = 0x0A;
+
+    private static final int PKT_HELLO = 0x10;
+    private static final int PKT_VIDEO_FRAME = 0x11;
+    private static final int PKT_PONG = 0x12;
+    private static final int PKT_ERROR = 0x13;
+
+    private static final Object WRITE_LOCK = new Object();
+    private static volatile boolean screenOffActive = false;
+    private static volatile boolean streaming = false;
+    private static volatile int activeDisplayW = 1080;
+    private static volatile int activeDisplayH = 2400;
+    private static volatile int activeRotation = 0;
+    private static volatile int activeEncW = 1080;
+    private static volatile int activeEncH = 2400;
+    private static volatile MediaCodec activeCodec;
+    private static volatile DisplayBridge.CaptureDisplay activeCapture;
+    private static volatile Thread encoderThread;
+    private static volatile long touchDownTime = 0;
+
+    public static void main(String[] args) {
+        final String socketName = (args != null && args.length > 0 && !args[0].isEmpty())
+                ? args[0] : DEFAULT_SOCKET;
+        final boolean probeOnly = args != null && args.length > 0 && "--probe".equals(args[0]);
+        if (probeOnly) {
+            DisplayBridge.DisplayMetricsInfo info = DisplayBridge.getDisplayInfo();
+            int tokens = DisplayBridge.getPhysicalDisplayTokens().length;
+            System.out.println("LR_PHONE_DAEMON_PROBE ok=1 w=" + info.width + " h=" + info.height
+                    + " rot=" + info.rotation + " dpi=" + info.densityDpi + " powerTokens=" + tokens);
+            System.exit(0);
+            return;
+        }
+
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            stopStreamAndRestorePower();
+        }));
+
+        System.out.println("LanRemote PhoneDaemon started, waiting on localabstract:" + socketName);
+        while (true) {
+            try (LocalSocket socket = new LocalSocket()) {
+                socket.connect(new LocalSocketAddress(socketName, LocalSocketAddress.Namespace.ABSTRACT));
+                handleAppConnection(socket);
+            } catch (Throwable ignored) {
+                stopStreamAndRestorePower();
+                try {
+                    Thread.sleep(500);
+                } catch (InterruptedException ie) {
+                    break;
+                }
+            }
+        }
+    }
+
+    private static void handleAppConnection(LocalSocket socket) throws IOException {
+        DataInputStream in = new DataInputStream(new BufferedInputStream(socket.getInputStream(), 16384));
+        DataOutputStream out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream(), 65536));
+
+        DisplayBridge.DisplayMetricsInfo info = DisplayBridge.getDisplayInfo();
+        activeDisplayW = info.width;
+        activeDisplayH = info.height;
+        activeRotation = info.rotation;
+        boolean powerSupported = DisplayBridge.getPhysicalDisplayTokens().length > 0;
+        sendPacket(out, PKT_HELLO, new byte[]{
+                (byte) (info.width >> 8), (byte) info.width,
+                (byte) (info.height >> 8), (byte) info.height,
+                (byte) (powerSupported ? 1 : 0)
+        });
+
+        try {
+            while (true) {
+                int type = in.readUnsignedByte();
+                int len = in.readInt();
+                if (len < 0 || len > 1024 * 1024) {
+                    throw new IOException("Invalid IPC packet length: " + len);
+                }
+                byte[] body = new byte[len];
+                in.readFully(body);
+                handleCommand(type, body, out);
+            }
+        } catch (EOFException ignored) {
+        } finally {
+            stopStreamAndRestorePower();
+        }
+    }
+
+    private static void handleCommand(int type, byte[] body, DataOutputStream out) throws IOException {
+        switch (type) {
+            case CMD_START_STREAM: {
+                if (body.length < 8) {
+                    return;
+                }
+                int maxDim = ((body[0] & 0xFF) << 8) | (body[1] & 0xFF);
+                int fps = Math.max(15, Math.min(120, body[2] & 0xFF));
+                int bitrateKbps = ((body[3] & 0xFF) << 16) | ((body[4] & 0xFF) << 8) | (body[5] & 0xFF);
+                boolean preferHevc = (body[6] & 0xFF) != 0;
+                boolean startScreenOff = (body[7] & 0xFF) != 0;
+                startStream(maxDim, fps, bitrateKbps, preferHevc, startScreenOff, out);
+                break;
+            }
+            case CMD_STOP_STREAM:
+                stopStreamAndRestorePower();
+                break;
+            case CMD_SET_POWER: {
+                boolean on = body.length > 0 && body[0] != 0;
+                boolean changed = DisplayBridge.setScreenPowerMode(on);
+                if (changed) {
+                    screenOffActive = !on;
+                }
+                sendPacket(out, PKT_PONG, new byte[]{(byte) (screenOffActive ? 1 : 0)});
+                break;
+            }
+            case CMD_TOUCH: {
+                if (body.length < 6) {
+                    return;
+                }
+                int action = body[0] & 0xFF;
+                int pointerId = body[1] & 0xFF;
+                int normX = ((body[2] & 0xFF) << 8) | (body[3] & 0xFF);
+                int normY = ((body[4] & 0xFF) << 8) | (body[5] & 0xFF);
+                float x = (normX / 65535.0f) * activeDisplayW;
+                float y = (normY / 65535.0f) * activeDisplayH;
+                if (action == MotionEvent.ACTION_DOWN) {
+                    touchDownTime = SystemClock.uptimeMillis();
+                }
+                DisplayBridge.injectTouch(action, pointerId, x, y, touchDownTime);
+                break;
+            }
+            case CMD_KEY: {
+                if (body.length < 4) {
+                    return;
+                }
+                int keyCode = ((body[0] & 0xFF) << 8) | (body[1] & 0xFF);
+                int action = body[2] & 0xFF;
+                int meta = body[3] & 0xFF;
+                if (action == 2) {
+                    DisplayBridge.injectKey(keyCode, KeyEvent.ACTION_DOWN, meta);
+                    DisplayBridge.injectKey(keyCode, KeyEvent.ACTION_UP, meta);
+                } else {
+                    DisplayBridge.injectKey(keyCode, action, meta);
+                }
+                break;
+            }
+            case CMD_SCROLL: {
+                if (body.length < 6) {
+                    return;
+                }
+                int normX = ((body[0] & 0xFF) << 8) | (body[1] & 0xFF);
+                int normY = ((body[2] & 0xFF) << 8) | (body[3] & 0xFF);
+                short deltaY = (short) (((body[4] & 0xFF) << 8) | (body[5] & 0xFF));
+                float x = (normX / 65535.0f) * activeDisplayW;
+                float y = (normY / 65535.0f) * activeDisplayH;
+                DisplayBridge.injectScroll(x, y, deltaY / 120.0f);
+                break;
+            }
+            case CMD_CLIPBOARD: {
+                String text = new String(body, StandardCharsets.UTF_8);
+                DisplayBridge.setClipboardText(text);
+                break;
+            }
+            case CMD_TEXT: {
+                String text = new String(body, StandardCharsets.UTF_8);
+                DisplayBridge.setClipboardText(text);
+                DisplayBridge.injectKey(KeyEvent.KEYCODE_V, KeyEvent.ACTION_DOWN, KeyEvent.META_CTRL_ON);
+                DisplayBridge.injectKey(KeyEvent.KEYCODE_V, KeyEvent.ACTION_UP, KeyEvent.META_CTRL_ON);
+                break;
+            }
+            case CMD_KEYFRAME:
+                requestKeyframe();
+                break;
+            case CMD_PING:
+                sendPacket(out, PKT_PONG, new byte[]{(byte) (screenOffActive ? 1 : 0)});
+                break;
+            default:
+                break;
+        }
+    }
+
+    private static void requestKeyframe() {
+        MediaCodec codec = activeCodec;
+        if (codec != null) {
+            try {
+                Bundle params = new Bundle();
+                params.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
+                codec.setParameters(params);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static synchronized void startStream(
+            int maxDim, int fps, int bitrateKbps, boolean preferHevc, boolean startScreenOff,
+            DataOutputStream out) {
+        stopStreamOnly();
+        streaming = true;
+        Thread worker = new Thread(() -> runEncoderLoop(maxDim, fps, bitrateKbps, preferHevc, startScreenOff, out),
+                "LanRemotePhoneEncoder");
+        encoderThread = worker;
+        worker.start();
+    }
+
+    private static void runEncoderLoop(
+            int maxDim, int fps, int bitrateKbps, boolean preferHevc, boolean startScreenOff,
+            DataOutputStream out) {
+        boolean firstStart = true;
+        while (streaming) {
+            DisplayBridge.DisplayMetricsInfo info = DisplayBridge.getDisplayInfo();
+            activeDisplayW = info.width;
+            activeDisplayH = info.height;
+            activeRotation = info.rotation;
+
+            int encW = info.width;
+            int encH = info.height;
+            int limit = maxDim >= 480 ? maxDim : 1920;
+            int longest = Math.max(encW, encH);
+            if (longest > limit) {
+                double scale = (double) limit / longest;
+                encW = (int) Math.round(encW * scale);
+                encH = (int) Math.round(encH * scale);
+            }
+            encW = Math.max(320, encW & ~7);
+            encH = Math.max(320, encH & ~7);
+            activeEncW = encW;
+            activeEncH = encH;
+
+            MediaCodec codec = null;
+            DisplayBridge.CaptureDisplay capture = null;
+            int codecId = preferHevc ? 2 : 1;
+            try {
+                String mime = preferHevc ? MediaFormat.MIMETYPE_VIDEO_HEVC : MediaFormat.MIMETYPE_VIDEO_AVC;
+                try {
+                    codec = createEncoder(mime, encW, encH, fps, Math.max(2000, bitrateKbps) * 1000);
+                } catch (Throwable hevcErr) {
+                    if (preferHevc) {
+                        codecId = 1;
+                        codec = createEncoder(MediaFormat.MIMETYPE_VIDEO_AVC, encW, encH, fps,
+                                Math.max(2000, bitrateKbps) * 1000);
+                    } else {
+                        throw hevcErr;
+                    }
+                }
+                Surface inputSurface = codec.createInputSurface();
+                codec.start();
+                activeCodec = codec;
+                capture = DisplayBridge.createCaptureDisplay(info.width, info.height, encW, encH, info.densityDpi, inputSurface);
+                activeCapture = capture;
+
+                if (firstStart && startScreenOff) {
+                    firstStart = false;
+                    if (DisplayBridge.setScreenPowerMode(false)) {
+                        screenOffActive = true;
+                    }
+                }
+
+                MediaCodec.BufferInfo bi = new MediaCodec.BufferInfo();
+                long nextRotCheck = SystemClock.uptimeMillis() + 400;
+                while (streaming) {
+                    int idx = codec.dequeueOutputBuffer(bi, 25000);
+                    if (idx >= 0) {
+                        try {
+                            ByteBuffer buf = codec.getOutputBuffer(idx);
+                            if (buf != null && bi.size > 0) {
+                                buf.position(bi.offset);
+                                buf.limit(bi.offset + bi.size);
+                                byte[] frame = new byte[14 + bi.size];
+                                int flags = 0;
+                                if ((bi.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) flags |= 1;
+                                if ((bi.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0) flags |= 2;
+                                if (codecId == 2) flags |= 4;
+                                if (screenOffActive) flags |= 8;
+                                frame[0] = (byte) flags;
+                                frame[1] = (byte) (encW >> 8);
+                                frame[2] = (byte) encW;
+                                frame[3] = (byte) (encH >> 8);
+                                frame[4] = (byte) encH;
+                                frame[5] = (byte) activeRotation;
+                                long pts = bi.presentationTimeUs;
+                                for (int i = 0; i < 8; i++) {
+                                    frame[6 + i] = (byte) (pts >> (56 - i * 8));
+                                }
+                                buf.get(frame, 14, bi.size);
+                                sendPacket(out, PKT_VIDEO_FRAME, frame);
+                            }
+                        } finally {
+                            codec.releaseOutputBuffer(idx, false);
+                        }
+                    }
+                    long now = SystemClock.uptimeMillis();
+                    if (now >= nextRotCheck) {
+                        nextRotCheck = now + 400;
+                        DisplayBridge.DisplayMetricsInfo cur = DisplayBridge.getDisplayInfo();
+                        if (cur.rotation != activeRotation || cur.width != activeDisplayW || cur.height != activeDisplayH) {
+                            break; // Rebuild capture + encoder cleanly for new orientation
+                        }
+                    }
+                }
+            } catch (Throwable err) {
+                try {
+                    String msg = err.getMessage() != null ? err.getMessage() : err.getClass().getSimpleName();
+                    sendPacket(out, PKT_ERROR, msg.getBytes(StandardCharsets.UTF_8));
+                } catch (Throwable ignored) {
+                }
+                streaming = false;
+            } finally {
+                activeCodec = null;
+                activeCapture = null;
+                if (capture != null) {
+                    capture.close();
+                }
+                if (codec != null) {
+                    try {
+                        codec.stop();
+                    } catch (Throwable ignored) {
+                    }
+                    try {
+                        codec.release();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }
+    }
+
+    private static MediaCodec createEncoder(String mime, int w, int h, int fps, int bitrateBps) throws IOException {
+        MediaFormat fmt = MediaFormat.createVideoFormat(mime, w, h);
+        fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+        fmt.setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps);
+        fmt.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
+        fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
+        fmt.setInteger(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100000);
+        try {
+            fmt.setInteger(MediaFormat.KEY_OPERATING_RATE, fps);
+            fmt.setInteger(MediaFormat.KEY_PRIORITY, 0);
+            fmt.setInteger(MediaFormat.KEY_LATENCY, 0);
+        } catch (Throwable ignored) {
+        }
+        MediaCodec codec = MediaCodec.createEncoderByType(mime);
+        codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+        return codec;
+    }
+
+    private static synchronized void stopStreamOnly() {
+        streaming = false;
+        Thread worker = encoderThread;
+        encoderThread = null;
+        if (worker != null && worker != Thread.currentThread()) {
+            try {
+                worker.join(1500);
+            } catch (InterruptedException ignored) {
+            }
+        }
+    }
+
+    private static synchronized void stopStreamAndRestorePower() {
+        stopStreamOnly();
+        if (screenOffActive) {
+            DisplayBridge.setScreenPowerMode(true);
+            screenOffActive = false;
+        }
+    }
+
+    private static void sendPacket(DataOutputStream out, int type, byte[] payload) throws IOException {
+        synchronized (WRITE_LOCK) {
+            out.writeByte(type);
+            out.writeInt(payload.length);
+            out.write(payload);
+            out.flush();
+        }
+    }
+}

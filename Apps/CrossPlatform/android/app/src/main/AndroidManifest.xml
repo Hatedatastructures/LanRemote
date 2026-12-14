@@ -11,6 +11,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <application
         android:label="LanRemote"
@@ -48,6 +49,18 @@
             android:name="org.lanremote.lanremote.LiveSessionService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <service
+            android:name="org.lanremote.lanremote.phonehost.PhoneHostService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+        <activity
+            android:name="org.lanremote.lanremote.phonehost.PhoneApprovalActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <receiver
             android:name="org.lanremote.lanremote.LiveActionReceiver"
             android:exported="false" />

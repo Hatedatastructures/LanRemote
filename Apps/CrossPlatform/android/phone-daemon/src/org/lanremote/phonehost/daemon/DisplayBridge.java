@@ -1,0 +1,345 @@
+package org.lanremote.phonehost.daemon;
+
+import android.content.ClipData;
+import android.graphics.Rect;
+import android.hardware.display.VirtualDisplay;
+import android.os.Build;
+import android.os.IBinder;
+import android.os.IInterface;
+import android.os.SystemClock;
+import android.view.Display;
+import android.view.InputDevice;
+import android.view.InputEvent;
+import android.view.KeyCharacterMap;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.Surface;
+
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+
+/**
+ * Reflection bridge for Android 11-16 shell-privileged display capture,
+ * physical screen power control (true screen-off), input injection, and clipboard.
+ */
+final class DisplayBridge {
+    static final int POWER_MODE_OFF = 0;
+    static final int POWER_MODE_NORMAL = 2;
+
+    static final class DisplayMetricsInfo {
+        final int width;
+        final int height;
+        final int rotation;
+        final int densityDpi;
+
+        DisplayMetricsInfo(int width, int height, int rotation, int densityDpi) {
+            this.width = width;
+            this.height = height;
+            this.rotation = rotation;
+            this.densityDpi = densityDpi;
+        }
+    }
+
+    static final class CaptureDisplay implements AutoCloseable {
+        private final VirtualDisplay virtualDisplay;
+        private final IBinder surfaceControlToken;
+
+        CaptureDisplay(VirtualDisplay virtualDisplay, IBinder surfaceControlToken) {
+            this.virtualDisplay = virtualDisplay;
+            this.surfaceControlToken = surfaceControlToken;
+        }
+
+        @Override
+        public void close() {
+            if (virtualDisplay != null) {
+                try {
+                    virtualDisplay.release();
+                } catch (Throwable ignored) {
+                }
+            }
+            if (surfaceControlToken != null) {
+                try {
+                    Class<?> sc = Class.forName("android.view.SurfaceControl");
+                    Method destroy = sc.getMethod("destroyDisplay", IBinder.class);
+                    destroy.invoke(null, surfaceControlToken);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private static Class<?> displayControlClass;
+    private static boolean displayControlResolved;
+
+    private static Class<?> resolveDisplayControlClass() {
+        if (displayControlResolved) {
+            return displayControlClass;
+        }
+        displayControlResolved = true;
+        if (Build.VERSION.SDK_INT < 34) {
+            return null;
+        }
+        try {
+            Class<?> factory = Class.forName("com.android.internal.os.ClassLoaderFactory");
+            Method create = factory.getDeclaredMethod(
+                    "createClassLoader", String.class, String.class, String.class,
+                    ClassLoader.class, int.class, boolean.class, String.class);
+            ClassLoader loader = (ClassLoader) create.invoke(
+                    null, "/system/framework/services.jar", null, null,
+                    ClassLoader.getSystemClassLoader(), 0, true, null);
+            displayControlClass = loader.loadClass("com.android.server.display.DisplayControl");
+            Method loadLibrary = Runtime.class.getDeclaredMethod(
+                    "loadLibrary0", Class.class, String.class);
+            loadLibrary.setAccessible(true);
+            loadLibrary.invoke(Runtime.getRuntime(), displayControlClass, "android_servers");
+        } catch (Throwable t) {
+            displayControlClass = null;
+        }
+        return displayControlClass;
+    }
+
+    static IBinder[] getPhysicalDisplayTokens() {
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                Class<?> dc = resolveDisplayControlClass();
+                if (dc != null) {
+                    Method getIds = dc.getMethod("getPhysicalDisplayIds");
+                    Method getToken = dc.getMethod("getPhysicalDisplayToken", long.class);
+                    long[] ids = (long[]) getIds.invoke(null);
+                    if (ids != null && ids.length > 0) {
+                        IBinder[] tokens = new IBinder[ids.length];
+                        int count = 0;
+                        for (long id : ids) {
+                            IBinder tok = (IBinder) getToken.invoke(null, id);
+                            if (tok != null) {
+                                tokens[count++] = tok;
+                            }
+                        }
+                        if (count > 0) {
+                            IBinder[] out = new IBinder[count];
+                            System.arraycopy(tokens, 0, out, 0, count);
+                            return out;
+                        }
+                    }
+                }
+            }
+            Class<?> sc = Class.forName("android.view.SurfaceControl");
+            try {
+                Method getIds = sc.getMethod("getPhysicalDisplayIds");
+                Method getToken = sc.getMethod("getPhysicalDisplayToken", long.class);
+                long[] ids = (long[]) getIds.invoke(null);
+                if (ids != null && ids.length > 0) {
+                    IBinder[] out = new IBinder[ids.length];
+                    for (int i = 0; i < ids.length; i++) {
+                        out[i] = (IBinder) getToken.invoke(null, ids[i]);
+                    }
+                    return out;
+                }
+            } catch (NoSuchMethodException ignored) {
+            }
+            try {
+                Method getInternal = sc.getMethod("getInternalDisplayToken");
+                IBinder token = (IBinder) getInternal.invoke(null);
+                if (token != null) {
+                    return new IBinder[]{token};
+                }
+            } catch (NoSuchMethodException ignored) {
+            }
+        } catch (Throwable ignored) {
+        }
+        return new IBinder[0];
+    }
+
+    static boolean setScreenPowerMode(boolean on) {
+        IBinder[] tokens = getPhysicalDisplayTokens();
+        if (tokens.length == 0) {
+            return false;
+        }
+        int mode = on ? POWER_MODE_NORMAL : POWER_MODE_OFF;
+        boolean ok = false;
+        try {
+            Class<?> sc = Class.forName("android.view.SurfaceControl");
+            Method setMode = sc.getMethod("setDisplayPowerMode", IBinder.class, int.class);
+            for (IBinder token : tokens) {
+                if (token != null) {
+                    setMode.invoke(null, token, mode);
+                    ok = true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return ok;
+    }
+
+    static DisplayMetricsInfo getDisplayInfo() {
+        try {
+            Class<?> dmgClass = Class.forName("android.hardware.display.DisplayManagerGlobal");
+            Object dmg = dmgClass.getMethod("getInstance").invoke(null);
+            Object info = dmgClass.getMethod("getDisplayInfo", int.class).invoke(dmg, Display.DEFAULT_DISPLAY);
+            if (info != null) {
+                int w = info.getClass().getField("logicalWidth").getInt(info);
+                int h = info.getClass().getField("logicalHeight").getInt(info);
+                int rot = info.getClass().getField("rotation").getInt(info);
+                int dpi = info.getClass().getField("logicalDensityDpi").getInt(info);
+                if (w > 0 && h > 0) {
+                    return new DisplayMetricsInfo(w, h, rot, dpi > 0 ? dpi : 420);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return new DisplayMetricsInfo(1080, 2400, 0, 420);
+    }
+
+    static CaptureDisplay createCaptureDisplay(int srcW, int srcH, int encW, int encH, int dpi, Surface surface)
+            throws Exception {
+        // Android 12+ preferred path: DisplayManager.createVirtualDisplay mirror (works on Android 14/15/16)
+        try {
+            Class<?> dmClass = Class.forName("android.hardware.display.DisplayManager");
+            Method createVd = dmClass.getMethod(
+                    "createVirtualDisplay", String.class, int.class, int.class, int.class, Surface.class);
+            VirtualDisplay vd = (VirtualDisplay) createVd.invoke(null, "LanRemotePhone", encW, encH, dpi, surface);
+            if (vd != null) {
+                return new CaptureDisplay(vd, null);
+            }
+        } catch (Throwable ignored) {
+        }
+        // Fallback path for Android 11-13: SurfaceControl.createDisplay
+        Class<?> sc = Class.forName("android.view.SurfaceControl");
+        Method createDisplay = sc.getMethod("createDisplay", String.class, boolean.class);
+        IBinder display = (IBinder) createDisplay.invoke(null, "LanRemotePhone", false);
+        Method openTx = sc.getMethod("openTransaction");
+        Method closeTx = sc.getMethod("closeTransaction");
+        Method setSurface = sc.getMethod("setDisplaySurface", IBinder.class, Surface.class);
+        Method setProj = sc.getMethod("setDisplayProjection", IBinder.class, int.class, Rect.class, Rect.class);
+        Method setStack = sc.getMethod("setDisplayLayerStack", IBinder.class, int.class);
+        openTx.invoke(null);
+        try {
+            setSurface.invoke(null, display, surface);
+            setProj.invoke(null, display, 0, new Rect(0, 0, srcW, srcH), new Rect(0, 0, encW, encH));
+            setStack.invoke(null, display, 0);
+        } finally {
+            closeTx.invoke(null);
+        }
+        return new CaptureDisplay(null, display);
+    }
+
+    private static Object inputManagerInstance;
+    private static Method injectInputMethod;
+
+    private static void ensureInputManager() throws Exception {
+        if (injectInputMethod != null) {
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 34) {
+            try {
+                Class<?> img = Class.forName("android.hardware.input.InputManagerGlobal");
+                inputManagerInstance = img.getMethod("getInstance").invoke(null);
+                injectInputMethod = img.getMethod("injectInputEvent", InputEvent.class, int.class);
+                return;
+            } catch (Throwable ignored) {
+            }
+        }
+        Class<?> im = Class.forName("android.hardware.input.InputManager");
+        inputManagerInstance = im.getMethod("getInstance").invoke(null);
+        injectInputMethod = im.getMethod("injectInputEvent", InputEvent.class, int.class);
+    }
+
+    static void injectEvent(InputEvent event) {
+        try {
+            ensureInputManager();
+            // 0 = INJECT_INPUT_EVENT_MODE_ASYNC
+            injectInputMethod.invoke(inputManagerInstance, event, 0);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static void injectTouch(int action, int pointerId, float x, float y, long downTime) {
+        long now = SystemClock.uptimeMillis();
+        MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[1];
+        props[0] = new MotionEvent.PointerProperties();
+        props[0].id = pointerId;
+        props[0].toolType = MotionEvent.TOOL_TYPE_FINGER;
+
+        MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[1];
+        coords[0] = new MotionEvent.PointerCoords();
+        coords[0].x = x;
+        coords[0].y = y;
+        coords[0].pressure = (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) ? 0.0f : 1.0f;
+        coords[0].size = 1.0f;
+
+        MotionEvent ev = MotionEvent.obtain(
+                downTime, now, action, 1, props, coords,
+                0, 0, 1.0f, 1.0f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
+        try {
+            injectEvent(ev);
+        } finally {
+            ev.recycle();
+        }
+    }
+
+    static void injectScroll(float x, float y, float vScroll) {
+        long now = SystemClock.uptimeMillis();
+        MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[1];
+        props[0] = new MotionEvent.PointerProperties();
+        props[0].id = 0;
+        props[0].toolType = MotionEvent.TOOL_TYPE_MOUSE;
+
+        MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[1];
+        coords[0] = new MotionEvent.PointerCoords();
+        coords[0].x = x;
+        coords[0].y = y;
+        coords[0].setAxisValue(MotionEvent.AXIS_VSCROLL, vScroll);
+
+        MotionEvent ev = MotionEvent.obtain(
+                now, now, MotionEvent.ACTION_SCROLL, 1, props, coords,
+                0, 0, 1.0f, 1.0f, 0, 0, InputDevice.SOURCE_MOUSE, 0);
+        try {
+            injectEvent(ev);
+        } finally {
+            ev.recycle();
+        }
+    }
+
+    static void injectKey(int keyCode, int action, int metaState) {
+        long now = SystemClock.uptimeMillis();
+        KeyEvent ev = new KeyEvent(
+                now, now, action, keyCode, 0, metaState,
+                KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD);
+        injectEvent(ev);
+    }
+
+    static void setClipboardText(String text) {
+        try {
+            Class<?> sm = Class.forName("android.os.ServiceManager");
+            IBinder binder = (IBinder) sm.getMethod("getService", String.class).invoke(null, "clipboard");
+            if (binder == null) {
+                return;
+            }
+            Class<?> stub = Class.forName("android.content.IClipboard$Stub");
+            IInterface svc = (IInterface) stub.getMethod("asInterface", IBinder.class).invoke(null, binder);
+            ClipData clip = ClipData.newPlainText("LanRemote", text);
+            for (Method m : svc.getClass().getMethods()) {
+                if (!m.getName().equals("setPrimaryClip")) {
+                    continue;
+                }
+                Class<?>[] p = m.getParameterTypes();
+                if (p.length == 5 && p[0] == ClipData.class) {
+                    // Android 14+ (ClipData, callingPackage, attributionTag, userId, deviceId)
+                    m.invoke(svc, clip, "com.android.shell", null, 0, 0);
+                    return;
+                } else if (p.length == 4 && p[0] == ClipData.class) {
+                    m.invoke(svc, clip, "com.android.shell", null, 0);
+                    return;
+                } else if (p.length == 3 && p[0] == ClipData.class) {
+                    m.invoke(svc, clip, "com.android.shell", 0);
+                    return;
+                } else if (p.length == 2 && p[0] == ClipData.class) {
+                    m.invoke(svc, clip, "com.android.shell");
+                    return;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+}

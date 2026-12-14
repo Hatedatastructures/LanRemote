@@ -122,7 +122,8 @@ namespace lr::windows
                         Existing->Device.Address != Device.Address ||
                         Existing->Device.Fingerprint != Device.Fingerprint ||
                         Existing->Device.AccountTag != Device.AccountTag ||
-                        Existing->Device.TrustedLanDirect != Device.TrustedLanDirect;
+                        Existing->Device.TrustedLanDirect != Device.TrustedLanDirect ||
+                        Existing->Device.LanShare != Device.LanShare;
                     Existing->Device = std::move(Device);
                     Existing->Until = Deadline;
                     Notify = Changed;
@@ -351,12 +352,12 @@ namespace lr::windows
             unsigned Port = 0;
             const auto Parsed = std::from_chars(PortText.data(), PortText.data() + PortText.size(), Port);
             if (Parsed.ec != std::errc{} || Parsed.ptr != PortText.data() + PortText.size() ||
-                Port != ControlPort)
+                (Port != ControlPort && Port != 45865u))
             {
                 return {};
             }
             DiscoveredDevice Device{CleanName(Name), CleanName(System),
-                {Sender, static_cast<std::uint16_t>(Port)}, {}, {}, false};
+                {Sender, static_cast<std::uint16_t>(Port)}, {}, {}, false, false};
             if (IdText != "-")
             {
                 Device.Fingerprint = Unhex(IdText);
@@ -381,6 +382,7 @@ namespace lr::windows
                     Flags.pop_back();
                 }
                 Device.TrustedLanDirect = (Flags.find("lan_open=1") != std::string::npos || Flags == "1");
+                Device.LanShare = Flags.find("lan_share=1") != std::string::npos || Device.TrustedLanDirect;
             }
             return Device;
         }

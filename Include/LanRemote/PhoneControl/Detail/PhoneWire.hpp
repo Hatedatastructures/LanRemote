@@ -1,0 +1,118 @@
+#pragma once
+
+/** @file
+ * @brief PhoneControl 模块私有线协议常量、ECDH P-256 与 AES-256-GCM 加密帧工具声明。
+ */
+
+#include <LanRemote/Core/Types.hpp>
+
+#include <array>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace lr::phone::detail
+{
+    inline constexpr std::array<std::uint8_t, 4> HelloMagic{'L', 'R', 'P', 'H'};
+    inline constexpr std::uint8_t ProtocolVersion = 1;
+
+    inline constexpr std::uint8_t AuthModeAccount = 1;
+    inline constexpr std::uint8_t AuthModeLanShare = 2;
+
+    inline constexpr std::uint8_t StatusOk = 0;
+    inline constexpr std::uint8_t StatusBusy = 1;
+    inline constexpr std::uint8_t StatusDenied = 2;
+    inline constexpr std::uint8_t StatusDaemonMissing = 3;
+    inline constexpr std::uint8_t StatusTimeout = 4;
+
+    inline constexpr std::uint8_t MsgStartStream = 0x01;
+    inline constexpr std::uint8_t MsgStopStream = 0x02;
+    inline constexpr std::uint8_t MsgSetPower = 0x03;
+    inline constexpr std::uint8_t MsgTouch = 0x04;
+    inline constexpr std::uint8_t MsgKey = 0x05;
+    inline constexpr std::uint8_t MsgScroll = 0x06;
+    inline constexpr std::uint8_t MsgClipboard = 0x07;
+    inline constexpr std::uint8_t MsgKeyframe = 0x08;
+    inline constexpr std::uint8_t MsgPing = 0x09;
+    inline constexpr std::uint8_t MsgText = 0x0A;
+
+    inline constexpr std::uint8_t MsgVideoFrame = 0x11;
+    inline constexpr std::uint8_t MsgPong = 0x12;
+    inline constexpr std::uint8_t MsgError = 0x13;
+
+    using Key32 = std::array<std::uint8_t, 32>;
+    using EcPub65 = std::array<std::uint8_t, 65>;
+
+    /** @brief 临时 ECDH P-256 密钥对（用于前向安全会话密钥协商）。 */
+    class EphemeralEcdh
+    {
+    public:
+        EphemeralEcdh();
+        ~EphemeralEcdh();
+        EphemeralEcdh(const EphemeralEcdh&) = delete;
+        EphemeralEcdh& operator=(const EphemeralEcdh&) = delete;
+
+        [[nodiscard]] auto PublicKey() const
+            -> EcPub65;
+        [[nodiscard]] auto DeriveSharedSecret(const EcPub65& PeerPublic) const
+            -> Key32;
+
+    private:
+        struct Impl;
+        std::unique_ptr<Impl> Impl_;
+    };
+
+    /** @brief 生成 32 字节密码学安全随机数。 */
+    [[nodiscard]] auto Random32()
+        -> Key32;
+
+    /** @brief 计算绑定双向随机数的同账号局域网 HMAC-SHA256 证明。 */
+    [[nodiscard]] auto ComputePhoneAccountProof(const Digest& AccountSecret, const Digest& ClientFp,
+        const Digest& ServerFp, const Key32& ServerNonce, const Key32& ClientNonce)
+        -> Key32;
+
+    /** @brief 从 ECDH 共享密钥与双方随机数派生定向 AES-256-GCM 密钥（C2S, S2C）。 */
+    [[nodiscard]] auto DeriveDirectionalKeys(const Key32& SharedSecret, const Key32& ServerNonce,
+        const Key32& ClientNonce)
+        -> std::pair<Key32, Key32>;
+
+    /** @brief 使用 AES-256-GCM 加密单帧（密文+16B tag）。 */
+    [[nodiscard]] auto EncryptGcmFrame(const Key32& Key, std::uint64_t Seq, std::uint8_t Type,
+        std::span<const std::uint8_t> Payload)
+        -> Bytes;
+
+    /** @brief 使用 AES-256-GCM 解密并验签单帧，返回 (Type, Payload)。 */
+    [[nodiscard]] auto DecryptGcmFrame(const Key32& Key, std::uint64_t Seq,
+        std::span<const std::uint8_t> Ciphertext)
+        -> std::pair<std::uint8_t, Bytes>;
+
+    class PhoneVideoDecoder;
+    [[nodiscard]] auto CreatePhoneDecoder() -> std::shared_ptr<PhoneVideoDecoder>;
+    auto PushPhoneDecoderFrame(const std::shared_ptr<PhoneVideoDecoder>& Dec, void* Hwnd, bool IsHevc,
+        unsigned Width, unsigned Height, std::uint64_t PtsUs, std::span<const std::uint8_t> AnnexB) -> void;
+    auto ExposePhoneDecoder(const std::shared_ptr<PhoneVideoDecoder>& Dec) -> void;
+    auto StopPhoneDecoder(const std::shared_ptr<PhoneVideoDecoder>& Dec) -> void;
+
+    struct PhoneWindowCallbacks
+    {
+        std::function<void(std::uint8_t Action, std::uint16_t NormX, std::uint16_t NormY)> OnTouch;
+        std::function<void(std::uint16_t NormX, std::uint16_t NormY, std::int16_t DeltaY)> OnScroll;
+        std::function<void(std::uint16_t AndroidKeyCode, std::uint8_t Action, std::uint8_t Meta)> OnKey;
+        std::function<void(std::string Text)> OnPasteText;
+        std::function<void(bool ScreenOn)> OnTogglePower;
+        std::function<void()> OnExpose;
+        std::function<void()> OnClosed;
+    };
+
+    class PhoneWindow;
+    [[nodiscard]] auto CreatePhoneWindow(std::wstring Title, bool DarkTheme, PhoneWindowCallbacks Callbacks)
+        -> std::shared_ptr<PhoneWindow>;
+    [[nodiscard]] auto PhoneWindowRenderHwnd(const std::shared_ptr<PhoneWindow>& Win) -> void*;
+    auto UpdatePhoneWindowState(const std::shared_ptr<PhoneWindow>& Win, std::wstring Status,
+        unsigned VideoWidth, unsigned VideoHeight, bool ScreenOff, bool CanScreenOff) -> void;
+    auto ClosePhoneWindow(const std::shared_ptr<PhoneWindow>& Win) -> void;
+} // namespace lr::phone::detail

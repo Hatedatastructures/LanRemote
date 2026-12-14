@@ -14,6 +14,8 @@ class RemoteDevice {
       Account = Data['account'] == true,
       AccountOnline = Data['accountOnline'] == true,
       TrustedLanDirect = Data['trustedLanDirect'] == true,
+      PhoneHost = Data['phoneHost'] == true,
+      LanShare = Data['lanShare'] == true,
       Pinned = Data['pinned'] as bool,
       Direct = Data['direct'] as bool,
       LastConnected = Data['lastConnected'] as int;
@@ -26,11 +28,17 @@ class RemoteDevice {
   final bool Nearby;
   final bool Hub;
   final bool Account, AccountOnline, TrustedLanDirect;
+  final bool PhoneHost, LanShare;
   final bool Pinned;
   final bool Direct;
   final int LastConnected;
 
   String get Availability {
+    if (PhoneHost && Nearby) {
+      if (Account) return '同账号 · 免批息屏';
+      if (TrustedLanDirect) return '局域网直连 · 免批息屏';
+      return '局域网共享 · 需手机确认';
+    }
     if ((Account || TrustedLanDirect) && Nearby) return '局域网直连';
     if (Nearby) return '在附近';
     if (Account) return AccountOnline ? '在线' : '未开启接收或离线';
@@ -39,10 +47,14 @@ class RemoteDevice {
   }
 
   bool get CanOpen =>
-      Trusted || AccountOnline || ((Account || TrustedLanDirect) && Nearby);
+      Trusted ||
+      AccountOnline ||
+      ((Account || TrustedLanDirect) && Nearby) ||
+      (PhoneHost && Nearby && (Account || LanShare || TrustedLanDirect));
 
-  /// 判断是否为移动端主控设备（Android / iOS 手机或平板，不当作被控电脑展示）。
+  /// 判断是否为移动端主控设备（Android / iOS 手机或平板，不当作被控电脑展示；开启被控的 PhoneHost 除外）。
   bool get IsMobile {
+    if (PhoneHost) return false;
     final Sys = System.toLowerCase();
     if (Sys.contains('android') ||
         Sys.contains('ios') ||

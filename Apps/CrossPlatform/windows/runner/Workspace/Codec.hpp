@@ -44,6 +44,8 @@ namespace workspace
         bool Account = false;
         bool AccountOnline = false;
         bool TrustedLanDirect = false;
+        bool PhoneHost = false;
+        bool LanShare = false;
 
         /** @brief 编码为 Flutter 设备列表元素。 */
         [[nodiscard]] auto Encode() const

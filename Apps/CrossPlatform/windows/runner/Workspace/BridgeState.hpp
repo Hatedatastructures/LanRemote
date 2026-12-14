@@ -12,6 +12,7 @@
 
 #include <LanRemote/Platform/Windows/Desktop.hpp>
 #include <LanRemote/Platform/Windows/Detail/ReceiverInterface.hpp>
+#include <LanRemote/PhoneControl/PhoneControl.hpp>
 #include <LanRemote/Platform/Windows/DevicePreferences.hpp>
 #include <LanRemote/Platform/Windows/Discovery.hpp>
 
@@ -352,6 +353,7 @@ struct WorkspaceBridge::State
     lr::windows::DevicePreferences Preferences_;
     std::unique_ptr<lr::windows::DiscoveryService> Discovery_;
     std::unique_ptr<lr::windows::DesktopService> Service_;
+    lr::phone::PhoneController PhoneControl_;
 
     // --- 会话窗口与多显示器状态 ---
     std::shared_ptr<std::atomic_bool> Alive_ = std::make_shared<std::atomic_bool>(true);

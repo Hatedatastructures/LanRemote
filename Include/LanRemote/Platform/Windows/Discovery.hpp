@@ -27,6 +27,8 @@ namespace lr::windows
         std::optional<AccountTagDigest> AccountTag;
         /** @brief 主机是否显式开启了「信任当前局域网免批准直连」。 */
         bool TrustedLanDirect = false;
+        /** @brief 设备是否显式开启了「局域网共享」（允许同网段发现并在连接时由被控端弹窗核验 IP）。 */
+        bool LanShare = false;
     };
 
     class DiscoveryService

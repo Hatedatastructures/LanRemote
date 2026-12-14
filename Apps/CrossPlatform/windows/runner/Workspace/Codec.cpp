@@ -39,6 +39,8 @@ namespace workspace
             {Value("account"), Value(Account)},
             {Value("accountOnline"), Value(AccountOnline)},
             {Value("trustedLanDirect"), Value(TrustedLanDirect)},
+            {Value("phoneHost"), Value(PhoneHost)},
+            {Value("lanShare"), Value(LanShare)},
         });
     }
 
