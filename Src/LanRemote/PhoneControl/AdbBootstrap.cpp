@@ -425,7 +425,7 @@ namespace lr::phone
 
         const std::wstring WSerial(Chosen->Serial.begin(), Chosen->Serial.end());
 
-        // 1) 授予正式版与开发版 WRITE_SECURE_SETTINGS（激活后 App 自己即可自动开关无线调试）
+        // 1) 授予正式版与开发版 WRITE_SECURE_SETTINGS、电池白名单与 Wi-Fi 防休眠（杜绝息屏降频与断流）
         (void)RunHiddenProcess(Adb,
             L"-s " + WSerial + L" shell pm grant org.lanremote.lanremote android.permission.WRITE_SECURE_SETTINGS",
             4000);
@@ -433,7 +433,13 @@ namespace lr::phone
             L"-s " + WSerial + L" shell pm grant org.lanremote.lanremote.dev android.permission.WRITE_SECURE_SETTINGS",
             4000);
         (void)RunHiddenProcess(Adb,
-            L"-s " + WSerial + L" shell settings put global adb_wifi_enabled 1", 4000);
+            L"-s " + WSerial + L" shell \"settings put global adb_wifi_enabled 1; "
+            L"settings put global wifi_sleep_policy 2; "
+            L"dumpsys deviceidle whitelist +org.lanremote.lanremote; "
+            L"dumpsys deviceidle whitelist +org.lanremote.lanremote.dev; "
+            L"am set-standby-bucket org.lanremote.lanremote active; "
+            L"am set-standby-bucket org.lanremote.lanremote.dev active\"",
+            5000);
 
         // 2) 推送真息屏守护进程 DEX
         const auto [PushCode, PushOut] = RunHiddenProcess(Adb,

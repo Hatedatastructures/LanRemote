@@ -72,17 +72,17 @@ namespace lr::phone
             Stop();
         }
 
-        auto SendEncrypted(std::uint8_t Type, std::span<const std::uint8_t> Payload)
+        auto SendEncryptedOn(SOCKET Target, std::uint64_t& Seq, std::uint8_t Type,
+            std::span<const std::uint8_t> Payload)
             -> bool
         {
-            std::scoped_lock Lock(WriteMtx_);
-            if (Sock_ == INVALID_SOCKET || !ChannelReady_)
+            if (Target == INVALID_SOCKET || !ChannelReady_)
             {
                 return false;
             }
             try
             {
-                const auto Cipher = detail::EncryptGcmFrame(KeyC2S_, WriteSeq_++, Type, Payload);
+                const auto Cipher = detail::EncryptGcmFrame(KeyC2S_, Seq++, Type, Payload);
                 const auto Len = static_cast<std::uint32_t>(Cipher.size());
                 std::uint8_t LenBe[4]{
                     static_cast<std::uint8_t>((Len >> 24) & 0xFFu),
@@ -90,12 +90,30 @@ namespace lr::phone
                     static_cast<std::uint8_t>((Len >> 8) & 0xFFu),
                     static_cast<std::uint8_t>(Len & 0xFFu),
                 };
-                return SendAll(Sock_, LenBe, 4) && SendAll(Sock_, Cipher.data(), Cipher.size());
+                return SendAll(Target, LenBe, 4) && SendAll(Target, Cipher.data(), Cipher.size());
             }
             catch (...)
             {
                 return false;
             }
+        }
+
+        auto SendEncrypted(std::uint8_t Type, std::span<const std::uint8_t> Payload)
+            -> bool
+        {
+            std::scoped_lock Lock(WriteMtx_);
+            if (DirectSock_ != INVALID_SOCKET)
+            {
+                return SendEncryptedOn(DirectSock_, DirectWriteSeq_, Type, Payload);
+            }
+            return SendEncryptedOn(Sock_, WriteSeq_, Type, Payload);
+        }
+
+        auto SendControlKeepalive()
+            -> bool
+        {
+            std::scoped_lock Lock(WriteMtx_);
+            return SendEncryptedOn(Sock_, WriteSeq_, detail::MsgPing, {});
         }
 
         // 异步低延迟输入投递：永不阻塞 Win32 UI 线程，自动合并高频 ACTION_MOVE 避免拖动积压
@@ -257,30 +275,68 @@ namespace lr::phone
             -> void
         {
             std::scoped_lock Lock(WriteMtx_);
+            if (DirectSock_ != INVALID_SOCKET)
+            {
+                if (ChannelReady_)
+                {
+                    (void)SendEncryptedOn(DirectSock_, DirectWriteSeq_, detail::MsgStopStream, {});
+                }
+                shutdown(DirectSock_, SD_BOTH);
+                closesocket(DirectSock_);
+                DirectSock_ = INVALID_SOCKET;
+            }
             if (Sock_ != INVALID_SOCKET)
             {
                 if (ChannelReady_)
                 {
-                    try
-                    {
-                        const auto Cipher = detail::EncryptGcmFrame(KeyC2S_, WriteSeq_++, detail::MsgStopStream, {});
-                        const auto Len = static_cast<std::uint32_t>(Cipher.size());
-                        std::uint8_t LenBe[4]{static_cast<std::uint8_t>((Len >> 24) & 0xFFu),
-                            static_cast<std::uint8_t>((Len >> 16) & 0xFFu),
-                            static_cast<std::uint8_t>((Len >> 8) & 0xFFu),
-                            static_cast<std::uint8_t>(Len & 0xFFu)};
-                        (void)SendAll(Sock_, LenBe, 4);
-                        (void)SendAll(Sock_, Cipher.data(), Cipher.size());
-                    }
-                    catch (...)
-                    {
-                    }
+                    (void)SendEncryptedOn(Sock_, WriteSeq_, detail::MsgStopStream, {});
                 }
                 ChannelReady_ = false;
                 shutdown(Sock_, SD_BOTH);
                 closesocket(Sock_);
                 Sock_ = INVALID_SOCKET;
             }
+        }
+
+        auto ConnectDirectMedia(std::uint16_t DirectPort, std::span<const std::uint8_t> Token32)
+            -> SOCKET
+        {
+            if (Token32.size() != 32 || DirectPort == 0) return INVALID_SOCKET;
+            for (int Attempt = 0; Attempt < 4; ++Attempt)
+            {
+                if (Attempt > 0) Sleep(50);
+                SOCKET Ds = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+                if (Ds == INVALID_SOCKET) return INVALID_SOCKET;
+                const BOOL NoDelay = TRUE;
+                setsockopt(Ds, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&NoDelay), sizeof(NoDelay));
+                const int RcvBuf = 512 * 1024;
+                const int SndBuf = 256 * 1024;
+                setsockopt(Ds, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&RcvBuf), sizeof(RcvBuf));
+                setsockopt(Ds, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&SndBuf), sizeof(SndBuf));
+                const DWORD SetupTimeout = 2000;
+                setsockopt(Ds, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&SetupTimeout), sizeof(SetupTimeout));
+                setsockopt(Ds, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&SetupTimeout), sizeof(SetupTimeout));
+
+                sockaddr_in Addr{};
+                Addr.sin_family = AF_INET;
+                Addr.sin_port = htons(DirectPort);
+                Addr.sin_addr.S_un.S_addr = htonl(Options_.Address.Value);
+                if (connect(Ds, reinterpret_cast<const sockaddr*>(&Addr), sizeof(Addr)) != 0)
+                {
+                    closesocket(Ds);
+                    continue;
+                }
+                std::uint8_t Ack = 0xFF;
+                if (!SendAll(Ds, Token32.data(), Token32.size()) || !RecvAll(Ds, &Ack, 1) || Ack != 0)
+                {
+                    closesocket(Ds);
+                    continue;
+                }
+                const DWORD StreamTimeout = 500;
+                setsockopt(Ds, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&StreamTimeout), sizeof(StreamTimeout));
+                return Ds;
+            }
+            return INVALID_SOCKET;
         }
 
         auto Stop()
@@ -465,9 +521,11 @@ namespace lr::phone
                     reinterpret_cast<const char*>(&StreamTimeoutMs), sizeof(StreamTimeoutMs));
 
                 Connected_ = true;
-                PushUiState(L"已连接 · 等待首帧画面…");
+                PushUiState(L"已连接 · 建立直连零拷贝视频通道…");
+                SOCKET ActiveRxSock = Sock;
                 std::uint64_t ReadSeq = 0;
                 auto NextPing = std::chrono::steady_clock::now();
+                auto NextControlKeepalive = std::chrono::steady_clock::now() + std::chrono::seconds(4);
                 auto PingSentAt = std::chrono::steady_clock::now();
                 bool PingPending = false;
                 auto StatsWindowStart = std::chrono::steady_clock::now();
@@ -489,9 +547,17 @@ namespace lr::phone
                             break;
                         }
                     }
+                    if (ActiveRxSock != Sock && Now >= NextControlKeepalive)
+                    {
+                        NextControlKeepalive = Now + std::chrono::seconds(4);
+                        if (!SendControlKeepalive())
+                        {
+                            break;
+                        }
+                    }
 
                     std::uint8_t LenBe[4]{};
-                    const int Got = recv(Sock, reinterpret_cast<char*>(LenBe), 4, MSG_WAITALL);
+                    const int Got = recv(ActiveRxSock, reinterpret_cast<char*>(LenBe), 4, MSG_WAITALL);
                     if (Got < 0)
                     {
                         const int Err = WSAGetLastError();
@@ -513,11 +579,38 @@ namespace lr::phone
                         break;
                     }
                     Cipher.resize(FrameLen);
-                    if (!RecvAll(Sock, Cipher.data(), Cipher.size()))
+                    if (!RecvAll(ActiveRxSock, Cipher.data(), Cipher.size()))
                     {
                         break;
                     }
                     const auto [Type, Body] = detail::DecryptGcmFrame(KeyS2C_, ReadSeq++, Cipher);
+                    if (Type == detail::MsgDirectEndpoint && Body.size() >= 34 && ActiveRxSock == Sock)
+                    {
+                        const std::uint16_t DirectPort =
+                            static_cast<std::uint16_t>((static_cast<unsigned>(Body[0]) << 8) | Body[1]);
+                        const SOCKET Ds = ConnectDirectMedia(DirectPort,
+                            std::span<const std::uint8_t>(Body.data() + 2, 32));
+                        if (Ds != INVALID_SOCKET)
+                        {
+                            {
+                                std::scoped_lock Lock(WriteMtx_);
+                                DirectSock_ = Ds;
+                                DirectWriteSeq_ = 0;
+                            }
+                            ActiveRxSock = Ds;
+                            ReadSeq = 0;
+                            PingPending = false;
+                            NextPing = std::chrono::steady_clock::now();
+                            NextControlKeepalive = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+                            continue;
+                        }
+                        // 兜底：若直连端口被路由器隔离，回退至 45865 通道启动流
+                        const std::uint8_t FallbackCfg[8]{0, 0, 144, (20000 >> 16) & 0xFF,
+                            (20000 >> 8) & 0xFF, 20000 & 0xFF, 1,
+                            static_cast<std::uint8_t>(Options_.StartScreenOff ? 1 : 0)};
+                        (void)SendEncrypted(detail::MsgStartStream, FallbackCfg);
+                        continue;
+                    }
                     if (Type == detail::MsgVideoFrame && Body.size() > 14)
                     {
                         const std::uint8_t Flags = Body[0];
@@ -613,10 +706,12 @@ namespace lr::phone
 
         std::mutex WriteMtx_;
         SOCKET Sock_ = INVALID_SOCKET;
+        SOCKET DirectSock_ = INVALID_SOCKET;
         bool ChannelReady_ = false;
         detail::Key32 KeyC2S_{};
         detail::Key32 KeyS2C_{};
         std::uint64_t WriteSeq_ = 0;
+        std::uint64_t DirectWriteSeq_ = 0;
 
         unsigned VideoW_ = 0;
         unsigned VideoH_ = 0;

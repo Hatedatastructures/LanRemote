@@ -43,6 +43,7 @@ namespace lr::phone::detail
     inline constexpr std::uint8_t MsgVideoFrame = 0x11;
     inline constexpr std::uint8_t MsgPong = 0x12;
     inline constexpr std::uint8_t MsgError = 0x13;
+    inline constexpr std::uint8_t MsgDirectEndpoint = 0x14;
 
     using Key32 = std::array<std::uint8_t, 32>;
     using EcPub65 = std::array<std::uint8_t, 65>;

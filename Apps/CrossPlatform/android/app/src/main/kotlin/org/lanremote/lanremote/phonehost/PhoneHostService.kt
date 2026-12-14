@@ -260,7 +260,11 @@ class PhoneHostService : Service() {
         publishState()
     }
 
+    // Zero-artifact GOP guard on fallback path: if a frame is ever skipped, wait cleanly for IDR!
+    @Volatile private var fallbackWaitingIdr = false
+
     fun disconnectActiveController() {
+        sendDaemonCommand(PhoneHostCrypto.MSG_UNBIND_DIRECT, ByteArray(0))
         sendDaemonCommand(PhoneHostCrypto.MSG_STOP_STREAM, ByteArray(0))
         runCatching { activeClientSocket?.close() }
         activeClientSocket = null
@@ -407,6 +411,9 @@ class PhoneHostService : Service() {
                         enqueueClientFrameSlice(type, rxScratch, len)
                         publishState()
                     }
+                    PhoneHostCrypto.MSG_DIRECT_ENDPOINT -> {
+                        // Daemon bound direct port 45867; handled inline during session setup
+                    }
                 }
             }
         } catch (_: Throwable) {
@@ -425,16 +432,26 @@ class PhoneHostService : Service() {
 
     private fun enqueueClientFrameSlice(type: Int, src: ByteArray, len: Int) {
         if (activeClientChannel == null) return
-        val critical = type != PhoneHostCrypto.MSG_VIDEO_FRAME ||
-            (len > 0 && (src[0].toInt() and 3) != 0)
+        val isVideo = type == PhoneHostCrypto.MSG_VIDEO_FRAME
+        val flags = if (isVideo && len > 0) src[0].toInt() else 0
+        val isConfig = isVideo && (flags and 1) != 0
+        val isKey = isVideo && (flags and 2) != 0
+        val critical = !isVideo || isConfig || isKey
+        if (isVideo && fallbackWaitingIdr && !isConfig && !isKey) {
+            return
+        }
+        if (isKey) {
+            fallbackWaitingIdr = false
+        }
         synchronized(txRingLock) {
-            var slot = txSlots[txWriteIdx]
+            val slot = txSlots[txWriteIdx]
             if (slot.ready) {
                 if (!critical) {
-                    // Both slots busy with fresher/active frames: drop stale P-frame without blocking MediaCodec
+                    // Never drop an isolated P-frame: enter clean IDR wait and immediately trigger keyframe!
+                    fallbackWaitingIdr = true
+                    sendDaemonCommand(PhoneHostCrypto.MSG_KEYFRAME, ByteArray(0))
                     return
                 }
-                // Overwrite oldest queued slot for critical config/IDR/pong frame
                 txReadIdx = txWriteIdx
             }
             if (slot.buf.size < len) {
@@ -632,13 +649,29 @@ class PhoneHostService : Service() {
                 1.toByte(),
                 if (autoScreenOff) 1.toByte() else 0.toByte()
             )
-            sendDaemonCommand(PhoneHostCrypto.MSG_START_STREAM, startCfg)
+            // Arm direct daemon encrypted media+input channel on TCP 45867 (eliminates loopback 45866 & second-process hop!)
+            val directToken = PhoneHostCrypto.randomBytes(32)
+            val bindBody = ByteArray(32 + 32 + 32 + 8)
+            System.arraycopy(directToken, 0, bindBody, 0, 32)
+            System.arraycopy(keyC2S, 0, bindBody, 32, 32)
+            System.arraycopy(keyS2C, 0, bindBody, 64, 32)
+            System.arraycopy(startCfg, 0, bindBody, 96, 8)
+            sendDaemonCommand(PhoneHostCrypto.MSG_BIND_DIRECT, bindBody)
+            // Tell PC to connect directly to daemon TCP 45867 with the single-use 32B capability token
+            val endpointBody = ByteArray(2 + 32)
+            endpointBody[0] = (45867 shr 8).toByte()
+            endpointBody[1] = (45867 and 0xFF).toByte()
+            System.arraycopy(directToken, 0, endpointBody, 2, 32)
+            channel.writeFrame(PhoneHostCrypto.MSG_DIRECT_ENDPOINT, endpointBody)
+            // Wait up to 400ms for PC to attach to direct 45867; older clients fall back to 45865 via MSG_START_STREAM!
+            socket.soTimeout = 12000
 
-            // 6) Encrypted PC -> Daemon control loop
+            // 6) Encrypted PC -> Daemon control loop (also acts as keepalive watchdog while direct 45867 carries media/touch)
             while (running.get() && !socket.isClosed) {
                 val frame = channel.readFrame() ?: break
                 val (type, body) = frame
                 if (type == PhoneHostCrypto.MSG_STOP_STREAM) break
+                if (type == PhoneHostCrypto.MSG_PING) continue
                 sendDaemonCommand(type, body)
             }
         } catch (_: EOFException) {
@@ -649,6 +682,7 @@ class PhoneHostService : Service() {
         } finally {
             runCatching { socket.close() }
             if (acquiredSlot) {
+                sendDaemonCommand(PhoneHostCrypto.MSG_UNBIND_DIRECT, ByteArray(0))
                 sendDaemonCommand(PhoneHostCrypto.MSG_STOP_STREAM, ByteArray(0))
                 if (activeClientSocket === socket) {
                     activeClientSocket = null

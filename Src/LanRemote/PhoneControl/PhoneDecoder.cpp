@@ -252,6 +252,11 @@ namespace lr::phone::detail
                 {
                     g_object_set(Dec, "automatic-request-sync-points", TRUE, nullptr);
                 }
+                if (g_object_class_find_property(DecClass, "discard-corrupted-frames"))
+                {
+                    // 杜绝花屏：任何异常残帧直接丢弃等待同步点，绝不呈现绿块/拖影
+                    g_object_set(Dec, "discard-corrupted-frames", TRUE, nullptr);
+                }
 
                 // 消除 GstBaseSink 默认 20ms processing-deadline 与导航事件开销，零排队直呈
                 g_object_set(Sink,

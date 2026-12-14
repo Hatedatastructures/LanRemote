@@ -54,11 +54,14 @@ object PhoneHostCrypto {
     const val MSG_KEYFRAME = 0x08
     const val MSG_PING = 0x09
     const val MSG_TEXT = 0x0A
+    const val MSG_BIND_DIRECT = 0x0B
+    const val MSG_UNBIND_DIRECT = 0x0C
 
     const val MSG_HELLO_DAEMON = 0x10
     const val MSG_VIDEO_FRAME = 0x11
     const val MSG_PONG = 0x12
     const val MSG_ERROR = 0x13
+    const val MSG_DIRECT_ENDPOINT = 0x14
 
     private val random = SecureRandom()
 

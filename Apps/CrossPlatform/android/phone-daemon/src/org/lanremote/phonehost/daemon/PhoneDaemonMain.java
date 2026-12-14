@@ -40,11 +40,14 @@ public final class PhoneDaemonMain {
     private static final int CMD_KEYFRAME = 0x08;
     private static final int CMD_PING = 0x09;
     private static final int CMD_TEXT = 0x0A;
+    private static final int CMD_BIND_DIRECT = 0x0B;
+    private static final int CMD_UNBIND_DIRECT = 0x0C;
 
     private static final int PKT_HELLO = 0x10;
     private static final int PKT_VIDEO_FRAME = 0x11;
     private static final int PKT_PONG = 0x12;
     private static final int PKT_ERROR = 0x13;
+    private static final int PKT_DIRECT_READY = 0x14;
 
     private static final Object WRITE_LOCK = new Object();
     private static volatile boolean screenOffActive = false;
@@ -87,8 +90,34 @@ public final class PhoneDaemonMain {
         }
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            DirectTransport.disarmAndClose();
             stopStreamAndRestorePower();
         }));
+
+        DirectTransport.ensureStarted(new DirectTransport.CommandListener() {
+            @Override
+            public void onDirectConnected(byte[] initialStartCfg) {
+                if (initialStartCfg != null && initialStartCfg.length >= 8) {
+                    try {
+                        handleCommand(CMD_START_STREAM, initialStartCfg, null);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+
+            @Override
+            public void onDirectCommand(int type, byte[] body) {
+                try {
+                    handleCommand(type, body, null);
+                } catch (Throwable ignored) {
+                }
+            }
+
+            @Override
+            public void onDirectDisconnected() {
+                stopStreamAndRestorePower();
+            }
+        });
 
         System.out.println("LanRemote PhoneDaemon started, connecting to 127.0.0.1:" + ipcPort);
         String lastErr = "";
@@ -164,6 +193,31 @@ public final class PhoneDaemonMain {
                 break;
             }
             case CMD_STOP_STREAM:
+                DirectTransport.disarmAndClose();
+                stopStreamAndRestorePower();
+                break;
+            case CMD_BIND_DIRECT: {
+                if (body.length >= 104) {
+                    byte[] token = new byte[32];
+                    byte[] kC2S = new byte[32];
+                    byte[] kS2C = new byte[32];
+                    byte[] cfg = new byte[8];
+                    System.arraycopy(body, 0, token, 0, 32);
+                    System.arraycopy(body, 32, kC2S, 0, 32);
+                    System.arraycopy(body, 64, kS2C, 0, 32);
+                    System.arraycopy(body, 96, cfg, 0, 8);
+                    DirectTransport.armSession(token, kC2S, kS2C, cfg);
+                    if (out != null) {
+                        sendPacket(out, PKT_DIRECT_READY, new byte[]{
+                                (byte) (DirectTransport.DIRECT_MEDIA_PORT >> 8),
+                                (byte) (DirectTransport.DIRECT_MEDIA_PORT & 0xFF)
+                        });
+                    }
+                }
+                break;
+            }
+            case CMD_UNBIND_DIRECT:
+                DirectTransport.disarmAndClose();
                 stopStreamAndRestorePower();
                 break;
             case CMD_SET_POWER: {
@@ -172,7 +226,7 @@ public final class PhoneDaemonMain {
                 if (changed) {
                     screenOffActive = !on;
                 }
-                sendPacket(out, PKT_PONG, new byte[]{(byte) (screenOffActive ? 1 : 0)});
+                sendOutbound(out, PKT_PONG, new byte[]{(byte) (screenOffActive ? 1 : 0)}, 1);
                 break;
             }
             case CMD_TOUCH: {
@@ -234,7 +288,7 @@ public final class PhoneDaemonMain {
                 requestKeyframe();
                 break;
             case CMD_PING:
-                sendPacket(out, PKT_PONG, new byte[]{(byte) (screenOffActive ? 1 : 0)});
+                sendOutbound(out, PKT_PONG, new byte[]{(byte) (screenOffActive ? 1 : 0)}, 1);
                 break;
             default:
                 break;
@@ -276,6 +330,8 @@ public final class PhoneDaemonMain {
             activeRotation = info.rotation;
 
             int targetFps = fps > 0 ? Math.min(fps, Math.max(60, info.refreshRate)) : Math.max(60, Math.min(144, info.refreshRate));
+            // Active session performance boost: fixed CPU/GPU clocks + lock min_refresh_rate so LTPO never drops to 60Hz!
+            DirectTransport.boostPerformanceMode(targetFps);
             // Always 1:1 true native physical resolution (never downscale to 1080p/2K!)
             int encW = Math.max(320, info.width & ~7);
             int encH = Math.max(320, info.height & ~7);
@@ -352,12 +408,22 @@ public final class PhoneDaemonMain {
 
                 MediaCodec.BufferInfo bi = new MediaCodec.BufferInfo();
                 byte[] reusableFrame = new byte[256 * 1024];
+                boolean waitingForIdr = false;
                 while (streaming && !orientationChanged.get()) {
                     int idx = codec.dequeueOutputBuffer(bi, 16000);
                     if (idx >= 0) {
                         try {
                             ByteBuffer buf = codec.getOutputBuffer(idx);
                             if (buf != null && bi.size > 0) {
+                                boolean isConfig = (bi.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0;
+                                boolean isKey = (bi.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
+                                // Clean GOP guard: never emit broken P-frames after a Wi-Fi stall -> 0% artifacts!
+                                if (waitingForIdr && !isConfig && !isKey) {
+                                    continue;
+                                }
+                                if (isKey) {
+                                    waitingForIdr = false;
+                                }
                                 int totalLen = 14 + bi.size;
                                 if (reusableFrame.length < totalLen) {
                                     reusableFrame = new byte[Math.max(totalLen, reusableFrame.length * 2)];
@@ -365,8 +431,8 @@ public final class PhoneDaemonMain {
                                 buf.position(bi.offset);
                                 buf.limit(bi.offset + bi.size);
                                 int flags = 0;
-                                if ((bi.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) flags |= 1;
-                                if ((bi.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0) flags |= 2;
+                                if (isConfig) flags |= 1;
+                                if (isKey) flags |= 2;
                                 if (codecId == 2) flags |= 4;
                                 if (screenOffActive) flags |= 8;
                                 reusableFrame[0] = (byte) flags;
@@ -380,7 +446,12 @@ public final class PhoneDaemonMain {
                                     reusableFrame[6 + i] = (byte) (pts >> (56 - i * 8));
                                 }
                                 buf.get(reusableFrame, 14, bi.size);
-                                sendPacketSlice(out, PKT_VIDEO_FRAME, reusableFrame, totalLen);
+                                long writeMs = sendOutbound(out, PKT_VIDEO_FRAME, reusableFrame, totalLen);
+                                if (writeMs > 85 && !isConfig) {
+                                    // Momentary Wi-Fi stall detected: cleanly request a fresh IDR instead of building lag!
+                                    waitingForIdr = true;
+                                    requestKeyframe();
+                                }
                             }
                         } finally {
                             codec.releaseOutputBuffer(idx, false);
@@ -570,6 +641,19 @@ public final class PhoneDaemonMain {
             DisplayBridge.setScreenPowerMode(true);
             screenOffActive = false;
         }
+        DirectTransport.restorePerformanceMode();
+    }
+
+    private static long sendOutbound(DataOutputStream fallbackOut, int type, byte[] payload, int length) throws IOException {
+        if (DirectTransport.isConnected()) {
+            return DirectTransport.sendEncryptedSlice(type, payload, length);
+        }
+        if (fallbackOut != null) {
+            long t0 = System.nanoTime();
+            sendPacketSlice(fallbackOut, type, payload, length);
+            return (System.nanoTime() - t0) / 1_000_000L;
+        }
+        return -1L;
     }
 
     private static void sendPacket(DataOutputStream out, int type, byte[] payload) throws IOException {
