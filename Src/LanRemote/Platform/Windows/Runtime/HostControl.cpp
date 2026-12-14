@@ -217,6 +217,27 @@ namespace lr::windows
                 co_await Wire->Write(Kind::Pong, {}, runtime::WireWait);
                 continue;
             }
+            if (Control.Kind == Kind::StreamPerfControl && Control.Body.size() == 1)
+            {
+                const bool FullFps = (Control.Body[0] & 0x01u) != 0;
+                const bool FullBitrate = (Control.Body[0] & 0x02u) != 0;
+                Current->Info.FullFps = FullFps;
+                Current->Info.FullBitrate = FullBitrate;
+                if (Ctx.Endpoint)
+                {
+                    Ctx.Endpoint->SetStreamPerformance(FullFps, FullBitrate);
+                }
+                for (auto& [Id, Stream] : Ctx.Streams)
+                {
+                    static_cast<void>(Id);
+                    if (Stream.Endpoint)
+                    {
+                        Stream.Endpoint->SetStreamPerformance(FullFps, FullBitrate);
+                    }
+                }
+                co_await Wire->Write(Kind::Pong, {}, runtime::WireWait);
+                continue;
+            }
             if (Control.Kind == Kind::VoiceUplink && !Control.Body.empty())
             {
                 if (!Current->VoiceRouter)

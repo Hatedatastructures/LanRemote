@@ -395,6 +395,29 @@ namespace lr::windows
             });
     }
 
+    void DesktopService::SetStreamPerformance(bool FullFps, bool FullBitrate, std::uint64_t Generation)
+    {
+        Implementation->Post(
+            [Owner = Implementation.get(), FullFps, FullBitrate, Generation]
+            {
+                const auto& Current = Owner->Active;
+                if (!Current || Current->Info.Generation != Generation || Current->Info.Hosting ||
+                    !Current->Ready || Current->Stopped)
+                {
+                    return;
+                }
+                Current->Info.FullFps = FullFps;
+                Current->Info.FullBitrate = FullBitrate;
+                Current->NextStreamPerf =
+                    static_cast<std::uint8_t>((FullFps ? 1u : 0u) | (FullBitrate ? 2u : 0u));
+                if (Current->QualityWake)
+                {
+                    Current->QualityWake->cancel();
+                }
+                Owner->Update();
+            });
+    }
+
     void DesktopService::ExposeVideo(std::uint64_t Generation, unsigned Display)
     {
         Implementation->Post(

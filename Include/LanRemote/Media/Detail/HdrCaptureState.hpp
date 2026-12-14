@@ -313,6 +313,7 @@ namespace lr::media
         std::atomic<std::uintptr_t> PendingMonitor{0};
         std::atomic_bool ReplayRequested{false};
         std::atomic<unsigned> ThrottleFps{0};
+        std::atomic_bool ConstantFps{false};
         EventRegistrationToken Arrived{};
         std::atomic_bool Stopped{false};
         std::mutex Mutex;

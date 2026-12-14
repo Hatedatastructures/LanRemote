@@ -525,11 +525,13 @@ namespace lr::windows
         case detail::PanelPage::Presets:
         {
             const int Presets = Callbacks.QualityProfile ? 2 : Callbacks.Quality ? 4 : 0;
+            const bool HasPerfModes = static_cast<bool>(Callbacks.StreamPerformance);
             const int Groups = Callbacks.QuickQuality ? 7 : 0;
             const bool HasTrueColor = static_cast<bool>(Callbacks.TrueColor);
             const bool HasCustom = Callbacks.Configure && !Callbacks.QuickQuality;
-            const int Count =
-                std::max(1, Presets + Groups + static_cast<int>(HasTrueColor) + static_cast<int>(HasCustom));
+            const int Count = std::max(1,
+                Presets + (HasPerfModes ? 2 : 0) + Groups + static_cast<int>(HasTrueColor) +
+                    static_cast<int>(HasCustom));
             const int Row = std::clamp((Body - (Count - 1) * RowGap) / Count, 1, Scaled(32));
             int Y = Content;
             const auto PlaceRow = [&](unsigned Id)
@@ -537,7 +539,16 @@ namespace lr::windows
                 PlaceInPopup(Visible, SubPanel, Id, Pad, Y, BodyWidth, Row);
                 Y += Row + RowGap;
             };
-            for (int Index = 0; Index < Presets; ++Index)
+            if (Presets > 0)
+            {
+                PlaceRow(detail::FirstQualityId);
+            }
+            if (HasPerfModes)
+            {
+                PlaceRow(detail::FullFpsId);
+                PlaceRow(detail::FullBitrateId);
+            }
+            for (int Index = 1; Index < Presets; ++Index)
             {
                 PlaceRow(detail::FirstQualityId + Index);
             }

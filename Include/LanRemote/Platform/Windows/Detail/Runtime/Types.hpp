@@ -173,6 +173,7 @@ namespace lr::windows::runtime
         unsigned InputTarget = 0;
         bool RefreshDisplayStreams = false;
         std::vector<std::pair<unsigned, unsigned>> PendingDisplayRates;
+        std::optional<std::uint8_t> NextStreamPerf;
         std::unique_ptr<VoiceMicSender> VoiceMic;
         std::mutex VoiceQueueMutex;
         std::deque<Bytes> PendingVoiceFrames;

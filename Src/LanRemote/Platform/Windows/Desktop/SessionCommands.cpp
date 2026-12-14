@@ -85,8 +85,15 @@ namespace lr::windows
             DismissPanel();
             if (CanControl())
             {
-                Callbacks.QualityProfile(
-                    Id == detail::FirstQualityId ? AutomaticQuality : CompatibilityQuality);
+                if (Id == detail::FirstQualityId && Callbacks.StreamPerformance && (FullFps || FullBitrate))
+                {
+                    Callbacks.StreamPerformance(false, false);
+                }
+                if (Id != detail::FirstQualityId || Quality != QualityMode::Performance)
+                {
+                    Callbacks.QualityProfile(
+                        Id == detail::FirstQualityId ? AutomaticQuality : CompatibilityQuality);
+                }
             }
             return;
         }
@@ -299,6 +306,11 @@ namespace lr::windows
         EnableWindow(Control(detail::TrueColorId), Ready && Callbacks.TrueColor);
         SetWindowTextW(Control(detail::TrueColorId),
             TrueColor ? L"真彩 4:4:4 · 已开启" : L"真彩 4:4:4 (无损文字)");
+        EnableWindow(Control(detail::FullFpsId), Ready && Callbacks.StreamPerformance);
+        SetWindowTextW(Control(detail::FullFpsId), FullFps ? L"帧率实时打满 · 已开启" : L"帧率实时打满");
+        EnableWindow(Control(detail::FullBitrateId), Ready && Callbacks.StreamPerformance);
+        SetWindowTextW(Control(detail::FullBitrateId),
+            FullBitrate ? L"码率实时打满 · 已开启" : L"码率实时打满");
         EnableWindow(Control(detail::ToolsId), Ready);
         EnableWindow(Control(detail::ClipboardId), Ready);
         EnableWindow(Control(detail::FilesId), Ready && FilesAvailable && Callbacks.Files);
@@ -613,6 +625,18 @@ namespace lr::windows
             {
                 DismissPanel();
                 Callbacks.TrueColor(!TrueColor);
+            }
+            break;
+        case detail::FullFpsId:
+            if (Callbacks.StreamPerformance)
+            {
+                Callbacks.StreamPerformance(!FullFps, FullBitrate);
+            }
+            break;
+        case detail::FullBitrateId:
+            if (Callbacks.StreamPerformance)
+            {
+                Callbacks.StreamPerformance(FullFps, !FullBitrate);
             }
             break;
         case detail::FitId:

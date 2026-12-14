@@ -419,6 +419,8 @@ namespace lr::media
         std::mutex BitrateMutex;
         std::atomic<unsigned> TargetKbps{0};
         std::atomic<unsigned> DesiredKbps{0};
+        std::atomic_bool FullFps{false};
+        std::atomic_bool FullBitrate{false};
         bool BitrateInBps = false;
         std::atomic<unsigned> AvailableBps{0};
         std::shared_ptr<detail::NetworkMeasurements> NetworkStats =

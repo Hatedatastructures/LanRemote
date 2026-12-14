@@ -189,6 +189,8 @@ namespace lr::windows
         bool Recording = false;
         bool TrueColor = false;
         bool VoiceUplinkActive = false;
+        bool FullFps = false;
+        bool FullBitrate = false;
         unsigned Display = 0;
         std::vector<DisplayMode> Displays;
         std::vector<unsigned> DetachedDisplays;

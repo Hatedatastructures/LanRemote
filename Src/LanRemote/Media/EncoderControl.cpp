@@ -124,7 +124,7 @@ namespace lr::media::detail
         {
             return std::clamp((BitrateKbps * 3u) / std::max(1u, std::min(Fps, 60u)), 1024u, 24000u);
         }
-        return std::clamp((BitrateKbps * 3u) / std::max(1u, Fps), 1500u, 24000u);
+        return std::clamp((BitrateKbps * 3u) / std::max(1u, Fps), 2500u, 24000u);
     }
 
     auto QueryEncoderAdapterLuid(GstElement* Encoder) noexcept
@@ -369,11 +369,14 @@ namespace lr::media::detail
         {
             const unsigned VbvKbits = ComputeNvencVbvKbits(
                 Config.Video.Kbps, Config.Video.Fps, Config.PeerPorts == LanPorts::SystemAssigned);
-            // 极限低开销零延迟硬编：gop-size=600（后由属性覆盖为 -1 无限 GOP），按需 force_key_unit 瞬时补帧。
+            const bool LanDesktop = Config.PeerPorts != LanPorts::SystemAssigned;
+            // 极限低开销零延迟硬编：gop-size=600（后由属性覆盖为 -1 无限 GOP），按需 force_key_unit 瞬时补帧；
+            // 局域网桌面限制 qp-max-i=28 qp-max-p=30，杜绝点击开始拖拽窗口瞬间的 QP 骤升模糊/糊块。
             Plan.Chain += std::string(Plan.Factory) +
                 " name=encoder preset=p1 tune=ultra-low-latency rc-mode=vbr multi-pass=disabled "
                 "spatial-aq=false temporal-aq=false strict-gop=true zerolatency=true gop-size=600" +
                 (Av1 ? "" : " repeat-sequence-header=true aud=false") +
+                (!Av1 && LanDesktop ? " qp-max-i=28 qp-max-p=30" : "") +
                 " bitrate=" + std::to_string(Config.Video.Kbps) +
                 " max-bitrate=" + std::to_string(Config.Video.Kbps) +
                 " vbv-buffer-size=" + std::to_string(VbvKbits);

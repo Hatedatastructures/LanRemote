@@ -527,6 +527,14 @@ try
         }
         Check(CurKbps >= 70000 && CurKbps <= 90000,
             "BBR saturated recovery escaped learned bottleneck ceiling");
+        // 4) 低流量干净 RTT 随机丢包（RxKbps=14000, RTT=1.8ms）：绝不可污染瓶颈把码率打到 11 Mbps 糊画！
+        lr::media::detail::DirectSenderBbr CleanBbr(100000);
+        const auto Mild = CleanBbr.OnFeedback({1800, 2, 14000}, 100000, 100000, T, false);
+        Check(CleanBbr.BottleneckKbps == 0, "low-traffic random loss poisoned bottleneck ceiling");
+        Check(!Mild.has_value() || *Mild >= 90000, "low-traffic random loss crushed bitrate");
+        // 5) 「码率实时打满」模式：始终锁死目标码率不回退。
+        const auto FullCbr = Bbr.OnFeedback({58800, 12, 85000}, 200000, CurKbps, T, true);
+        Check(FullCbr.has_value() && *FullCbr == 200000, "full-bitrate mode did not lock max target");
     }
 
     std::cout << std::fixed << std::setprecision(3)

@@ -43,6 +43,7 @@ namespace lr::windows::runtime
         if (Target_ == Id)
         {
             Injector_.ReleaseAll();
+            WindowRouter_.Disarm();
         }
     }
 
@@ -130,6 +131,20 @@ namespace lr::windows::runtime
             Observer_(Event);
             return;
         }
+        const bool IsLaunchTrigger = (Event.Kind == InputKind::Button && Event.B != 0) ||
+            (Event.Kind == InputKind::Key && (Event.B & 1u) != 0) ||
+            (Event.Kind == InputKind::Touch && ((Event.A >> 12) & 0xFu) == 1u);
+        if (IsLaunchTrigger)
+        {
+            if (Target_ != 0 && Display != Displays_.end())
+            {
+                WindowRouter_.ArmForDisplay(Display->second);
+            }
+            else
+            {
+                WindowRouter_.Disarm();
+            }
+        }
         bool IntegrityBlocked = false;
         const bool Applied = Injector_.Apply(Event,
             Display == Displays_.end() ? Screen_ : Display->second, &IntegrityBlocked);
@@ -171,6 +186,7 @@ namespace lr::windows::runtime
             Observer_({InputKind::Release});
         }
         Active_ = false;
+        WindowRouter_.Disarm();
         Injector_.ReleaseAll();
         Gamepads_.ReleaseAll();
     }

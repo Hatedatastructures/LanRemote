@@ -220,7 +220,9 @@ namespace lr
         /** @brief 主控/移动端上行 48kHz IMA-ADPCM 双向语音帧至被控端虚拟麦克风。 */
         VoiceUplink,
         /** @brief 副屏/并行桌面流动态调节前后台目标帧率（2B DisplayId + 2B TargetFps），实现零等待切屏秒唤醒。 */
-        DisplayStreamRate
+        DisplayStreamRate,
+        /** @brief 实时切换推流性能模式（1B 位掩码：bit0=帧率实时打满，bit1=码率实时打满；0=普通按需模式）。 */
+        StreamPerfControl
     };
     /** @brief 连接请求的线上拒绝原因。 */
     enum class Rejection : std::uint8_t

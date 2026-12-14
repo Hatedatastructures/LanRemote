@@ -570,6 +570,23 @@ namespace lr::media
         }
     }
 
+    void WgcCapture::SetConstantFps(bool Enabled)
+    {
+        if (!State || State->Stopped)
+        {
+            return;
+        }
+        const bool Prev = State->ConstantFps.exchange(Enabled, std::memory_order_acq_rel);
+        if (Enabled && !Prev)
+        {
+            {
+                std::scoped_lock Guard(State->Mutex);
+                State->Next = {};
+            }
+            ReplayLastFrame();
+        }
+    }
+
     void WgcCapture::UpdateFormat(unsigned Fps, bool SizeChanged)
     {
         GstBuffer* Replay = nullptr;

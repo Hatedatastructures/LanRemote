@@ -146,6 +146,7 @@ namespace lr::media
         [[nodiscard]] bool UsesDesktopDuplication() const;
         bool SwitchMonitor(std::uintptr_t Monitor, unsigned Width, unsigned Height);
         void SetThrottleFps(unsigned Fps);
+        void SetStreamPerformance(bool FullFps, bool FullBitrate);
         void Expose();
         [[nodiscard]] std::shared_ptr<const VideoStill> CopyVideoStill(bool FullResolution = false) const;
         bool StartRecording(const std::filesystem::path& OutputPath);

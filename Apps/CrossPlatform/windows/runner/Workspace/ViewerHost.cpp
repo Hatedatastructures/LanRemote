@@ -386,6 +386,17 @@ auto WorkspaceBridge::State::StartViewer(const lr::Peer& Peer, lr::Address Addre
                 }
             });
     };
+    Callbacks.StreamPerformance = [this](bool FullFps, bool FullBitrate)
+    {
+        PostWorkspaceTask(
+            [this, FullFps, FullBitrate]
+            {
+                if (const auto Gen = Generation_.load(std::memory_order_acquire); Gen && Service_)
+                {
+                    Service_->SetStreamPerformance(FullFps, FullBitrate, Gen);
+                }
+            });
+    };
     Callbacks.SelectDisplay = [this](unsigned Display)
     {
         PostWorkspaceTask([this, Display] { SelectDisplayFromViewer(Display); });
@@ -681,7 +692,8 @@ auto WorkspaceBridge::State::UpdateViewer(const win::DesktopState& Current, bool
                 Info.ConfiguredPolicy.FollowRefresh ? 0u : Info.ConfiguredVideo.Fps,
                 Info.ConfiguredPolicy.AdaptBitrate ? 0u : Info.ConfiguredVideo.Kbps, MaxFps, ActiveModes,
                 ActiveScales, LocalRefresh, std::max(1u, lr::VideoBitrateLimit(Info.Requested) / 1000),
-                Info.PrivacyBlank, Info.Recording, Is444, Info.VoiceUplinkActive});
+                Info.PrivacyBlank, Info.Recording, Is444, Info.VoiceUplinkActive, Info.FullFps,
+                Info.FullBitrate});
         Generation_ = Streaming ? Info.Generation : 0;
     }
     else if (Closing_)

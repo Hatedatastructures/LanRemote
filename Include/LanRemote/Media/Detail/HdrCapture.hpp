@@ -21,6 +21,7 @@ namespace lr::media
         void ReplayLastFrame();
         void UpdateFormat(unsigned Fps, bool SizeChanged);
         void SetThrottleFps(unsigned Fps);
+        void SetConstantFps(bool Enabled);
         bool SwitchMonitor(std::uintptr_t Monitor, unsigned Width, unsigned Height);
         bool SetCursorCapture(bool Visible);
         [[nodiscard]] bool UsesDxgiDirtyRects() const noexcept;

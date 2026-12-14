@@ -403,6 +403,10 @@ namespace lr::windows
             return Recording ? L'\ue71a' : L'\ue7c8';
         case detail::TrueColorId:
             return L'\ue790';
+        case detail::FullFpsId:
+            return L'\ue945';
+        case detail::FullBitrateId:
+            return L'\ue9d9';
         default:
             return 0;
         }
@@ -448,7 +452,11 @@ namespace lr::windows
         case detail::SecurityId:
             return ViewOnly ? L"仅观看" : L"可操作";
         case detail::FirstQualityId:
-            return Callbacks.QualityProfile ? L"自动编码" : L"1080p · 60";
+            return Callbacks.QualityProfile ? L"按需节能 · 默认" : L"1080p · 60";
+        case detail::FullFpsId:
+            return FullFps ? L"恒定满帧" : L"静止保持目标帧率";
+        case detail::FullBitrateId:
+            return FullBitrate ? L"恒定 CBR" : L"满码防拖拽模糊";
         case detail::FirstQualityId + 1:
             return Callbacks.QualityProfile ? L"H.264" : L"45 Mbps";
         case detail::FirstQualityId + 2:
@@ -506,8 +514,11 @@ namespace lr::windows
             (Flags.Id == detail::PrivacyBlankId && PrivacyBlank) ||
             (Flags.Id == detail::RecordId && Recording) || (Flags.Id == detail::TrueColorId && TrueColor) ||
             (Flags.Id == detail::VoiceMicId && VoiceUplinkActive) ||
+            (Flags.Id == detail::FullFpsId && FullFps) ||
+            (Flags.Id == detail::FullBitrateId && FullBitrate) ||
             (Callbacks.QualityProfile &&
-                ((Flags.Id == detail::FirstQualityId && Quality == QualityMode::Performance) ||
+                ((Flags.Id == detail::FirstQualityId && Quality == QualityMode::Performance &&
+                     !FullFps && !FullBitrate) ||
                     (Flags.Id == detail::FirstQualityId + 1 && Quality == QualityMode::Compatibility)));
         Flags.IconOnly =
             Flags.Id == detail::PanelBackId || Flags.FrameButton || Flags.Id == detail::NewDisplayId;

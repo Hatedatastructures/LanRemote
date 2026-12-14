@@ -105,6 +105,7 @@ if(LR_WINDOWS)
         Src/LanRemote/Platform/Windows/Desktop/InputInjector.cpp
         Src/LanRemote/Platform/Windows/Desktop/InputWorker.cpp
         Src/LanRemote/Platform/Windows/Desktop/InputEvents.cpp
+        Src/LanRemote/Platform/Windows/Desktop/VirtualWindowRouter.cpp
         Src/LanRemote/Platform/Windows/Desktop/SessionChrome.cpp
         Src/LanRemote/Platform/Windows/Desktop/SessionLayout.cpp
         Src/LanRemote/Platform/Windows/Desktop/SessionMenus.cpp

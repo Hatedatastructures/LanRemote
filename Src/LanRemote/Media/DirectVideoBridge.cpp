@@ -210,7 +210,8 @@ namespace lr::media
                     {
                         if (const auto NextRate = Bbr.OnFeedback(*Fb,
                                 DesiredKbps.load(std::memory_order_acquire),
-                                TargetKbps.load(std::memory_order_relaxed), NowCtrl))
+                                TargetKbps.load(std::memory_order_relaxed), NowCtrl,
+                                FullBitrate.load(std::memory_order_acquire)))
                         {
                             SetBitrate(*NextRate);
                         }

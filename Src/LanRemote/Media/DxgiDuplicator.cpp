@@ -503,12 +503,23 @@ namespace lr::media
                     }
                     continue;
                 }
-                if (ReplayRequested.exchange(false, std::memory_order_acq_rel))
+                const bool NeedForcePush = ReplayRequested.exchange(false, std::memory_order_acq_rel);
+                const auto NowPush = Clock::now();
+                const unsigned CurThrottle = ThrottleFps.load(std::memory_order_relaxed);
+                const unsigned TargetFps = std::clamp(CurThrottle ? CurThrottle : Config.Fps, 1u, 240u);
+                const auto FramePeriod = std::chrono::nanoseconds(1000000000 / TargetFps);
+                const bool ConstantDue = CanvasInitialized &&
+                    ConstantFps.load(std::memory_order_relaxed) && (Next == Clock::time_point{} || NowPush >= Next);
+                if (NeedForcePush || ConstantDue)
                 {
                     GstBuffer* Replay = nullptr;
                     {
                         std::scoped_lock Guard(Mutex);
                         Replay = TakeReplayFrameLocked();
+                        if (Replay && ConstantDue)
+                        {
+                            Next = NowPush + FramePeriod;
+                        }
                     }
                     if (Replay)
                     {

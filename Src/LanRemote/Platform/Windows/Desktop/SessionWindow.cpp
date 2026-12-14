@@ -281,6 +281,7 @@ namespace lr::windows
             Self.AudioShared != (Tools.AudioShared && NextReady) || Self.AudioMuted != Tools.AudioMuted ||
             Self.PrivacyBlank != Tools.PrivacyBlank || Self.Recording != Tools.Recording ||
             Self.TrueColor != Tools.TrueColor || Self.VoiceUplinkActive != Tools.VoiceUplinkActive ||
+            Self.FullFps != Tools.FullFps || Self.FullBitrate != Tools.FullBitrate ||
             Self.FilesAvailable != (Tools.FilesAvailable && NextReady) || Self.VideoWidth != Width ||
             Self.VideoHeight != Height || Self.RelativePointer != Tools.RelativePointer;
         if (!ResetInput &&
@@ -370,6 +371,8 @@ namespace lr::windows
         Self.Recording = Tools.Recording && Self.Ready;
         Self.TrueColor = Tools.TrueColor && Self.Ready;
         Self.VoiceUplinkActive = Tools.VoiceUplinkActive && Self.Ready;
+        Self.FullFps = Tools.FullFps && Self.Ready;
+        Self.FullBitrate = Tools.FullBitrate && Self.Ready;
         Self.Display = Tools.Display;
         if (DisplaysChanged)
         {

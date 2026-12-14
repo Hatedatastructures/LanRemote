@@ -597,6 +597,12 @@ namespace lr::windows
                     co_await Wire->Write(Kind::VoiceUplink, std::move(Frame), runtime::WireWait);
                 }
             }
+            if (!Recovering && Current->NextStreamPerf)
+            {
+                const auto Flags = *std::exchange(Current->NextStreamPerf, std::nullopt);
+                co_await Wire->Write(Kind::StreamPerfControl, Bytes{Flags}, runtime::WireWait);
+                (void)co_await Wire->Read(runtime::WireWait);
+            }
             const bool HasPendingStreamWork = Current->Info.DisplayStreamsSupported &&
                 (Current->RefreshDisplayStreams ||
                     std::ranges::any_of(Current->Info.DisplayStreams,
@@ -610,7 +616,8 @@ namespace lr::windows
                 Current->NextDisplay.has_value() || Current->NextDisplayCommand.has_value() ||
                 Current->NextScreenSize.has_value() || Current->NextScreenScale.has_value() ||
                 Current->NextScreenOptionsDisplay.has_value() ||
-                Current->NextPrivacyBlank.has_value() || Current->ClipboardRequest.has_value() ||
+                Current->NextPrivacyBlank.has_value() || Current->NextStreamPerf.has_value() ||
+                Current->ClipboardRequest.has_value() ||
                 Current->SasPending || (Attempt.OffersFastInput && !Current->FastInputNegotiated);
             const auto LoopNow = Clock::now();
             if (!HasImmediateWork && !Recovering && LoopNow < NextPeriodicTick)

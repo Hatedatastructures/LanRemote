@@ -116,6 +116,8 @@ namespace lr::windows
         std::function<void()> ToggleRecording;
         std::function<void(bool)> TrueColor;
         std::function<void(bool)> ToggleVoiceMic;
+        /** @brief 实时切换普通模式 / 帧率实时打满 / 码率实时打满（零断连热生效）。 */
+        std::function<void(bool, bool)> StreamPerformance;
         /** @brief 请求立即重绘指定显示器（0 表示主屏）的最近一帧以消除缩放黑边。 */
         std::function<void(unsigned)> ExposeVideo;
     };
@@ -164,6 +166,8 @@ namespace lr::windows
         bool Recording = false;
         bool TrueColor = false;
         bool VoiceUplinkActive = false;
+        bool FullFps = false;
+        bool FullBitrate = false;
     };
 
     class SessionWindow

@@ -82,6 +82,8 @@ namespace lr::windows
         double InputRttMs = -1;
         bool FastInputActive = false;
         bool VoiceUplinkActive = false;
+        bool FullFps = false;
+        bool FullBitrate = false;
         std::string VoiceOutputDevice;
         std::optional<std::int64_t> FirstVideoMs;
         unsigned ControlConnections = 0;
@@ -344,6 +346,8 @@ namespace lr::windows
         void CloseDisplayStream(unsigned Display);
         /** @brief 实时调整主屏或并行副屏流的前后台目标帧率（0 表示恢复全速 144Hz，5 表示后台低开销保活）。 */
         void SetDisplayStreamFps(unsigned Display, unsigned Fps, std::uint64_t Generation);
+        /** @brief 实时切换普通模式 / 帧率实时打满 / 码率实时打满（零断连热生效）。 */
+        void SetStreamPerformance(bool FullFps, bool FullBitrate, std::uint64_t Generation);
         /** @brief 立即请求主屏或副屏视频渲染器重绘最近一帧（消除窗口缩放或遮挡恢复时的短暂黑边）。 */
         void ExposeVideo(std::uint64_t Generation, unsigned Display = 0);
         /** @brief 开启或关闭双向语音（主控麦克风上行至被控端虚拟麦克风/扬声器）。 */

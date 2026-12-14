@@ -245,6 +245,17 @@ auto WorkspaceBridge::State::OpenDetachedDisplay(unsigned DisplayId)
     {
         PostWorkspaceTask([this, FrameRate, Bitrate] { ApplyQuickQuality(FrameRate, Bitrate); });
     };
+    SubCb.StreamPerformance = [this](bool FullFps, bool FullBitrate)
+    {
+        PostWorkspaceTask(
+            [this, FullFps, FullBitrate]
+            {
+                if (const auto Gen = Generation_.load(std::memory_order_acquire); Gen && Service_)
+                {
+                    Service_->SetStreamPerformance(FullFps, FullBitrate, Gen);
+                }
+            });
+    };
     SubCb.MuteAudio = [this](bool Muted)
     {
         PostWorkspaceTask(
@@ -660,7 +671,7 @@ auto WorkspaceBridge::State::SyncDetachedWindows(const win::SessionInfo& Info)
                 Info.ConfiguredPolicy.FollowRefresh ? 0u : Info.ConfiguredVideo.Fps,
                 Info.ConfiguredPolicy.AdaptBitrate ? 0u : Info.ConfiguredVideo.Kbps, MaxFps, SubModes,
                 SubScales, LocalRefresh, std::max(1u, lr::VideoBitrateLimit(Info.Requested) / 1000),
-                Info.PrivacyBlank, false, Is444, Info.VoiceUplinkActive});
+                Info.PrivacyBlank, false, Is444, Info.VoiceUplinkActive, Info.FullFps, Info.FullBitrate});
     }
     for (const auto Id : ToClose)
     {

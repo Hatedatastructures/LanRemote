@@ -5,6 +5,7 @@
  */
 
 #include <LanRemote/Platform/Windows/Desktop.hpp>
+#include <LanRemote/Platform/Windows/Detail/Desktop/VirtualWindowRouter.hpp>
 #include "GamepadHost.hpp"
 #include "Runtime/Types.hpp"
 
@@ -84,6 +85,7 @@ namespace lr::windows::runtime
         std::mutex Mutex_;
         InputInjector Injector_;
         GamepadHost Gamepads_;
+        VirtualWindowRouter WindowRouter_;
         std::function<void(Input)> Observer_;
         const std::atomic_bool& LocalInteraction_;
         const SessionTool Tool_;
