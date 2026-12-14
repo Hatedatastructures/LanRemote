@@ -9,7 +9,6 @@
 #include <algorithm>
 #include <chrono>
 #include <stdexcept>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -37,130 +36,6 @@ namespace
     }
 
 } // namespace
-
-auto WorkspaceBridge::State::HandleSessionToolCommand(
-    bool Displays, std::uint64_t OpenedGeneration, std::string_view Action, const workspace::Value* Payload)
-    -> void
-{
-    const auto* Fields = Payload ? std::get_if<workspace::Map>(Payload) : nullptr;
-    if (!Fields || !workspace::Provided(*Fields, "generation"))
-    {
-        throw std::runtime_error("会话已变化。");
-    }
-    const auto RequestGeneration = static_cast<std::uint64_t>(workspace::Integer(*Fields, "generation"));
-    if (Displays)
-    {
-        static_cast<void>(RequireStreaming(RequestGeneration));
-        const auto Info = Service_->Snapshot().Session;
-        if (!Info.VideoTransition.empty() || Info.DisplayCommandPending)
-        {
-            throw std::runtime_error("请等待当前显示器操作完成。");
-        }
-        if (Action == "displaySelect")
-        {
-            const auto Id = workspace::Integer(*Fields, "id");
-            if (Id < 1 || Id > 65535)
-            {
-                throw std::runtime_error("所选显示器不可用。");
-            }
-            Service_->SelectDisplay(static_cast<unsigned>(Id), RequestGeneration);
-        }
-        else
-        {
-            if (!Info.ManagedDisplays)
-            {
-                throw std::runtime_error("请升级被控端以使用虚拟屏。");
-            }
-            lr::DisplayCommand DisplayCmd;
-            if (Action == "displayCreate")
-            {
-                DisplayCmd = {lr::DisplayAction::Create,
-                    static_cast<unsigned>(workspace::Integer(*Fields, "width")),
-                    static_cast<unsigned>(workspace::Integer(*Fields, "height")),
-                    static_cast<unsigned>(workspace::Integer(*Fields, "refresh"))};
-            }
-            else if (Action == "displayRemove")
-            {
-                DisplayCmd.Action = lr::DisplayAction::Remove;
-            }
-            Service_->ManageDisplay(DisplayCmd, RequestGeneration);
-        }
-        return;
-    }
-    if (RequestGeneration != OpenedGeneration)
-    {
-        throw std::runtime_error("会话已变化，请重新打开画质设置。");
-    }
-    auto Args = *Fields;
-    Args[workspace::Value("session")] = workspace::Value(true);
-    ConfigureQuality(Args);
-}
-
-auto WorkspaceBridge::State::ApplySessionToolPane(bool Displays, HWND Pane, bool Restore)
-    -> void
-{
-    if (!Viewer_)
-    {
-        return;
-    }
-    int Height = 492;
-    if (Pane && Displays)
-    {
-        const auto Info = Service_->Snapshot().Session;
-        const auto Inventory = Info.DisplayDevices;
-        const bool CanCreate = Inventory && !Inventory->OwnedId &&
-            (Inventory->Status == lr::DisplayStatus::Available ||
-                Inventory->Status == lr::DisplayStatus::ModeRejected);
-        Height = CanCreate ? 440 : 285;
-    }
-    Viewer_->SetToolPane(Pane, Restore && !Closing_, Height);
-}
-
-auto WorkspaceBridge::State::ShowSessionTool(bool Displays)
-    -> void
-{
-    if (!Viewer_ || !Generation_ || ViewerEnded_ || Closing_)
-    {
-        return;
-    }
-    const auto Owner = GetParent(static_cast<HWND>(Viewer_->VideoHandle()));
-    if (!Owner)
-    {
-        return;
-    }
-    if (QualityWindow_ && QualityWindow_->GetHandle())
-    {
-        if (ToolShowsDisplays_ == Displays)
-        {
-            QualityWindow_->Focus();
-            return;
-        }
-        QualityWindow_.reset();
-    }
-    if (!Displays)
-    {
-        LocalAv1_ = lr::media::SupportsAv1Video(false, 1280, 720);
-    }
-    const auto OpenedGeneration = Generation_;
-    auto Tool = std::make_unique<SessionQualityWindow>(
-        Owner, ExecutableDirectory() / L"data", OpenedGeneration, DarkMode_, Displays,
-        [this] { return QualitySnapshot(); },
-        [this, OpenedGeneration, Displays](std::string_view Action, const workspace::Value* Payload)
-        {
-            HandleSessionToolCommand(Displays, OpenedGeneration, Action, Payload);
-        },
-        [this, Displays](HWND Pane, bool Restore) { ApplySessionToolPane(Displays, Pane, Restore); });
-    if (Tool->Open())
-    {
-        ToolShowsDisplays_ = Displays;
-        QualityWindow_ = std::move(Tool);
-    }
-    else
-    {
-        MessageBoxW(Owner, Displays ? L"未能打开显示器面板。" : L"未能打开画质设置。", L"LanRemote",
-            MB_OK | MB_ICONWARNING);
-    }
-}
 
 auto WorkspaceBridge::State::ApplyQuickQuality(
     std::optional<unsigned> FrameRate, std::optional<unsigned> Bitrate)
@@ -195,61 +70,6 @@ auto WorkspaceBridge::State::ApplyQuickQuality(
     Service_->ChangeQuality(Video, Generation_, Policy);
 }
 
-auto WorkspaceBridge::State::CaptureViewerScreenshot()
-    -> void
-{
-    if (!Generation_ || !Service_)
-    {
-        return;
-    }
-    const auto Still = Service_->CaptureScreenshot();
-    if (!Still)
-    {
-        ClipboardNotice_ = L"截屏失败：当前画面尚未就绪";
-        ClipboardNoticeUntil_ = lr::Clock::now() + std::chrono::seconds(3);
-        Publish();
-        return;
-    }
-    const auto Dest = workspace::MediaOutputDirectory(FOLDERID_Pictures) /
-        (L"LanRemote_" + workspace::TimestampTag() + L".png");
-    ClipboardNotice_ = L"正在后台保存截屏至 图片\\LanRemote…";
-    ClipboardNoticeUntil_ = lr::Clock::now() + std::chrono::seconds(4);
-    Publish();
-    // 卸载 WIC PNG 编码与落盘至后台线程，零阻塞 Win32 UI 消息泵。
-    std::thread([Still, Dest] { static_cast<void>(workspace::SaveVideoStillPng(*Still, Dest)); }).detach();
-}
-
-auto WorkspaceBridge::State::ToggleViewerRecording()
-    -> void
-{
-    if (!Generation_ || !Service_)
-    {
-        return;
-    }
-    const auto Info = Service_->Snapshot().Session;
-    if (Info.Recording)
-    {
-        Service_->StopRecording();
-        ClipboardNotice_ = L"已保存录屏至 视频\\LanRemote";
-        ClipboardNoticeUntil_ = lr::Clock::now() + std::chrono::seconds(4);
-    }
-    else
-    {
-        const auto Dest = workspace::MediaOutputDirectory(FOLDERID_Videos) /
-            (L"LanRemote_" + workspace::TimestampTag() + L".mp4");
-        if (Service_->StartRecording(Dest, Generation_))
-        {
-            ClipboardNotice_ = L"开始本地录屏 (MP4)…";
-        }
-        else
-        {
-            ClipboardNotice_ = L"无法启动录屏（MP4 封装器未就绪）";
-        }
-        ClipboardNoticeUntil_ = lr::Clock::now() + std::chrono::seconds(4);
-    }
-    Publish();
-}
-
 auto WorkspaceBridge::State::ApplyTrueColor(bool Enabled)
     -> void
 {
@@ -273,6 +93,91 @@ auto WorkspaceBridge::State::ApplyTrueColor(bool Enabled)
     Service_->ChangeQuality(Video, Generation_, Policy);
 }
 
+auto WorkspaceBridge::State::RegisterCursorWindow(win::SessionWindow* Target)
+    -> void
+{
+    if (!Target)
+    {
+        return;
+    }
+    std::scoped_lock Guard(CursorWindowsMutex_);
+    if (std::ranges::find(CursorWindows_, Target) == CursorWindows_.end())
+    {
+        CursorWindows_.push_back(Target);
+    }
+}
+
+auto WorkspaceBridge::State::UnregisterCursorWindow(win::SessionWindow* Target)
+    -> void
+{
+    if (!Target)
+    {
+        return;
+    }
+    std::scoped_lock Guard(CursorWindowsMutex_);
+    std::erase(CursorWindows_, Target);
+}
+
+auto WorkspaceBridge::State::DispatchRemoteCursor(lr::CursorShapeId Shape)
+    -> void
+{
+    std::scoped_lock Guard(CursorWindowsMutex_);
+    for (auto* Target : CursorWindows_)
+    {
+        if (Target)
+        {
+            Target->SetRemoteCursor(Shape);
+        }
+    }
+}
+
+auto WorkspaceBridge::State::PostWorkspaceTask(std::function<void()> Task)
+    -> void
+{
+    if (!Task || !Alive_->load(std::memory_order_acquire) || !Window_)
+    {
+        return;
+    }
+    bool ShouldPost = false;
+    {
+        std::scoped_lock Guard(WorkspaceTaskMutex_);
+        ShouldPost = WorkspaceTasks_.empty();
+        WorkspaceTasks_.push_back(std::move(Task));
+    }
+    if (ShouldPost)
+    {
+        PostMessageW(Window_, workspace::RunWorkspaceTask, 0, 0);
+    }
+}
+
+auto WorkspaceBridge::State::DrainWorkspaceTasks()
+    -> void
+{
+    for (;;)
+    {
+        std::deque<std::function<void()>> Batch;
+        {
+            std::scoped_lock Guard(WorkspaceTaskMutex_);
+            if (WorkspaceTasks_.empty())
+            {
+                return;
+            }
+            Batch.swap(WorkspaceTasks_);
+        }
+        for (auto& Task : Batch)
+        {
+            if (!Alive_->load(std::memory_order_acquire))
+            {
+                return;
+            }
+            if (Task)
+            {
+                Task();
+            }
+        }
+    }
+}
+
 auto WorkspaceBridge::State::StartViewer(const lr::Peer& Peer, lr::Address Address,
     win::ConnectionOrigin Origin, std::optional<lr::Digest> AssistanceKey, bool LanAccount, bool TrustedLan)
     -> void
@@ -283,6 +188,7 @@ auto WorkspaceBridge::State::StartViewer(const lr::Peer& Peer, lr::Address Addre
         throw std::runtime_error("请先结束当前会话。");
     }
     QualityWindow_.reset();
+    UnregisterCursorWindow(Viewer_.get());
     Viewer_.reset();
     ViewerEnded_ = false;
     Closing_ = false;
@@ -292,145 +198,241 @@ auto WorkspaceBridge::State::StartViewer(const lr::Peer& Peer, lr::Address Addre
     QualityPolicy_ = DefaultPolicy_;
 
     win::SessionCallbacks Callbacks;
+    // 高频输入与即时画面重绘直接在 SessionWindow 独立 Win32 UI 线程执行（<30µs 直发，零经由 Flutter 主线程）。
     Callbacks.Input = [this](lr::Input Input)
     {
-        if (Service_)
+        if (const auto Gen = Generation_.load(std::memory_order_acquire); Gen && Service_)
         {
-            Service_->SendInputEvent(Input, Generation_);
-        }
-    };
-    Callbacks.Closed = [this]
-    {
-        Closing_ = true;
-        if (Service_)
-        {
-            Service_->Disconnect();
-        }
-    };
-    Callbacks.QualityProfile = [this](lr::QualityPolicy Policy)
-    {
-        if (Generation_)
-        {
-            Service_->ChangeQuality(lr::AutomaticVideo, Generation_, Policy);
-        }
-    };
-    Callbacks.QuickQuality = [this](std::optional<unsigned> FrameRate, std::optional<unsigned> Bitrate)
-    {
-        ApplyQuickQuality(FrameRate, Bitrate);
-    };
-    Callbacks.ScreenResolution = [this](lr::ScreenSize Size)
-    {
-        if (!Generation_)
-        {
-            return;
-        }
-        const auto Info = Service_->Snapshot().Session;
-        if (Info.Generation != Generation_ || Info.Phase != lr::Phase::Streaming ||
-            !Info.VideoTransition.empty())
-        {
-            return;
-        }
-        // 按当前窗口正在显示的桌面独立切换分辨率（主桌面与并行虚拟桌面互不干扰）。
-        const unsigned TargetDisp =
-            (Viewer_ && Viewer_->ActiveEmbeddedDisplay() != 0) ? Viewer_->ActiveEmbeddedDisplay()
-                                                               : Info.Display;
-        Service_->SetScreenSize(Size, Generation_, TargetDisp);
-    };
-    Callbacks.ScreenScale = [this](unsigned Percent)
-    {
-        if (!Generation_)
-        {
-            return;
-        }
-        const auto Info = Service_->Snapshot().Session;
-        const unsigned TargetDisp =
-            (Viewer_ && Viewer_->ActiveEmbeddedDisplay() != 0) ? Viewer_->ActiveEmbeddedDisplay()
-                                                               : Info.Display;
-        Service_->SetScreenScale(Percent, Generation_, TargetDisp);
-    };
-    Callbacks.Details = [this] { return BuildSessionDetails(); };
-    Callbacks.Configure = [this] { ShowSessionTool(false); };
-    Callbacks.OpenDisplays = [this] { ShowSessionTool(true); };
-    Callbacks.CreateExtendedDisplay = [this] { CreateExtendedDisplayFromViewer(); };
-    Callbacks.RemoveExtendedDisplay = [this] { RemoveExtendedDisplayFromViewer(); };
-    Callbacks.FullscreenChanged = [this](bool Fullscreen)
-    {
-        if (SessionUi_.LastFullscreen == Fullscreen)
-        {
-            return;
-        }
-        auto Updated = SessionUi_;
-        Updated.LastFullscreen = Fullscreen;
-        try
-        {
-            SaveSessionUi(Updated);
-            SessionUi_ = Updated;
-        }
-        catch (const std::exception&)
-        {
-            LocalStatus_ = "无法保存上次会话的全屏状态。";
-        }
-    };
-    Callbacks.Clipboard = [this](bool ReadRemote) { Service_->RequestClipboard(ReadRemote, Generation_); };
-    Callbacks.ClipboardSync = [this](bool Enabled) { Service_->SyncClipboard(Enabled, Generation_); };
-    Callbacks.MuteAudio = [this](bool Muted) { Service_->MuteSystemAudio(Muted, Generation_); };
-    Callbacks.ToggleVoiceMic = [this](bool Enabled)
-    {
-        if (Generation_)
-        {
-            Service_->SetVoiceUplinkEnabled(Enabled, Generation_);
+            Service_->SendInputEvent(Input, Gen);
         }
     };
     Callbacks.InputForDisplay = [this](lr::Input Input, unsigned Display)
     {
-        if (Generation_)
+        if (const auto Gen = Generation_.load(std::memory_order_acquire); Gen && Service_)
         {
-            Service_->SendInputEvent(Input, Generation_, Display);
+            Service_->SendInputEvent(Input, Gen, Display);
         }
     };
-    Callbacks.SelectDisplay = [this](unsigned Display) { SelectDisplayFromViewer(Display); };
-    Callbacks.DetachDisplay = [this](unsigned Display) { OpenDetachedDisplay(Display); };
-    Callbacks.PrivacyBlank = [this](bool Enabled)
+    Callbacks.ExposeVideo = [this](unsigned Display)
     {
-        if (Generation_)
+        if (const auto Gen = Generation_.load(std::memory_order_acquire); Gen && Service_)
         {
-            Service_->SetPrivacyScreen(Enabled, Generation_);
+            Service_->ExposeVideo(Gen, Display);
         }
     };
-    Callbacks.DropFile = [this](std::filesystem::path Path) { EnqueueDroppedFile(std::move(Path)); };
-    Callbacks.Screenshot = [this] { CaptureViewerScreenshot(); };
-    Callbacks.ToggleRecording = [this] { ToggleViewerRecording(); };
-    Callbacks.TrueColor = [this](bool Enabled) { ApplyTrueColor(Enabled); };
-    Callbacks.SendSas = [this]
+    Callbacks.Details = [this]() -> std::wstring
     {
-        if (!Generation_ || !Service_->Snapshot().Session.SasAvailable)
+        std::scoped_lock Guard(CachedDetailsMutex_);
+        return CachedDetails_;
+    };
+    Callbacks.SendSas = [this]() -> bool
+    {
+        const auto Gen = Generation_.load(std::memory_order_acquire);
+        if (!Gen || !Service_ || !Service_->Snapshot().Session.SasAvailable)
         {
             return false;
         }
-        Service_->SendSas(Generation_);
+        Service_->SendSas(Gen);
         return true;
+    };
+    // 控制中心管理命令投递回主工作区 UI 线程串行执行，彻底消除跨线程竞争与死锁。
+    Callbacks.Closed = [this]
+    {
+        PostWorkspaceTask(
+            [this]
+            {
+                Closing_ = true;
+                if (Service_)
+                {
+                    Service_->Disconnect();
+                }
+            });
+    };
+    Callbacks.QualityProfile = [this](lr::QualityPolicy Policy)
+    {
+        PostWorkspaceTask(
+            [this, Policy]
+            {
+                if (const auto Gen = Generation_.load(std::memory_order_acquire); Gen && Service_)
+                {
+                    Service_->ChangeQuality(lr::AutomaticVideo, Gen, Policy);
+                }
+            });
+    };
+    Callbacks.QuickQuality = [this](std::optional<unsigned> FrameRate, std::optional<unsigned> Bitrate)
+    {
+        PostWorkspaceTask([this, FrameRate, Bitrate] { ApplyQuickQuality(FrameRate, Bitrate); });
+    };
+    Callbacks.ScreenResolution = [this](lr::ScreenSize Size)
+    {
+        PostWorkspaceTask(
+            [this, Size]
+            {
+                const auto Gen = Generation_.load(std::memory_order_acquire);
+                if (!Gen || !Service_)
+                {
+                    return;
+                }
+                const auto Info = Service_->Snapshot().Session;
+                if (Info.Generation != Gen || Info.Phase != lr::Phase::Streaming ||
+                    !Info.VideoTransition.empty())
+                {
+                    return;
+                }
+                const unsigned TargetDisp =
+                    (Viewer_ && Viewer_->ActiveEmbeddedDisplay() != 0) ? Viewer_->ActiveEmbeddedDisplay()
+                                                                       : Info.Display;
+                Service_->SetScreenSize(Size, Gen, TargetDisp);
+            });
+    };
+    Callbacks.ScreenScale = [this](unsigned Percent)
+    {
+        PostWorkspaceTask(
+            [this, Percent]
+            {
+                const auto Gen = Generation_.load(std::memory_order_acquire);
+                if (!Gen || !Service_)
+                {
+                    return;
+                }
+                const auto Info = Service_->Snapshot().Session;
+                const unsigned TargetDisp =
+                    (Viewer_ && Viewer_->ActiveEmbeddedDisplay() != 0) ? Viewer_->ActiveEmbeddedDisplay()
+                                                                       : Info.Display;
+                Service_->SetScreenScale(Percent, Gen, TargetDisp);
+            });
+    };
+    Callbacks.Configure = [this] { PostWorkspaceTask([this] { ShowSessionTool(false); }); };
+    Callbacks.OpenDisplays = [this] { PostWorkspaceTask([this] { ShowSessionTool(true); }); };
+    Callbacks.CreateExtendedDisplay = [this] { PostWorkspaceTask([this] { CreateExtendedDisplayFromViewer(); }); };
+    Callbacks.RemoveExtendedDisplay = [this] { PostWorkspaceTask([this] { RemoveExtendedDisplayFromViewer(); }); };
+    Callbacks.FullscreenChanged = [this](bool Fullscreen)
+    {
+        PostWorkspaceTask(
+            [this, Fullscreen]
+            {
+                if (SessionUi_.LastFullscreen == Fullscreen)
+                {
+                    return;
+                }
+                auto Updated = SessionUi_;
+                Updated.LastFullscreen = Fullscreen;
+                try
+                {
+                    SaveSessionUi(Updated);
+                    SessionUi_ = Updated;
+                }
+                catch (const std::exception&)
+                {
+                    LocalStatus_ = "无法保存上次会话的全屏状态。";
+                }
+            });
+    };
+    Callbacks.Clipboard = [this](bool ReadRemote)
+    {
+        PostWorkspaceTask(
+            [this, ReadRemote]
+            {
+                if (Service_)
+                {
+                    Service_->RequestClipboard(ReadRemote, Generation_.load(std::memory_order_acquire));
+                }
+            });
+    };
+    Callbacks.ClipboardSync = [this](bool Enabled)
+    {
+        PostWorkspaceTask(
+            [this, Enabled]
+            {
+                if (Service_)
+                {
+                    Service_->SyncClipboard(Enabled, Generation_.load(std::memory_order_acquire));
+                }
+            });
+    };
+    Callbacks.MuteAudio = [this](bool Muted)
+    {
+        PostWorkspaceTask(
+            [this, Muted]
+            {
+                if (Service_)
+                {
+                    Service_->MuteSystemAudio(Muted, Generation_.load(std::memory_order_acquire));
+                }
+            });
+    };
+    Callbacks.ToggleVoiceMic = [this](bool Enabled)
+    {
+        PostWorkspaceTask(
+            [this, Enabled]
+            {
+                if (const auto Gen = Generation_.load(std::memory_order_acquire); Gen && Service_)
+                {
+                    Service_->SetVoiceUplinkEnabled(Enabled, Gen);
+                }
+            });
+    };
+    Callbacks.SelectDisplay = [this](unsigned Display)
+    {
+        PostWorkspaceTask([this, Display] { SelectDisplayFromViewer(Display); });
+    };
+    Callbacks.DetachDisplay = [this](unsigned Display)
+    {
+        PostWorkspaceTask([this, Display] { OpenDetachedDisplay(Display); });
+    };
+    Callbacks.PrivacyBlank = [this](bool Enabled)
+    {
+        PostWorkspaceTask(
+            [this, Enabled]
+            {
+                if (const auto Gen = Generation_.load(std::memory_order_acquire); Gen && Service_)
+                {
+                    Service_->SetPrivacyScreen(Enabled, Gen);
+                }
+            });
+    };
+    Callbacks.DropFile = [this](std::filesystem::path Path)
+    {
+        PostWorkspaceTask(
+            [this, Path = std::move(Path)]() mutable { EnqueueDroppedFile(std::move(Path)); });
+    };
+    Callbacks.Screenshot = [this] { PostWorkspaceTask([this] { CaptureViewerScreenshot(); }); };
+    Callbacks.ToggleRecording = [this] { PostWorkspaceTask([this] { ToggleViewerRecording(); }); };
+    Callbacks.TrueColor = [this](bool Enabled)
+    {
+        PostWorkspaceTask([this, Enabled] { ApplyTrueColor(Enabled); });
     };
     Callbacks.Retry = [this]
     {
-        if (Target_ && ViewerEnded_ && !Closing_)
-        {
-            ConnectViewer();
-        }
+        PostWorkspaceTask(
+            [this]
+            {
+                if (Target_ && ViewerEnded_ && !Closing_)
+                {
+                    ConnectViewer();
+                }
+            });
     };
     Callbacks.Files = [this]
     {
-        ShowWorkspace();
-        OpenPanel_ = "files";
-        ++PanelRevision_;
-        Wake_->Post();
+        PostWorkspaceTask(
+            [this]
+            {
+                ShowWorkspace();
+                OpenPanel_ = "files";
+                ++PanelRevision_;
+                Wake_->Post();
+            });
     };
 
     auto Session = std::make_unique<win::SessionWindow>(std::move(Callbacks));
     Session->SetPreferences(SessionUi_);
     Session->SetDarkTheme(DarkMode_);
+    // 在独立高优先级 Win32 UI 线程运行远控会话窗口，彻底脱离 Flutter 主线程卡顿影响。
     Session->Create(L"LanRemote · " + win::Wide(Peer.Name),
-        reinterpret_cast<void*>(GetClassLongPtrW(Window_, GCLP_HICON)));
+        reinterpret_cast<void*>(GetClassLongPtrW(Window_, GCLP_HICON)), true);
     Viewer_ = std::move(Session);
+    RegisterCursorWindow(Viewer_.get());
     ConnectViewer(RequestedAt);
 }
 
@@ -648,6 +650,12 @@ auto WorkspaceBridge::State::UpdateViewer(const win::DesktopState& Current, bool
         {
             ActiveScales = &*Info.ScreenScaleOptions;
         }
+        if (Streaming)
+        {
+            auto Details = BuildSessionDetails();
+            std::scoped_lock DetailsGuard(CachedDetailsMutex_);
+            CachedDetails_ = std::move(Details);
+        }
         Viewer_->Update(Status, Info.Video.Width, Info.Video.Height, Ready, false,
             {Info.ClipboardSupported && !Info.ClipboardPending, Info.AudioShared, Info.AudioMuted,
                 Info.Display, Info.Displays, Info.Generation, Info.File.Available,
@@ -668,6 +676,7 @@ auto WorkspaceBridge::State::UpdateViewer(const win::DesktopState& Current, bool
         DroppedFiles_.clear();
         CloseAllDetachedWindows();
         QualityWindow_.reset();
+        UnregisterCursorWindow(Viewer_.get());
         Viewer_.reset();
         Target_.reset();
         Generation_ = 0;

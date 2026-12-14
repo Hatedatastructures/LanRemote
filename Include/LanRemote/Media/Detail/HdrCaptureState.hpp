@@ -41,20 +41,72 @@ namespace lr::media
         using WgcFrameHandler =
             __FITypedEventHandler_2_Windows__CGraphics__CCapture__CDirect3D11CaptureFramePool_IInspectable;
 
-        /** @brief 将当前采集线程绑定到活动输入桌面，确保 Session 1/UAC 切换后 DXGI 可访问桌面。 */
-        inline auto AttachCurrentThreadToInputDesktop() noexcept
-            -> void
+        struct DesktopSyncResult
         {
+            bool Changed = false;
+            bool Attached = false;
+            bool IsWinlogon = false;
+        };
+
+        /**
+         * @brief 将当前采集线程持久绑定到活动输入桌面（Default/Winlogon），并持有 HDESK 直到切换或退出。
+         * @details 避免 SetThreadDesktop 后立即 CloseDesktop 导致句柄失效，支持 UAC/锁屏桌面毫秒级无感切入。
+         */
+        inline auto AttachCurrentThreadToInputDesktop() noexcept
+            -> DesktopSyncResult
+        {
+            struct DesktopHolder
+            {
+                HDESK Owned = nullptr;
+
+                ~DesktopHolder()
+                {
+                    if (Owned)
+                    {
+                        CloseDesktop(Owned);
+                    }
+                }
+            };
+            thread_local DesktopHolder Holder;
+
+            DesktopSyncResult Result{};
             HDESK Desk = OpenInputDesktop(0, FALSE, GENERIC_ALL);
             if (!Desk)
             {
-                Desk = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS | DESKTOP_SWITCHDESKTOP);
+                Desk = OpenInputDesktop(
+                    0, FALSE, DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS | DESKTOP_SWITCHDESKTOP);
             }
-            if (Desk)
+            if (!Desk)
             {
-                (void)SetThreadDesktop(Desk);
-                CloseDesktop(Desk);
+                return Result;
             }
+            wchar_t InputName[64]{};
+            const bool HasInputName =
+                GetUserObjectInformationW(Desk, UOI_NAME, InputName, sizeof(InputName), nullptr) != FALSE;
+            wchar_t CurrentName[64]{};
+            HDESK Current = GetThreadDesktop(GetCurrentThreadId());
+            const bool HasCurrentName = Current &&
+                GetUserObjectInformationW(Current, UOI_NAME, CurrentName, sizeof(CurrentName), nullptr) != FALSE;
+            Result.IsWinlogon = HasInputName && _wcsicmp(InputName, L"Winlogon") == 0;
+            if (HasInputName && HasCurrentName && _wcsicmp(InputName, CurrentName) == 0)
+            {
+                CloseDesktop(Desk);
+                Result.Attached = true;
+                return Result;
+            }
+            if (!SetThreadDesktop(Desk))
+            {
+                CloseDesktop(Desk);
+                return Result;
+            }
+            if (Holder.Owned && Holder.Owned != Desk)
+            {
+                CloseDesktop(Holder.Owned);
+            }
+            Holder.Owned = Desk;
+            Result.Changed = true;
+            Result.Attached = true;
+            return Result;
         }
 
         /** @brief 校验 COM / WinRT 返回码，失败时抛出 std::system_error。 */
@@ -251,7 +303,7 @@ namespace lr::media
         bool SeededStaticFrame = false;
         std::atomic_bool DownstreamReady{false};
         gulong DownstreamProbeId = 0;
-        bool CursorVisible = true;
+        bool CursorVisible = false;
         bool SwitchDone = false;
         bool SwitchSucceeded = false;
         bool DxgiInitDone = false;

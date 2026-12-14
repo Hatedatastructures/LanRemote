@@ -95,6 +95,26 @@ namespace lr
         PenPressure
     };
 
+    /** @brief 远端操作系统标准硬件光标形状标识（经极速 UDP 通道同步至主控端原生 HCURSOR）。 */
+    enum class CursorShapeId : std::uint8_t
+    {
+        Hidden = 0,
+        Arrow = 1,
+        IBeam = 2,
+        Wait = 3,
+        Cross = 4,
+        SizeNwSe = 5,
+        SizeNeSw = 6,
+        SizeWe = 7,
+        SizeNs = 8,
+        SizeAll = 9,
+        No = 10,
+        Hand = 11,
+        AppStarting = 12,
+        Help = 13,
+        UpArrow = 14
+    };
+
     /** @brief 表示一条待编码或已解码的输入事件。 */
     struct Input
     {

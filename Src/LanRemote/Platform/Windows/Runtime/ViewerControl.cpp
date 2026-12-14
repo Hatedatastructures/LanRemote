@@ -171,6 +171,7 @@ namespace lr::windows
                 auto Inventory = ReadDisplayInventory(SizeReply.Body);
                 if (auto SIt = Attempt.Streams.find(SizeDisp); SIt != Attempt.Streams.end())
                 {
+                    Current->DisplayEndpoints.erase(SizeDisp);
                     co_await runtime::CloseEndpoint(
                         SIt->second.Endpoint, Attempt.Ice.Route == MediaRoute::TurnTls);
                     Attempt.Streams.erase(SIt);
@@ -279,6 +280,10 @@ namespace lr::windows
                     }
                     auto Sender = std::make_shared<media::FastInputSender>(
                         AsyncRuntime::Shared().IoContext(), FastOffer, std::move(HostCands));
+                    if (Options.CursorChanged)
+                    {
+                        Sender->SetCursorCallback(Options.CursorChanged);
+                    }
                     const std::uint16_t LocalUdp = Sender->LocalPort();
                     Current->FastInputSend = Sender;
                     {

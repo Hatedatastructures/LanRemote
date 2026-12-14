@@ -112,6 +112,8 @@ namespace lr::windows
         std::function<void()> ToggleRecording;
         std::function<void(bool)> TrueColor;
         std::function<void(bool)> ToggleVoiceMic;
+        /** @brief 请求立即重绘指定显示器（0 表示主屏）的最近一帧以消除缩放黑边。 */
+        std::function<void(unsigned)> ExposeVideo;
     };
 
     struct SessionMetrics
@@ -167,7 +169,7 @@ namespace lr::windows
         ~SessionWindow();
         SessionWindow(const SessionWindow&) = delete;
         SessionWindow& operator=(const SessionWindow&) = delete;
-        void Create(std::wstring_view Title, void* Icon = nullptr);
+        void Create(std::wstring_view Title, void* Icon = nullptr, bool DedicatedThread = false);
         void Close();
         void Hide();
         void Activate();
@@ -175,6 +177,8 @@ namespace lr::windows
         void SetToolPane(void* Pane, bool RestoreFocus, int PreferredHeight = 492);
         void SetPreferences(SessionPreferences Preferences);
         void SetDarkTheme(bool Dark);
+        /** @brief 线程安全地更新远端操作系统硬件光标形状（低延迟同步至本地 HCURSOR）。 */
+        void SetRemoteCursor(CursorShapeId Shape);
         void Update(std::wstring_view Status, unsigned Width, unsigned Height, bool Ready,
             bool CanRetry = false, const SessionTools& Tools = {});
         [[nodiscard]] void* VideoHandle() const;

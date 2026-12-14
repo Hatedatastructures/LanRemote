@@ -227,27 +227,37 @@ namespace
             REG_SZ, Owner.get(), Size) == ERROR_SUCCESS;
     }
 
+    void EnableTokenPrivilege(HANDLE Token, const wchar_t* PrivilegeName) noexcept
+    {
+        TOKEN_PRIVILEGES Privileges{};
+        if (!LookupPrivilegeValueW(nullptr, PrivilegeName, &Privileges.Privileges[0].Luid))
+            return;
+        Privileges.PrivilegeCount = 1;
+        Privileges.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        AdjustTokenPrivileges(Token, FALSE, &Privileges, 0, nullptr, nullptr);
+    }
+
     Handle DesktopToken(DWORD Session)
     {
         HANDLE Raw = nullptr;
-        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY, &Raw))
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_PRIVILEGES, &Raw))
             return Handle(nullptr, CloseHandle);
         const Handle Current(Raw, CloseHandle);
+        EnableTokenPrivilege(Current.get(), L"SeTcbPrivilege");
+        EnableTokenPrivilege(Current.get(), L"SeAssignPrimaryTokenPrivilege");
+        EnableTokenPrivilege(Current.get(), L"SeIncreaseQuotaPrivilege");
+        EnableTokenPrivilege(Current.get(), L"SeDebugPrivilege");
         if (!DuplicateTokenEx(Current.get(), MAXIMUM_ALLOWED, nullptr, SecurityImpersonation, TokenPrimary,
                 &Raw))
             return Handle(nullptr, CloseHandle);
-        const Handle Token(Raw, CloseHandle);
+        Handle Token(Raw, CloseHandle);
         if (!SetTokenInformation(Token.get(), TokenSessionId, &Session, sizeof(Session)))
             return Handle(nullptr, CloseHandle);
-        // 授予受控会话代理 UIAccess，使 LocalSystem 代理可无阻碍操控管理员窗口、UAC 及安全桌面，
-        // 同时保持普通用户打开的主界面与观看窗口零提权。
+        // 保留完整 LocalSystem 会话令牌并授予 UIAccess，确保接收代理可无阻塞切入 Winlogon 安全桌面
+        // 并直接操控 UAC 弹窗、锁屏与管理员窗口（避免 CreateRestrictedToken 剥离特权导致点不动 UAC）。
         DWORD UiAccess = 1;
         SetTokenInformation(Token.get(), TokenUIAccess, &UiAccess, sizeof(UiAccess));
-        if (!CreateRestrictedToken(Token.get(), DISABLE_MAX_PRIVILEGE, 0, nullptr, 0, nullptr, 0, nullptr,
-                &Raw))
-            return Handle(nullptr, CloseHandle);
-        SetTokenInformation(Raw, TokenUIAccess, &UiAccess, sizeof(UiAccess));
-        return Handle(Raw, CloseHandle);
+        return Token;
     }
 
     auto InvokeSas(HANDLE AgentProcess, DWORD ConsoleSession) -> void

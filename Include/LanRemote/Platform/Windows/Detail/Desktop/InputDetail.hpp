@@ -61,8 +61,21 @@ namespace lr::windows
         Clock::time_point LastDesktopCheck{};
         std::thread Thread;
 
+        // 独立合成指针（触控/手写笔）专用线程：Windows 一旦在线程上调用 InitializeTouchInjection 或
+        // CreateSyntheticPointerDevice，便永久禁止该线程再调用 SetThreadDesktop（ERROR_BUSY），
+        // 隔离到独立线程可确保主键鼠 InputWorker 永不被污染，毫秒切入 Winlogon/UAC 安全桌面。
+        std::mutex PointerMutex;
+        std::condition_variable PointerWake;
+        std::condition_variable PointerDone;
+        std::function<void()> PointerTask;
+        bool PointerPending = false;
+        bool PointerStop = false;
+        std::thread PointerThread;
+
         explicit InputWorker(InputInjector* OwnerPtr);
         ~InputWorker();
+
+        auto RunOnPointerThread(std::function<void()> Fn) -> void;
 
         /**
          * @brief 确保工作线程附着在当前活跃输入桌面（Default 或 Winlogon）。

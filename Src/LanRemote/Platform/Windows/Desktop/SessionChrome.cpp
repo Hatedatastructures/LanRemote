@@ -42,10 +42,10 @@ namespace lr::windows
     auto SessionWindow::State::ApplyCaptionFrame() const
         -> void
     {
-        // Win11 原生透明效果（Mica / Acrylic）要求 DWM 玻璃帧延展至整个客户区（MARGINS{-1}），
-        // 仅顶栏区域在 WM_ERASEBKGND 清为 alpha=0 透出原生材质，视频区仍由子窗口完整覆盖。
+        // 仅将 DWM 透明玻璃帧延展至 34dip 顶栏区域，视频区保持纯不透明：
+        // 既完整保留 Win11 系统原生透明质感，又彻底避免拖拽缩放时对整窗 4K 视频区反复做全屏模糊！
         const MARGINS Margins = IntegratedFrame && !Fullscreen
-            ? (MicaActive ? MARGINS{-1, -1, -1, -1} : MARGINS{0, 0, 1, 0})
+            ? (MicaActive ? MARGINS{0, 0, Scaled(detail::CaptionHeight), 0} : MARGINS{0, 0, 1, 0})
             : MARGINS{0, 0, 0, 0};
         DwmExtendFrameIntoClientArea(Window, &Margins);
     }

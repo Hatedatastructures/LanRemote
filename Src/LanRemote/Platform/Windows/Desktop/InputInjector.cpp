@@ -204,7 +204,7 @@ namespace lr::windows
             };
             if (Worker_)
             {
-                Worker_->Run(CleanupPen);
+                Worker_->RunOnPointerThread(CleanupPen);
             }
             else
             {
@@ -252,7 +252,11 @@ namespace lr::windows
             UpdateDesktop(false);
             return ApplyEventCore(Event, Screen, false, nullptr);
         }
-        if (!Worker_->EnsureAttachedDesktop(false))
+        // 离散输入（点击/键盘/滚轮/文本）每次都实时校验活跃输入桌面，避免 UAC 切入 Winlogon 后
+        // 旧 Default 桌面 SendInput 静默返回 1 导致弹窗完全点不动。
+        const bool IsDiscrete = Event.Kind == InputKind::Button || Event.Kind == InputKind::Key ||
+            Event.Kind == InputKind::Wheel || Event.Kind == InputKind::Text;
+        if (!Worker_->EnsureAttachedDesktop(IsDiscrete))
         {
             return false;
         }
@@ -516,7 +520,16 @@ namespace lr::windows
             return SendInput(2, Events, sizeof(INPUT)) == 2;
         }
         case InputKind::Touch:
+        {
+            if (Worker_)
+            {
+                bool Ok = false;
+                Worker_->RunOnPointerThread(
+                    [&] { Ok = InputWorker::InjectTouch(*this, Event, Screen, IsWinlogon, IntegrityBlocked); });
+                return Ok;
+            }
             return InputWorker::InjectTouch(*this, Event, Screen, IsWinlogon, IntegrityBlocked);
+        }
         case InputKind::PenPressure:
         {
             PenPressure_ = std::min<unsigned>(Event.A, 1024u);
@@ -525,7 +538,16 @@ namespace lr::windows
             return true;
         }
         case InputKind::Pen:
+        {
+            if (Worker_)
+            {
+                bool Ok = false;
+                Worker_->RunOnPointerThread(
+                    [&] { Ok = InputWorker::InjectPen(*this, Event, Screen, IsWinlogon, IntegrityBlocked); });
+                return Ok;
+            }
             return InputWorker::InjectPen(*this, Event, Screen, IsWinlogon, IntegrityBlocked);
+        }
         case InputKind::Release:
         case InputKind::CaptureCursor:
         case InputKind::DisplayTarget:
@@ -556,14 +578,40 @@ namespace lr::windows
         {
             return;
         }
-        const ScopedInputDesktop Desktop(Scope_);
-        if (!Desktop)
+        const bool OnWorkerThread = Worker_ && std::this_thread::get_id() == Worker_->Thread.get_id();
+        auto ReleasePointers = [this](bool DesktopOk)
         {
-            InputWorker::ReleasePointerDevices(*this, false);
-            return;
+            if (Worker_)
+            {
+                Worker_->RunOnPointerThread([this, DesktopOk] { InputWorker::ReleasePointerDevices(*this, DesktopOk); });
+            }
+            else
+            {
+                InputWorker::ReleasePointerDevices(*this, DesktopOk);
+            }
+        };
+        if (OnWorkerThread)
+        {
+            // Worker 线程直接复用自身持久化的桌面附着，严禁创建 ScopedInputDesktop 析构回切桌面导致缓存失步。
+            if (!Worker_->EnsureAttachedDesktop(true))
+            {
+                ReleasePointers(false);
+                return;
+            }
+            UpdateDesktop(Worker_->AttachedWinlogon);
+            ReleasePointers(true);
         }
-        UpdateDesktop(Desktop.Winlogon());
-        InputWorker::ReleasePointerDevices(*this, true);
+        else
+        {
+            const ScopedInputDesktop Desktop(Scope_);
+            if (!Desktop)
+            {
+                ReleasePointers(false);
+                return;
+            }
+            UpdateDesktop(Desktop.Winlogon());
+            ReleasePointers(true);
+        }
         for (unsigned Index = 1; Index < Buttons.size(); ++Index)
         {
             if (Buttons.test(Index) && Inject(ButtonEvent(Index, false)))

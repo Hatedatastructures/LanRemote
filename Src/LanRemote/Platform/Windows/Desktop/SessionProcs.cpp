@@ -108,9 +108,25 @@ namespace lr::windows
     LRESULT CALLBACK SessionWindow::State::RendererProc(HWND Hwnd, UINT Message, WPARAM WParam,
         LPARAM LParam)
     {
+        if (Message == WM_NCCREATE)
+        {
+            const auto* Create = reinterpret_cast<CREATESTRUCTW*>(LParam);
+            SetWindowLongPtrW(Hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(Create->lpCreateParams));
+        }
         if (Message == WM_ERASEBKGND)
         {
             return TRUE;
+        }
+        if (Message == WM_PAINT)
+        {
+            PAINTSTRUCT Ps{};
+            BeginPaint(Hwnd, &Ps);
+            EndPaint(Hwnd, &Ps);
+            if (auto* Self = reinterpret_cast<State*>(GetWindowLongPtrW(Hwnd, GWLP_USERDATA)))
+            {
+                Self->RequestVideoExpose();
+            }
+            return 0;
         }
         return DefWindowProcW(Hwnd, Message, WParam, LParam);
     }
@@ -171,10 +187,16 @@ namespace lr::windows
             }
             break;
         case WM_SETCURSOR:
-            if (LOWORD(LParam) == HTCLIENT && (Self->LastInputTouch || Self->GameMouseLocked) &&
-                !Self->PanelOpen)
+            if (LOWORD(LParam) == HTCLIENT && !Self->PanelOpen && !Self->ExternalPanelOpen)
             {
-                SetCursor(nullptr);
+                if (Self->LastInputTouch || Self->GameMouseLocked)
+                {
+                    SetCursor(nullptr);
+                }
+                else
+                {
+                    SetCursor(Self->ResolveRemoteCursor());
+                }
                 return TRUE;
             }
             break;
@@ -531,6 +553,7 @@ namespace lr::windows
         case WM_EXITSIZEMOVE:
             Self->MovingWindow = false;
             Self->SyncHiddenEmbeddedRendererSizes();
+            Self->RequestVideoExpose();
             if (!Self->PanelOpen && !Self->ExternalPanelOpen)
             {
                 Self->FocusLocal(Self->Surface);
@@ -581,6 +604,15 @@ namespace lr::windows
             return 0;
         case detail::OpenSessionOptionsMessage:
             Self->OpenSessionOptions(static_cast<unsigned>(WParam), static_cast<std::uint64_t>(LParam));
+            return 0;
+        case detail::RemoteCursorMessage:
+            Self->ApplyRemoteCursor(static_cast<CursorShapeId>(WParam));
+            return 0;
+        case detail::UiTaskMessage:
+            Self->DrainUiTasks();
+            return 0;
+        case detail::CoalescedUpdateMessage:
+            Self->DrainPendingUpdate();
             return 0;
         case WM_TIMER:
             if (WParam == detail::CaptionTimer)
@@ -720,6 +752,10 @@ namespace lr::windows
             Self->RequestClose();
             return 0;
         case WM_NCDESTROY:
+            Self->RemoveKeyboardHook();
+            Self->WindowHandle.store(nullptr, std::memory_order_release);
+            Self->SurfaceHandle.store(nullptr, std::memory_order_release);
+            Self->RendererHandle.store(nullptr, std::memory_order_release);
             SetWindowLongPtrW(Hwnd, GWLP_USERDATA, 0);
             Self->MovePosted = false;
             Self->Renderer = nullptr;
@@ -727,6 +763,10 @@ namespace lr::windows
             Self->Surface = nullptr;
             Self->Panel = nullptr;
             Self->Window = nullptr;
+            if (Self->DedicatedThread)
+            {
+                PostQuitMessage(0);
+            }
             break;
         }
         return DefWindowProcW(Hwnd, Message, WParam, LParam);

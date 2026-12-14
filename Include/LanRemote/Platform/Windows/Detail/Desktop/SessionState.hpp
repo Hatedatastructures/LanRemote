@@ -14,14 +14,18 @@
 #include <shellapi.h>
 
 #include <array>
+#include <atomic>
 #include <bitset>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -41,7 +45,9 @@ namespace lr::windows
         // ---- 回调与窗口句柄 ----
         SessionCallbacks Callbacks;
         HWND Window = nullptr;
+        std::atomic<HWND> WindowHandle{nullptr};
         HWND Surface = nullptr;
+        std::atomic<HWND> SurfaceHandle{nullptr};
         HWND Status = nullptr;
         HWND MetricsLabel = nullptr;
         HWND Panel = nullptr;
@@ -50,10 +56,37 @@ namespace lr::windows
         HWND ModeScrollView = nullptr;
         HWND MenuButton = nullptr;
         HWND Renderer = nullptr;
+        std::atomic<HWND> RendererHandle{nullptr};
         HWND ToolPane = nullptr;
         std::map<unsigned, HWND> EmbeddedRenderers;
         std::map<unsigned, std::pair<unsigned, unsigned>> EmbeddedSizes;
         unsigned ActiveEmbeddedDisplay = 0;
+        std::atomic<unsigned> ActiveEmbeddedDisplayAtomic{0};
+        int LastCaptionWidth = 0;
+
+        // ---- 独立 Win32 UI 线程与跨线程合并投递状态（SessionThread.cpp） ----
+        struct PendingUpdatePayload
+        {
+            std::wstring Status;
+            unsigned Width = 0;
+            unsigned Height = 0;
+            bool Ready = false;
+            bool CanRetry = false;
+            SessionTools Tools{};
+            std::vector<DisplayMode> DisplaysCopy;
+            std::vector<unsigned> DetachedCopy;
+            std::optional<ScreenModes> ModesCopy;
+            std::optional<ScreenScales> ScalesCopy;
+        };
+
+        bool DedicatedThread = false;
+        std::atomic<DWORD> UiThreadId{0};
+        std::thread UiThread;
+        std::mutex UiTaskMutex;
+        std::deque<std::function<void()>> UiTasks;
+        std::mutex PendingUpdateMutex;
+        std::optional<PendingUpdatePayload> PendingUpdate;
+        bool UpdatePosted = false;
         int ToolPaneHeight = 492;
         std::array<HWND, detail::CaptionHits.size()> CaptionButtons{};
         std::array<HWND, MaxSessionDisplays> TabButtons{};
@@ -99,6 +132,8 @@ namespace lr::windows
         bool InputTouched = false;
         std::bitset<6> Captured;
         std::bitset<256> PressedKeys;
+        std::bitset<256> SwallowedHookKeys;
+        CursorShapeId RemoteCursor = CursorShapeId::Arrow;
 
         // ---- 布局与 1/2/3 级菜单状态 ----
         WINDOWPLACEMENT Placement{};
@@ -371,6 +406,10 @@ namespace lr::windows
             -> void;
         auto SetPointerMode(bool TouchInput)
             -> void;
+        [[nodiscard]] auto ResolveRemoteCursor() const
+            -> HCURSOR;
+        auto ApplyRemoteCursor(CursorShapeId Shape)
+            -> void;
         auto SetGameMouseLock(bool Locked)
             -> void;
         auto Release(bool NotifyPeer = true)
@@ -417,6 +456,11 @@ namespace lr::windows
             -> void;
         auto HandleControlKeyDown(HWND Target, WPARAM WParam)
             -> bool;
+        auto InstallKeyboardHook()
+            -> void;
+        auto RemoveKeyboardHook()
+            -> void;
+        static LRESULT CALLBACK LowLevelKeyboardProc(int Code, WPARAM WParam, LPARAM LParam);
 
         // ---- 控件命令、列表数据与诊断报告（SessionCommands.cpp） ----
         auto ChooseDisplay(unsigned Id)
@@ -454,12 +498,42 @@ namespace lr::windows
         auto Command(unsigned Id)
             -> void;
 
-        // ---- 窗口类注册与控件构造辅助（SessionWindow.cpp） ----
+        // ---- 窗口类注册、独立 UI 线程与控件构造辅助（SessionWindow.cpp / SessionThread.cpp） ----
         static auto RegisterWindowClasses(HINSTANCE Instance)
             -> void;
         [[nodiscard]] auto CreateSubclassedButton(const wchar_t* Label, unsigned Id,
             HWND Parent = nullptr)
             -> HWND;
+        [[nodiscard]] auto OnUiThread() const noexcept
+            -> bool;
+        auto PostUiTask(std::function<void()> Task)
+            -> bool;
+        auto InvokeSyncOnUiThread(std::function<void()> Task)
+            -> void;
+        auto DrainUiTasks()
+            -> void;
+        auto EnqueueCoalescedUpdate(std::wstring_view Status, unsigned Width, unsigned Height, bool Ready,
+            bool CanRetry, const SessionTools& Tools)
+            -> void;
+        auto DrainPendingUpdate()
+            -> void;
+        auto ApplyUpdate(std::wstring_view Status, unsigned Width, unsigned Height, bool Ready,
+            bool CanRetry, const SessionTools& Tools)
+            -> void;
+        auto CreateOnCurrentThread(std::wstring_view Title, void* Icon)
+            -> void;
+        auto DestroyOnCurrentThread()
+            -> void;
+        auto RequestVideoExpose() const
+            -> void;
+        [[nodiscard]] auto EnsureEmbeddedRenderOnUi(unsigned TargetId)
+            -> void*;
+        auto ShowEmbeddedRenderOnUi(unsigned TargetId)
+            -> void;
+        auto HideEmbeddedRenderOnUi(unsigned TargetId)
+            -> void;
+        auto RemoveEmbeddedRenderOnUi(unsigned TargetId)
+            -> void;
 
         // ---- Win32 窗口过程与子类化过程（SessionProcs.cpp） ----
         static LRESULT CALLBACK ControlProc(HWND Target, UINT Message, WPARAM WParam, LPARAM LParam,

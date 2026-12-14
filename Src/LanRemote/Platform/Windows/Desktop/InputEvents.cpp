@@ -12,9 +12,40 @@
 #include <iterator>
 #include <optional>
 #include <ranges>
+#include <vector>
 
 namespace lr::windows
 {
+    namespace
+    {
+        thread_local HHOOK ThreadKeyboardHook = nullptr;
+        thread_local std::vector<void*> ThreadHookSessions;
+
+        [[nodiscard]] auto ResolveHookScanAndExtended(const KBDLLHOOKSTRUCT& Kbd) noexcept
+            -> std::pair<std::uint16_t, bool>
+        {
+            const DWORD Vk = Kbd.vkCode;
+            if (Vk == VK_LWIN)
+            {
+                return {0x5Bu, true};
+            }
+            if (Vk == VK_RWIN)
+            {
+                return {0x5Cu, true};
+            }
+            if (Vk == VK_SNAPSHOT)
+            {
+                return {0x37u, true};
+            }
+            std::uint16_t Scan = static_cast<std::uint16_t>(Kbd.scanCode & 0x7Fu);
+            const bool Extended = (Kbd.flags & LLKHF_EXTENDED) != 0;
+            if (Scan == 0)
+            {
+                Scan = static_cast<std::uint16_t>(MapVirtualKeyW(Vk, MAPVK_VK_TO_VSC) & 0x7Fu);
+            }
+            return {Scan, Extended};
+        }
+    } // namespace
     auto SessionWindow::State::TouchMouseMessage()
         -> bool
     {
@@ -522,5 +553,137 @@ namespace lr::windows
             return true;
         }
         return false;
+    }
+
+    auto SessionWindow::State::InstallKeyboardHook()
+        -> void
+    {
+        if (std::ranges::find(ThreadHookSessions, this) == ThreadHookSessions.end())
+        {
+            ThreadHookSessions.push_back(this);
+        }
+        if (!ThreadKeyboardHook)
+        {
+            ThreadKeyboardHook = SetWindowsHookExW(
+                WH_KEYBOARD_LL, LowLevelKeyboardProc, GetModuleHandleW(nullptr), 0);
+        }
+    }
+
+    auto SessionWindow::State::RemoveKeyboardHook()
+        -> void
+    {
+        std::erase(ThreadHookSessions, this);
+        SwallowedHookKeys.reset();
+        if (ThreadHookSessions.empty() && ThreadKeyboardHook)
+        {
+            UnhookWindowsHookEx(ThreadKeyboardHook);
+            ThreadKeyboardHook = nullptr;
+        }
+    }
+
+    LRESULT CALLBACK SessionWindow::State::LowLevelKeyboardProc(int Code, WPARAM WParam, LPARAM LParam)
+    {
+        if (Code != HC_ACTION || !LParam)
+        {
+            return CallNextHookEx(nullptr, Code, WParam, LParam);
+        }
+        const auto& Kbd = *reinterpret_cast<const KBDLLHOOKSTRUCT*>(LParam);
+        if ((Kbd.flags & LLKHF_INJECTED) != 0)
+        {
+            return CallNextHookEx(nullptr, Code, WParam, LParam);
+        }
+        const bool Down = WParam == WM_KEYDOWN || WParam == WM_SYSKEYDOWN;
+        const bool Up = WParam == WM_KEYUP || WParam == WM_SYSKEYUP;
+        if (!Down && !Up)
+        {
+            return CallNextHookEx(nullptr, Code, WParam, LParam);
+        }
+        const DWORD Vk = Kbd.vkCode;
+        if (Vk >= 256)
+        {
+            return CallNextHookEx(nullptr, Code, WParam, LParam);
+        }
+
+        const HWND Foreground = GetForegroundWindow();
+        State* Active = nullptr;
+        for (void* RawCandidate : ThreadHookSessions)
+        {
+            auto* Candidate = static_cast<State*>(RawCandidate);
+            if (Candidate && Candidate->Window && Candidate->Window == Foreground &&
+                Candidate->SurfaceFocused())
+            {
+                Active = Candidate;
+                break;
+            }
+        }
+
+        if (Up)
+        {
+            for (void* RawSession : ThreadHookSessions)
+            {
+                auto* Session = static_cast<State*>(RawSession);
+                if (!Session || !Session->SwallowedHookKeys.test(Vk))
+                {
+                    continue;
+                }
+                const auto Lifetime = Session->shared_from_this();
+                Session->SwallowedHookKeys.reset(Vk);
+                if (Session == Active)
+                {
+                    const auto [Scan, Extended] = ResolveHookScanAndExtended(Kbd);
+                    if (Scan != 0)
+                    {
+                        const auto Index = Scan + (Extended ? 128 : 0);
+                        Session->PressedKeys.reset(Index);
+                        Session->SendOrdered({InputKind::Key, Scan,
+                            static_cast<std::uint16_t>(Extended ? 2 : 0)});
+                    }
+                }
+                return 1;
+            }
+            return CallNextHookEx(nullptr, Code, WParam, LParam);
+        }
+
+        if (!Active)
+        {
+            return CallNextHookEx(nullptr, Code, WParam, LParam);
+        }
+
+        const bool CtrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+        const bool AltDown =
+            ((Kbd.flags & LLKHF_ALTDOWN) != 0) || ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0);
+
+        // 本地远控控制快捷键始终交由本机 SessionWindow 处理，绝不拦截。
+        if (Vk == VK_F11 ||
+            (CtrlDown && AltDown &&
+                (Vk == VK_HOME || Vk == VK_END || Vk == 'M' || Vk == 'F' || Vk == VK_LEFT ||
+                    Vk == VK_RIGHT || Vk == VK_DELETE)))
+        {
+            return CallNextHookEx(nullptr, Code, WParam, LParam);
+        }
+
+        // 拦截本机会被 Windows Shell 抢走的系统快捷键，原样透传到远端被控电脑。
+        const bool IsWinKey = (Vk == VK_LWIN || Vk == VK_RWIN);
+        const bool IsAltSystem =
+            AltDown && (Vk == VK_TAB || Vk == VK_ESCAPE || Vk == VK_SPACE || Vk == VK_F4);
+        const bool IsCtrlSystem = CtrlDown && Vk == VK_ESCAPE;
+        const bool IsPrintScreen = (Vk == VK_SNAPSHOT);
+        if (!IsWinKey && !IsAltSystem && !IsCtrlSystem && !IsPrintScreen)
+        {
+            return CallNextHookEx(nullptr, Code, WParam, LParam);
+        }
+
+        const auto Lifetime = Active->shared_from_this();
+        const auto [Scan, Extended] = ResolveHookScanAndExtended(Kbd);
+        const bool AlreadyDown = Active->SwallowedHookKeys.test(Vk);
+        Active->SwallowedHookKeys.set(Vk);
+        if (Scan != 0 && (!AlreadyDown || !IsWinKey))
+        {
+            const auto Index = Scan + (Extended ? 128 : 0);
+            Active->PressedKeys.set(Index, true);
+            Active->SendOrdered(
+                {InputKind::Key, Scan, static_cast<std::uint16_t>(1 | (Extended ? 2 : 0))});
+        }
+        return 1;
     }
 } // namespace lr::windows

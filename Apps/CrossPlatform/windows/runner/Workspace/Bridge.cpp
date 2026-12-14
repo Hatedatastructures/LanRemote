@@ -74,6 +74,7 @@ WorkspaceBridge::State::State(flutter::BinaryMessenger* Messenger, HWND Hwnd, bo
 WorkspaceBridge::State::~State()
 {
     Closing_ = true;
+    Alive_->store(false, std::memory_order_release);
     QualityWindow_.reset();
     Wake_->Stop();
     Events_.SetStreamHandler(nullptr);
@@ -102,11 +103,20 @@ WorkspaceBridge::State::~State()
         }
     }
     MediaWarmup_ = {};
-    Discovery_.reset();
-    Service_.reset();
+    // 先关闭并汇合所有独立 UI 线程的会话窗口，再销毁 Service_，彻底杜绝跨线程输入/重绘回调悬空指针。
+    {
+        std::scoped_lock Guard(CursorWindowsMutex_);
+        CursorWindows_.clear();
+    }
     DetachedWindows_.clear();
     ClosingDetachedWindows_.clear();
     Viewer_.reset();
+    {
+        std::scoped_lock Guard(WorkspaceTaskMutex_);
+        WorkspaceTasks_.clear();
+    }
+    Discovery_.reset();
+    Service_.reset();
 }
 
 auto WorkspaceBridge::State::LoadPersistedSettings()
@@ -258,6 +268,7 @@ auto WorkspaceBridge::State::Initialize()
         }
     };
     Options.StateChanged = Notify;
+    Options.CursorChanged = [this](lr::CursorShapeId Shape) { DispatchRemoteCursor(Shape); };
     auto DiscoveryService = std::make_unique<win::DiscoveryService>(Notify);
     auto DesktopService = std::make_unique<win::DesktopService>(Profile_, Machine_, Options);
     Discovery_ = std::move(DiscoveryService);
@@ -636,6 +647,11 @@ void WorkspaceBridge::HandleMessage(UINT Message, WPARAM Parameter, LPARAM Value
         if (Message == workspace::OpenFilePicker)
         {
             Implementation->OpenPendingFilePicker();
+            return;
+        }
+        if (Message == workspace::RunWorkspaceTask)
+        {
+            Implementation->DrainWorkspaceTasks();
             return;
         }
         if (Message == workspace::WorkspaceChanged)

@@ -243,21 +243,73 @@ namespace lr::windows
         {
             Thread.join();
         }
+        {
+            std::scoped_lock PtrLock(PointerMutex);
+            PointerStop = true;
+        }
+        PointerWake.notify_one();
+        if (PointerThread.joinable())
+        {
+            PointerThread.join();
+        }
+    }
+
+    auto InputInjector::InputWorker::RunOnPointerThread(std::function<void()> Fn)
+        -> void
+    {
+        std::unique_lock Lock(PointerMutex);
+        if (PointerStop)
+        {
+            return;
+        }
+        if (!PointerThread.joinable())
+        {
+            PointerThread = std::thread(
+                [this]
+                {
+                    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+                    std::unique_lock PtrLock(PointerMutex);
+                    for (;;)
+                    {
+                        PointerWake.wait(PtrLock, [this] { return PointerStop || PointerPending; });
+                        if (PointerStop && !PointerPending)
+                        {
+                            break;
+                        }
+                        auto Task = std::move(PointerTask);
+                        PtrLock.unlock();
+                        if (Task)
+                        {
+                            Task();
+                        }
+                        PtrLock.lock();
+                        PointerPending = false;
+                        PointerDone.notify_one();
+                    }
+                });
+        }
+        PointerTask = std::move(Fn);
+        PointerPending = true;
+        PointerWake.notify_one();
+        PointerDone.wait(Lock, [this] { return !PointerPending; });
     }
 
     auto InputInjector::InputWorker::EnsureAttachedDesktop(bool ForceRefresh)
         -> bool
     {
         const auto Now = Clock::now();
-        if (!ForceRefresh && AttachedDesktop && Now - LastDesktopCheck < std::chrono::milliseconds(1000))
+        // 高频移动事件仅缓存 30ms，离散点击/按键传入 ForceRefresh=true 立即核对输入桌面，
+        // 消除 UAC 弹出后长达 1000ms 停留在旧 Default 桌面导致 SendInput 静默落空的缺陷。
+        if (!ForceRefresh && AttachedDesktop && Now - LastDesktopCheck < std::chrono::milliseconds(30))
         {
             return true;
         }
         LastDesktopCheck = Now;
-        HDESK InputDesk = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS);
+        HDESK InputDesk = OpenInputDesktop(0, FALSE, GENERIC_ALL);
         if (!InputDesk)
         {
-            InputDesk = OpenInputDesktop(0, FALSE, GENERIC_ALL);
+            InputDesk = OpenInputDesktop(
+                0, FALSE, DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS | DESKTOP_SWITCHDESKTOP);
         }
         if (!InputDesk)
         {
@@ -276,27 +328,35 @@ namespace lr::windows
             return false;
         }
         const bool IsWinlogon = DeskName == L"Winlogon";
-        if (!AttachedDesktop || ForceRefresh || AttachedWinlogon != IsWinlogon)
+        HDESK Cur = GetThreadDesktop(GetCurrentThreadId());
+        wchar_t CurName[32]{};
+        const bool AlreadySame = Cur &&
+            GetUserObjectInformationW(Cur, UOI_NAME, CurName, sizeof(CurName), nullptr) != FALSE &&
+            std::wstring_view(CurName) == DeskName;
+        if (AlreadySame)
         {
-            HDESK Cur = GetThreadDesktop(GetCurrentThreadId());
-            wchar_t CurName[32]{};
-            const bool AlreadySame = Cur &&
-                GetUserObjectInformationW(Cur, UOI_NAME, CurName, sizeof(CurName), nullptr) != FALSE &&
-                std::wstring_view(CurName) == DeskName;
-            if (!AlreadySame && !SetThreadDesktop(InputDesk))
+            AttachedWinlogon = IsWinlogon;
+            if (!AttachedDesktop)
+            {
+                AttachedDesktop = InputDesk;
+            }
+            else
             {
                 CloseDesktop(InputDesk);
-                return false;
             }
-            if (AttachedDesktop)
-            {
-                CloseDesktop(AttachedDesktop);
-            }
-            AttachedDesktop = InputDesk;
-            AttachedWinlogon = IsWinlogon;
             return true;
         }
-        CloseDesktop(InputDesk);
+        if (!SetThreadDesktop(InputDesk))
+        {
+            CloseDesktop(InputDesk);
+            return false;
+        }
+        if (AttachedDesktop && AttachedDesktop != InputDesk)
+        {
+            CloseDesktop(AttachedDesktop);
+        }
+        AttachedDesktop = InputDesk;
+        AttachedWinlogon = IsWinlogon;
         return true;
     }
 

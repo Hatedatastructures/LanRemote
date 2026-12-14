@@ -25,6 +25,7 @@
 #include <future>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -39,6 +40,7 @@ namespace workspace
 
     inline constexpr UINT WorkspaceChanged = WM_APP + 0x152;
     inline constexpr UINT OpenFilePicker = WM_APP + 0x153;
+    inline constexpr UINT RunWorkspaceTask = WM_APP + 0x154;
     inline constexpr UINT_PTR DiscoveryTimer = 0x4c52;
     inline constexpr UINT_PTR PairingCountdown = 0x4c53;
     inline constexpr UINT_PTR ConnectionDeadline = 0x4c54;
@@ -273,6 +275,16 @@ struct WorkspaceBridge::State
         -> void;
     auto ApplyTrueColor(bool Enabled)
         -> void;
+    auto RegisterCursorWindow(lr::windows::SessionWindow* Target)
+        -> void;
+    auto UnregisterCursorWindow(lr::windows::SessionWindow* Target)
+        -> void;
+    auto DispatchRemoteCursor(lr::CursorShapeId Shape)
+        -> void;
+    auto PostWorkspaceTask(std::function<void()> Task)
+        -> void;
+    auto DrainWorkspaceTasks()
+        -> void;
 
     // --- 多显示器内嵌切换、扩展虚拟屏与独立副窗 (MultiDisplay.cpp) ---
     [[nodiscard]] auto ResolveLocalRefresh()
@@ -339,6 +351,13 @@ struct WorkspaceBridge::State
     std::unique_ptr<lr::windows::DesktopService> Service_;
 
     // --- 会话窗口与多显示器状态 ---
+    std::shared_ptr<std::atomic_bool> Alive_ = std::make_shared<std::atomic_bool>(true);
+    std::mutex WorkspaceTaskMutex_;
+    std::deque<std::function<void()>> WorkspaceTasks_;
+    mutable std::mutex CachedDetailsMutex_;
+    std::wstring CachedDetails_;
+    std::mutex CursorWindowsMutex_;
+    std::vector<lr::windows::SessionWindow*> CursorWindows_;
     std::unique_ptr<lr::windows::SessionWindow> Viewer_;
     std::map<unsigned, std::unique_ptr<lr::windows::SessionWindow>> DetachedWindows_;
     std::map<unsigned, std::unique_ptr<lr::windows::SessionWindow>> ClosingDetachedWindows_;
@@ -385,7 +404,7 @@ struct WorkspaceBridge::State
     std::string LocalStatus_;
     std::string OpenPanel_;
     std::int64_t PanelRevision_ = 0;
-    std::uint64_t Generation_ = 0;
+    std::atomic<std::uint64_t> Generation_{0};
     std::uint64_t PickerGeneration_ = 0;
     std::uint64_t ClipboardRevision_ = 0;
     std::wstring ClipboardNotice_;

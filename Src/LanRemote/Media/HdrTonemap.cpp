@@ -437,7 +437,13 @@ float4 sdr(Vertex input) : SV_TARGET {
         std::vector<std::uint32_t> FallbackPixels;
         const void* PixelSrc = nullptr;
 
-        HDC ScreenDc = GetDC(nullptr);
+        // 切入 Winlogon 安全桌面时不调用 GetDC(nullptr)（GDI 对象绑定会污染线程导致后续 SetThreadDesktop 返回 ERROR_BUSY）。
+        wchar_t CurDesk[32]{};
+        HDESK ThreadDesk = GetThreadDesktop(GetCurrentThreadId());
+        const bool OnWinlogon = ThreadDesk &&
+            GetUserObjectInformationW(ThreadDesk, UOI_NAME, CurDesk, sizeof(CurDesk), nullptr) != FALSE &&
+            _wcsicmp(CurDesk, L"Winlogon") == 0;
+        HDC ScreenDc = OnWinlogon ? nullptr : GetDC(nullptr);
         HDC MemDc = ScreenDc ? CreateCompatibleDC(ScreenDc) : nullptr;
         BITMAPINFO Bmi{};
         Bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);

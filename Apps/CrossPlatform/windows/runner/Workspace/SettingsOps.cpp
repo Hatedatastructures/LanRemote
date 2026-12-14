@@ -498,7 +498,7 @@ auto WorkspaceBridge::State::ConfigureQuality(const workspace::Map& Args)
         }
         const auto Selected = workspace::Provided(Args, "generation")
             ? static_cast<std::uint64_t>(workspace::Integer(Args, "generation"))
-            : Generation_;
+            : Generation_.load(std::memory_order_acquire);
         static_cast<void>(RequireStreaming(Selected));
         const auto Info = Service_->Snapshot().Session;
         if (!Info.VideoTransition.empty())

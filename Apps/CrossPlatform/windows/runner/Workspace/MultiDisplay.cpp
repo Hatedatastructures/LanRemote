@@ -189,74 +189,134 @@ auto WorkspaceBridge::State::OpenDetachedDisplay(unsigned DisplayId)
     win::SessionCallbacks SubCb;
     SubCb.Input = [this, DisplayId](lr::Input Input)
     {
-        if (Generation_)
+        if (const auto Gen = Generation_.load(std::memory_order_acquire); Gen && Service_)
         {
-            Service_->SendInputEvent(Input, Generation_, DisplayId);
+            Service_->SendInputEvent(Input, Gen, DisplayId);
+        }
+    };
+    SubCb.ExposeVideo = [this, DisplayId](unsigned)
+    {
+        if (const auto Gen = Generation_.load(std::memory_order_acquire); Gen && Service_)
+        {
+            Service_->ExposeVideo(Gen, DisplayId);
         }
     };
     SubCb.ScreenResolution = [this, DisplayId](lr::ScreenSize Size)
     {
-        if (!Generation_)
-        {
-            return;
-        }
-        const auto Cur = Service_->Snapshot().Session;
-        if (Cur.Generation != Generation_ || Cur.Phase != lr::Phase::Streaming ||
-            !Cur.VideoTransition.empty())
-        {
-            return;
-        }
-        Service_->SetScreenSize(Size, Generation_, DisplayId);
+        PostWorkspaceTask(
+            [this, DisplayId, Size]
+            {
+                const auto Gen = Generation_.load(std::memory_order_acquire);
+                if (!Gen || !Service_)
+                {
+                    return;
+                }
+                const auto Cur = Service_->Snapshot().Session;
+                if (Cur.Generation != Gen || Cur.Phase != lr::Phase::Streaming ||
+                    !Cur.VideoTransition.empty())
+                {
+                    return;
+                }
+                Service_->SetScreenSize(Size, Gen, DisplayId);
+            });
     };
     SubCb.ScreenScale = [this, DisplayId](unsigned Percent)
     {
-        if (Generation_)
-        {
-            Service_->SetScreenScale(Percent, Generation_, DisplayId);
-        }
+        PostWorkspaceTask(
+            [this, DisplayId, Percent]
+            {
+                if (const auto Gen = Generation_.load(std::memory_order_acquire); Gen && Service_)
+                {
+                    Service_->SetScreenScale(Percent, Gen, DisplayId);
+                }
+            });
     };
     SubCb.QuickQuality = [this](std::optional<unsigned> FrameRate, std::optional<unsigned> Bitrate)
     {
-        ApplyQuickQuality(FrameRate, Bitrate);
+        PostWorkspaceTask([this, FrameRate, Bitrate] { ApplyQuickQuality(FrameRate, Bitrate); });
     };
-    SubCb.MuteAudio = [this](bool Muted) { Service_->MuteSystemAudio(Muted, Generation_); };
-    SubCb.Clipboard = [this](bool ReadRemote) { Service_->RequestClipboard(ReadRemote, Generation_); };
-    SubCb.ClipboardSync = [this](bool Enabled) { Service_->SyncClipboard(Enabled, Generation_); };
+    SubCb.MuteAudio = [this](bool Muted)
+    {
+        PostWorkspaceTask(
+            [this, Muted]
+            {
+                if (Service_)
+                {
+                    Service_->MuteSystemAudio(Muted, Generation_.load(std::memory_order_acquire));
+                }
+            });
+    };
+    SubCb.Clipboard = [this](bool ReadRemote)
+    {
+        PostWorkspaceTask(
+            [this, ReadRemote]
+            {
+                if (Service_)
+                {
+                    Service_->RequestClipboard(ReadRemote, Generation_.load(std::memory_order_acquire));
+                }
+            });
+    };
+    SubCb.ClipboardSync = [this](bool Enabled)
+    {
+        PostWorkspaceTask(
+            [this, Enabled]
+            {
+                if (Service_)
+                {
+                    Service_->SyncClipboard(Enabled, Generation_.load(std::memory_order_acquire));
+                }
+            });
+    };
     SubCb.PrivacyBlank = [this](bool Enabled)
     {
-        if (Generation_)
-        {
-            Service_->SetPrivacyScreen(Enabled, Generation_);
-        }
+        PostWorkspaceTask(
+            [this, Enabled]
+            {
+                if (const auto Gen = Generation_.load(std::memory_order_acquire); Gen && Service_)
+                {
+                    Service_->SetPrivacyScreen(Enabled, Gen);
+                }
+            });
     };
-    SubCb.RemoveExtendedDisplay = [this] { RemoveExtendedDisplayFromViewer(); };
+    SubCb.RemoveExtendedDisplay = [this] { PostWorkspaceTask([this] { RemoveExtendedDisplayFromViewer(); }); };
     SubCb.Closed = [this, DisplayId]
     {
-        if (Service_)
-        {
-            Service_->CloseDisplayStream(DisplayId);
-        }
-        if (const auto It = DetachedWindows_.find(DisplayId); It != DetachedWindows_.end())
-        {
-            if (It->second)
+        PostWorkspaceTask(
+            [this, DisplayId]
             {
-                It->second->Hide();
-            }
-            ClosingDetachedWindows_[DisplayId] = std::move(It->second);
-            DetachedWindows_.erase(It);
-        }
-        Wake_->Post();
+                if (Service_)
+                {
+                    Service_->CloseDisplayStream(DisplayId);
+                }
+                if (const auto It = DetachedWindows_.find(DisplayId); It != DetachedWindows_.end())
+                {
+                    if (It->second)
+                    {
+                        It->second->Hide();
+                    }
+                    ClosingDetachedWindows_[DisplayId] = std::move(It->second);
+                    DetachedWindows_.erase(It);
+                }
+                Wake_->Post();
+            });
     };
-    SubCb.DropFile = [this](std::filesystem::path Path) { EnqueueDroppedFile(std::move(Path)); };
+    SubCb.DropFile = [this](std::filesystem::path Path)
+    {
+        PostWorkspaceTask(
+            [this, Path = std::move(Path)]() mutable { EnqueueDroppedFile(std::move(Path)); });
+    };
 
     auto Sub = std::make_unique<win::SessionWindow>(std::move(SubCb));
     Sub->SetPreferences(SessionUi_);
     Sub->SetDarkTheme(DarkMode_);
     Sub->Create(L"LanRemote · " + win::Wide(Target_->Name) + L" · 独立屏幕 " + std::to_wstring(DisplayId),
-        reinterpret_cast<void*>(GetClassLongPtrW(Window_, GCLP_HICON)));
+        reinterpret_cast<void*>(GetClassLongPtrW(Window_, GCLP_HICON)), true);
     Sub->Update(L"正在打开独立屏幕…", 0, 0, false);
     void* Render = Sub->RenderHandle();
+    auto* SubPtr = Sub.get();
     DetachedWindows_.emplace(DisplayId, std::move(Sub));
+    RegisterCursorWindow(SubPtr);
     Service_->OpenDisplayStream(DisplayId, Render, Generation_);
     Service_->SetDisplayStreamFps(DisplayId, 0, Generation_);
     Service_->RequestDisplayScreenOptions(DisplayId, Generation_);
@@ -297,6 +357,7 @@ auto WorkspaceBridge::State::CloseAllDetachedWindows()
         }
         if (Sub)
         {
+            UnregisterCursorWindow(Sub.get());
             Sub->Close();
         }
     }
@@ -306,6 +367,7 @@ auto WorkspaceBridge::State::CloseAllDetachedWindows()
         static_cast<void>(Id);
         if (Sub)
         {
+            UnregisterCursorWindow(Sub.get());
             Sub->Close();
         }
     }
@@ -430,6 +492,7 @@ auto WorkspaceBridge::State::SyncDetachedWindows(const win::SessionInfo& Info)
         {
             if (It->second)
             {
+                UnregisterCursorWindow(It->second.get());
                 It->second->Close();
             }
             It = ClosingDetachedWindows_.erase(It);
@@ -528,6 +591,7 @@ auto WorkspaceBridge::State::SyncDetachedWindows(const win::SessionInfo& Info)
             {
                 if (It->second)
                 {
+                    UnregisterCursorWindow(It->second.get());
                     It->second->Close();
                 }
             }

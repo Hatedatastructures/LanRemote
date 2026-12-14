@@ -145,14 +145,26 @@ namespace lr::windows
             {
                 (void)runtime::RefreshCaptureDisplay(Screen, Options.TestHdr);
             }
-            else if (!UserDesktopActive() || !runtime::RefreshCaptureDisplay(Screen, Options.TestHdr))
+            else if (!UserDesktopActive())
             {
-                AllowRetry = false;
-                Current->Permit->Disable();
-                Privacy_.EndSession();
-                Status = "the desktop was locked or the primary monitor changed";
-                co_await Wire->Write(Kind::Close, {}, std::chrono::seconds(1));
-                break;
+                if (!Current->Info.InputCovered)
+                {
+                    Current->Permit->Disable();
+                    Current->Info.InputCovered = true;
+                    Status = "被控端正在显示 UAC 安全桌面或锁屏（安装服务版后可直接操作）";
+                    Update();
+                }
+            }
+            else
+            {
+                if (Current->Info.InputCovered)
+                {
+                    Current->Info.InputCovered = false;
+                    Current->Permit->Enable(Screen.Bounds);
+                    Status.clear();
+                    Update();
+                }
+                (void)runtime::RefreshCaptureDisplay(Screen, Options.TestHdr);
             }
             if (Control.Kind == Kind::PrivacyControl && Control.Body.size() == 1)
             {

@@ -87,12 +87,12 @@ namespace lr::windows
         Close();
     }
 
-    auto SessionWindow::Create(std::wstring_view Title, void* Icon)
+    auto SessionWindow::State::CreateOnCurrentThread(std::wstring_view Title, void* Icon)
         -> void
     {
         const auto Instance = GetModuleHandleW(nullptr);
         State::RegisterWindowClasses(Instance);
-        auto& Self = *Implementation;
+        auto& Self = *this;
         const auto Name = std::wstring(Title);
         constexpr std::wstring_view Prefix = L"LanRemote · ";
         const auto DeviceTitle = Title.starts_with(Prefix) ? Title.substr(Prefix.size()) : Title;
@@ -105,6 +105,8 @@ namespace lr::windows
         {
             throw std::runtime_error("cannot create session window");
         }
+        Self.WindowHandle.store(Self.Window, std::memory_order_release);
+        Self.InstallKeyboardHook();
         Self.RefreshCachedDpi();
         if (Self.Callbacks.DropFile)
         {
@@ -123,11 +125,13 @@ namespace lr::windows
         {
             throw std::runtime_error("cannot create video surface");
         }
+        Self.SurfaceHandle.store(Self.Surface, std::memory_order_release);
         State::DisableSurfaceIme(Self.Surface);
         // 渲染子窗口保持禁用状态，确保视频接收端重建子窗口时不影响输入命中测试。
         Self.Renderer = CreateWindowExW(0, detail::RendererClass, nullptr,
             WS_CHILD | WS_VISIBLE | WS_DISABLED | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 1, 1,
-            Self.Surface, nullptr, Instance, nullptr);
+            Self.Surface, nullptr, Instance, &Self);
+        Self.RendererHandle.store(Self.Renderer, std::memory_order_release);
         const auto MakePopup = [&](const wchar_t* Label)
         {
             return CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, detail::PanelClass, Label,
@@ -177,11 +181,20 @@ namespace lr::windows
         SetFocus(Self.Surface);
     }
 
-    auto SessionWindow::Close()
+    auto SessionWindow::State::DestroyOnCurrentThread()
         -> void
     {
-        const auto Lifetime = Implementation;
+        const auto Lifetime = shared_from_this();
         auto& Self = *Lifetime;
+        Self.RemoveKeyboardHook();
+        Self.WindowHandle.store(nullptr, std::memory_order_release);
+        Self.SurfaceHandle.store(nullptr, std::memory_order_release);
+        Self.RendererHandle.store(nullptr, std::memory_order_release);
+        {
+            std::scoped_lock Guard(Self.PendingUpdateMutex);
+            Self.PendingUpdate.reset();
+            Self.UpdatePosted = false;
+        }
         Self.Release();
         for (HWND* Popup : {&Self.LeafPanel, &Self.SubPanel, &Self.Panel})
         {
@@ -196,6 +209,8 @@ namespace lr::windows
         {
             DestroyWindow(Self.Window);
         }
+        // 确保销毁后排空残留同步任务，避免外部线程永远阻塞。
+        Self.DrainUiTasks();
         if (Self.Font)
         {
             DeleteObject(Self.Font);
@@ -223,113 +238,30 @@ namespace lr::windows
         }
     }
 
-    auto SessionWindow::Activate()
+    auto SessionWindow::State::ApplyUpdate(std::wstring_view StatusText, unsigned Width, unsigned Height,
+        bool NextReady, bool NextCanRetry, const SessionTools& Tools)
         -> void
     {
-        auto& Self = *Implementation;
-        if (Self.Window && (SetForegroundWindow(Self.Window) || GetActiveWindow() == Self.Window))
-        {
-            Self.FocusLocal(Self.CanRetry                      ? (Self.Callbacks.Retry ? Self.Retry : Self.MenuButton)
-                    : Self.ExternalPanelOpen || Self.PanelOpen ? Self.MenuButton
-                                                               : Self.Surface);
-        }
-    }
-
-    auto SessionWindow::Hide()
-        -> void
-    {
-        auto& Self = *Implementation;
-        if (Self.Window)
-        {
-            ShowWindow(Self.Window, SW_HIDE);
-        }
-    }
-
-    auto SessionWindow::SetExternalPanel(bool Open, bool RestoreFocus)
-        -> void
-    {
-        auto& Self = *Implementation;
-        if (std::exchange(Self.ExternalPanelOpen, Open) == Open)
-        {
-            return;
-        }
-        if (Open)
-        {
-            Self.Release();
-        }
-        else if (RestoreFocus && !Self.Closing)
-        {
-            Activate();
-        }
-    }
-
-    auto SessionWindow::SetToolPane(void* Pane, bool RestoreFocus, int PreferredHeight)
-        -> void
-    {
-        auto& Self = *Implementation;
-        Self.ToolPane = static_cast<HWND>(Pane);
-        Self.ToolPaneHeight = PreferredHeight;
-        SetExternalPanel(Pane != nullptr, false);
-        if (!Self.Window)
-        {
-            return;
-        }
-        if (Pane)
-        {
-            detail::ApplyWin11PopupMaterial(Self.ToolPane, Self.DarkTheme && !detail::HighContrast(), false,
-                Self.Colors.Edge);
-            Self.PanelOpen = true;
-            Self.Layout();
-        }
-        else
-        {
-            Self.DismissPanel(RestoreFocus);
-        }
-    }
-
-    auto SessionWindow::SetPreferences(SessionPreferences Preferences)
-        -> void
-    {
-        Implementation->Preferences = Preferences;
-        Implementation->LocalKeys.reset();
-    }
-
-    auto SessionWindow::SetDarkTheme(bool Dark)
-        -> void
-    {
-        auto& Self = *Implementation;
-        if (Self.DarkTheme == Dark)
-        {
-            return;
-        }
-        Self.DarkTheme = Dark;
-        Self.ApplyTheme();
-    }
-
-    auto SessionWindow::Update(std::wstring_view Status, unsigned Width, unsigned Height, bool Ready,
-        bool CanRetry, const SessionTools& Tools)
-        -> void
-    {
-        const auto Lifetime = Implementation;
+        const auto Lifetime = shared_from_this();
         auto& Self = *Lifetime;
         if (!Self.Window)
         {
             return;
         }
         const bool GenerationChanged = Self.ToolsGeneration != Tools.Generation;
-        const bool Lost = Self.Ready && !Ready;
-        const bool ReadyChanged = Self.Ready != (Ready && !Self.Closing);
+        const bool Lost = Self.Ready && !NextReady;
+        const bool ReadyChanged = Self.Ready != (NextReady && !Self.Closing);
         const bool StillChanged = Self.TransitionStill != Tools.TransitionStill;
-        const bool RetryChanged = Self.CanRetry != CanRetry && !Self.Closing;
+        const bool RetryChanged = Self.CanRetry != NextCanRetry && !Self.Closing;
         const bool ResetInput = GenerationChanged || Lost || RetryChanged;
-        const bool InputPaused = Ready && Tools.InputPaused;
-        const bool ClosePanel = ResetInput && (!Self.ToolPane || CanRetry);
+        const bool NextInputPaused = NextReady && Tools.InputPaused;
+        const bool ClosePanel = ResetInput && (!Self.ToolPane || NextCanRetry);
         const bool ReturnFocus = GetFocus() == Self.Retry || (Self.PanelOpen && ClosePanel);
         const bool DisplaysChanged =
             Self.Display != Tools.Display || !std::ranges::equal(Self.Displays, Tools.Displays);
         const bool TabsChanged = DisplaysChanged || Self.DisplayStreams != Tools.DisplayStreams ||
             !std::ranges::equal(Self.DetachedDisplays, Tools.DetachedDisplays);
-        const ScreenSize SourceSize{Tools.SourceWidth, Tools.SourceHeight};
+        const ScreenSize NextSourceSize{Tools.SourceWidth, Tools.SourceHeight};
         const bool ScreenModesChanged =
             static_cast<bool>(Self.ModeOptions) != (Tools.ScreenModeOptions != nullptr) ||
             (Self.ModeOptions && Tools.ScreenModeOptions &&
@@ -340,19 +272,19 @@ namespace lr::windows
             (Self.ScaleOptions && Tools.ScreenScaleOptions &&
                 *Self.ScaleOptions != *Tools.ScreenScaleOptions);
         const bool PanelChanged = ReadyChanged || TabsChanged || ScreenModesChanged || ScaleChanged ||
-            Self.SourceRefresh != Tools.SourceRefresh || Self.SourceSize != SourceSize ||
+            Self.SourceRefresh != Tools.SourceRefresh || Self.SourceSize != NextSourceSize ||
             Self.Quality != Tools.Quality || Self.ConfiguredFps != Tools.ConfiguredFps ||
             Self.ConfiguredKbps != Tools.ConfiguredKbps || Self.MaxFps != Tools.MaxFps ||
             Self.MaxBitrateMbps != Tools.MaxBitrateMbps ||
-            Self.ClipboardReady != (Tools.ClipboardReady && Ready) ||
-            Self.ClipboardSync != (Tools.ClipboardSync && Ready) ||
-            Self.AudioShared != (Tools.AudioShared && Ready) || Self.AudioMuted != Tools.AudioMuted ||
+            Self.ClipboardReady != (Tools.ClipboardReady && NextReady) ||
+            Self.ClipboardSync != (Tools.ClipboardSync && NextReady) ||
+            Self.AudioShared != (Tools.AudioShared && NextReady) || Self.AudioMuted != Tools.AudioMuted ||
             Self.PrivacyBlank != Tools.PrivacyBlank || Self.Recording != Tools.Recording ||
             Self.TrueColor != Tools.TrueColor || Self.VoiceUplinkActive != Tools.VoiceUplinkActive ||
-            Self.FilesAvailable != (Tools.FilesAvailable && Ready) || Self.VideoWidth != Width ||
+            Self.FilesAvailable != (Tools.FilesAvailable && NextReady) || Self.VideoWidth != Width ||
             Self.VideoHeight != Height || Self.RelativePointer != Tools.RelativePointer;
         if (!ResetInput &&
-            ((InputPaused && !Self.InputPaused) ||
+            ((NextInputPaused && !Self.InputPaused) ||
                 ((Self.Touch.Active() || Self.Captured.any()) &&
                     (Self.VideoWidth != Width || Self.VideoHeight != Height))))
         {
@@ -361,6 +293,7 @@ namespace lr::windows
         if (ResetInput)
         {
             Self.CaptureCursorVisible.reset();
+            Self.ApplyRemoteCursor(CursorShapeId::Arrow);
             ++Self.SessionRevision;
             Self.Release();
             if (!Self.Window)
@@ -374,13 +307,13 @@ namespace lr::windows
             Self.Performance.Clear();
             InvalidateRect(Self.Chart, nullptr, FALSE);
         }
-        Self.Ready = Ready && !Self.Closing;
+        Self.Ready = NextReady && !Self.Closing;
         if (!Self.ConnectedSince && Self.Ready)
         {
             Self.ConnectedSince = Clock::now();
         }
         Self.Quality = Tools.Quality;
-        Self.SourceSize = SourceSize;
+        Self.SourceSize = NextSourceSize;
         Self.SourceRefresh = Tools.SourceRefresh;
         Self.MaxBitrateMbps = Tools.MaxBitrateMbps;
         if (ScaleChanged)
@@ -419,9 +352,10 @@ namespace lr::windows
         {
             Self.DetachedDisplays.assign(Tools.DetachedDisplays.begin(), Tools.DetachedDisplays.end());
         }
-        Self.InputPaused = InputPaused && Self.Ready;
-        const bool InputCovered = Self.Ready && Tools.InputCovered;
-        const bool InputCoveredChanged = std::exchange(Self.InputCovered, InputCovered) != InputCovered;
+        Self.InputPaused = NextInputPaused && Self.Ready;
+        const bool NextInputCovered = Self.Ready && Tools.InputCovered;
+        const bool InputCoveredChanged =
+            std::exchange(Self.InputCovered, NextInputCovered) != NextInputCovered;
         Self.TransitionStill = Tools.TransitionStill;
         Self.RelativePointer = Tools.RelativePointer && Self.Ready;
         if (Self.Ready && !Self.RelativePointer)
@@ -445,23 +379,23 @@ namespace lr::windows
         Self.FilesAvailable = Tools.FilesAvailable && Self.Ready;
         Self.VideoWidth = Width;
         Self.VideoHeight = Height;
-        if (Status.empty())
+        if (StatusText.empty())
         {
-            Status = CanRetry ? L"连接已结束" : L"正在连接…";
+            StatusText = NextCanRetry ? L"连接已结束" : L"正在连接…";
         }
-        const bool StatusChanged = !Self.Closing && Self.LastStatus != Status;
+        const bool StatusChanged = !Self.Closing && Self.LastStatus != StatusText;
         if (StatusChanged)
         {
-            Self.LastStatus = Status;
+            Self.LastStatus = StatusText;
         }
-        if ((CanRetry || !Self.Ready || Self.InputCovered) &&
+        if ((NextCanRetry || !Self.Ready || Self.InputCovered) &&
             (StatusChanged || RetryChanged || ReadyChanged || InputCoveredChanged))
         {
             SetWindowTextW(Self.Notice, Self.LastStatus.c_str());
         }
         if (RetryChanged)
         {
-            Self.CanRetry = CanRetry;
+            Self.CanRetry = NextCanRetry;
         }
         if (RetryChanged || ReadyChanged)
         {
@@ -483,7 +417,7 @@ namespace lr::windows
         }
         if (ResetInput)
         {
-            if (CanRetry)
+            if (NextCanRetry)
             {
                 Self.FocusLocal(Self.Callbacks.Retry ? Self.Retry : Self.MenuButton);
             }
@@ -534,9 +468,8 @@ namespace lr::windows
             Self.CachedTelemetry = NextTelemetry;
             if (Self.MetricsLabel && IsWindowVisible(Self.MetricsLabel))
             {
-                // UpdateWindow 立即同步重绘缓存 DIB 顶栏指标（<0.2ms），杜绝高频输入期间 WM_PAINT 饥饿。
+                // 异步失效重绘顶栏指标，避免同步 UpdateWindow 强制 GDI 刷新拖慢高频输入与缩放。
                 InvalidateRect(Self.MetricsLabel, nullptr, FALSE);
-                UpdateWindow(Self.MetricsLabel);
             }
         }
         Self.UpdateReport(ResetInput);
@@ -545,62 +478,69 @@ namespace lr::windows
     auto SessionWindow::VideoHandle() const
         -> void*
     {
-        return Implementation->Surface;
+        return Implementation->SurfaceHandle.load(std::memory_order_acquire);
     }
 
     auto SessionWindow::RenderHandle() const
         -> void*
     {
-        return Implementation->Renderer;
+        return Implementation->RendererHandle.load(std::memory_order_acquire);
+    }
+
+    auto SessionWindow::State::EnsureEmbeddedRenderOnUi(unsigned TargetId)
+        -> void*
+    {
+        if (!Surface || !TargetId)
+        {
+            return nullptr;
+        }
+        if (const auto It = EmbeddedRenderers.find(TargetId);
+            It != EmbeddedRenderers.end() && It->second)
+        {
+            return It->second;
+        }
+        RECT Area{};
+        GetClientRect(Surface, &Area);
+        const HWND Child = CreateWindowExW(0, detail::RendererClass, nullptr,
+            WS_CHILD | WS_DISABLED | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, std::max<int>(1, Area.right),
+            std::max<int>(1, Area.bottom), Surface, nullptr, GetModuleHandleW(nullptr), this);
+        if (!Child)
+        {
+            return nullptr;
+        }
+        EmbeddedRenderers.emplace(TargetId, Child);
+        return Child;
     }
 
     auto SessionWindow::EnsureEmbeddedRender(unsigned TargetId)
         -> void*
     {
-        auto& Self = *Implementation;
-        if (!Self.Surface || !TargetId)
-        {
-            return nullptr;
-        }
-        if (const auto It = Self.EmbeddedRenderers.find(TargetId);
-            It != Self.EmbeddedRenderers.end() && It->second)
-        {
-            return It->second;
-        }
-        RECT Area{};
-        GetClientRect(Self.Surface, &Area);
-        const HWND Child = CreateWindowExW(0, detail::RendererClass, nullptr,
-            WS_CHILD | WS_DISABLED | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, std::max<int>(1, Area.right),
-            std::max<int>(1, Area.bottom), Self.Surface, nullptr, GetModuleHandleW(nullptr), nullptr);
-        if (!Child)
-        {
-            return nullptr;
-        }
-        Self.EmbeddedRenderers.emplace(TargetId, Child);
-        return Child;
+        void* Result = nullptr;
+        Implementation->InvokeSyncOnUiThread(
+            [&] { Result = Implementation->EnsureEmbeddedRenderOnUi(TargetId); });
+        return Result;
     }
 
-    auto SessionWindow::ShowEmbeddedRender(unsigned TargetId)
+    auto SessionWindow::State::ShowEmbeddedRenderOnUi(unsigned TargetId)
         -> void
     {
-        auto& Self = *Implementation;
-        if (!Self.Surface || !Self.Renderer)
+        if (!Surface || !Renderer)
         {
             return;
         }
-        const bool ShowSecondary = TargetId != 0 && Self.EmbeddedRenderers.contains(TargetId);
+        const bool ShowSecondary = TargetId != 0 && EmbeddedRenderers.contains(TargetId);
         const unsigned NextActive = ShowSecondary ? TargetId : 0;
-        if (Self.ActiveEmbeddedDisplay != NextActive)
+        if (ActiveEmbeddedDisplay != NextActive)
         {
-            Self.Release();
+            Release();
         }
-        Self.ActiveEmbeddedDisplay = NextActive;
+        ActiveEmbeddedDisplay = NextActive;
+        ActiveEmbeddedDisplayAtomic.store(NextActive, std::memory_order_release);
         RECT Area{};
-        GetClientRect(Self.Surface, &Area);
+        GetClientRect(Surface, &Area);
         const int W = std::max<int>(1, Area.right);
         const int H = std::max<int>(1, Area.bottom);
-        // 零黑闪切换：先将目标渲染面置顶并显示（SWP_NOREDRAW 保留前缓冲），再隐藏旧渲染面。
-        HWND TargetHwnd = ShowSecondary ? Self.EmbeddedRenderers[TargetId] : Self.Renderer;
+        HWND TargetHwnd = ShowSecondary ? EmbeddedRenderers[TargetId] : Renderer;
         if (TargetHwnd)
         {
             RECT CurRc{};
@@ -612,11 +552,11 @@ namespace lr::windows
             }
             SetWindowPos(TargetHwnd, HWND_TOP, 0, 0, W, H, Flags);
         }
-        if (ShowSecondary && IsWindowVisible(Self.Renderer))
+        if (ShowSecondary && IsWindowVisible(Renderer))
         {
-            ShowWindow(Self.Renderer, SW_HIDE);
+            ShowWindow(Renderer, SW_HIDE);
         }
-        for (const auto& [Id, Child] : Self.EmbeddedRenderers)
+        for (const auto& [Id, Child] : EmbeddedRenderers)
         {
             if (!Child)
             {
@@ -627,22 +567,29 @@ namespace lr::windows
                 ShowWindow(Child, SW_HIDE);
             }
         }
-        if (Self.CanControl())
+        RequestVideoExpose();
+        if (CanControl())
         {
-            Self.FocusLocal(Self.Surface);
+            FocusLocal(Surface);
         }
-        // 仅局部重绘标签按钮与状态指标，禁止整窗 RDW_ALLCHILDREN 引发闪烁。
-        for (const auto Tab : Self.TabButtons)
+        for (const auto Tab : TabButtons)
         {
             if (Tab && IsWindowVisible(Tab))
             {
                 InvalidateRect(Tab, nullptr, FALSE);
             }
         }
-        if (Self.MetricsLabel && IsWindowVisible(Self.MetricsLabel))
+        if (MetricsLabel && IsWindowVisible(MetricsLabel))
         {
-            InvalidateRect(Self.MetricsLabel, nullptr, FALSE);
+            InvalidateRect(MetricsLabel, nullptr, FALSE);
         }
+    }
+
+    auto SessionWindow::ShowEmbeddedRender(unsigned TargetId)
+        -> void
+    {
+        Implementation->InvokeSyncOnUiThread(
+            [&] { Implementation->ShowEmbeddedRenderOnUi(TargetId); });
     }
 
     auto SessionWindow::SetEmbeddedDisplaySize(unsigned TargetId, unsigned Width, unsigned Height)
@@ -652,21 +599,28 @@ namespace lr::windows
         {
             return;
         }
-        Implementation->EmbeddedSizes[TargetId] = {Width, Height};
+        const auto Lifetime = Implementation;
+        if (!Lifetime->OnUiThread())
+        {
+            (void)Lifetime->PostUiTask(
+                [Lifetime, TargetId, Width, Height]()
+                { Lifetime->EmbeddedSizes[TargetId] = {Width, Height}; });
+            return;
+        }
+        Lifetime->EmbeddedSizes[TargetId] = {Width, Height};
     }
 
-    auto SessionWindow::HideEmbeddedRender(unsigned TargetId)
+    auto SessionWindow::State::HideEmbeddedRenderOnUi(unsigned TargetId)
         -> void
     {
-        auto& Self = *Implementation;
-        const auto It = Self.EmbeddedRenderers.find(TargetId);
-        if (It == Self.EmbeddedRenderers.end())
+        const auto It = EmbeddedRenderers.find(TargetId);
+        if (It == EmbeddedRenderers.end())
         {
             return;
         }
-        if (Self.ActiveEmbeddedDisplay == TargetId)
+        if (ActiveEmbeddedDisplay == TargetId)
         {
-            ShowEmbeddedRender(0);
+            ShowEmbeddedRenderOnUi(0);
         }
         if (It->second)
         {
@@ -674,30 +628,53 @@ namespace lr::windows
         }
     }
 
-    auto SessionWindow::RemoveEmbeddedRender(unsigned TargetId)
+    auto SessionWindow::HideEmbeddedRender(unsigned TargetId)
         -> void
     {
-        auto& Self = *Implementation;
-        Self.EmbeddedSizes.erase(TargetId);
-        const auto It = Self.EmbeddedRenderers.find(TargetId);
-        if (It == Self.EmbeddedRenderers.end())
+        const auto Lifetime = Implementation;
+        if (!Lifetime->OnUiThread())
+        {
+            (void)Lifetime->PostUiTask([Lifetime, TargetId]() { Lifetime->HideEmbeddedRenderOnUi(TargetId); });
+            return;
+        }
+        Lifetime->HideEmbeddedRenderOnUi(TargetId);
+    }
+
+    auto SessionWindow::State::RemoveEmbeddedRenderOnUi(unsigned TargetId)
+        -> void
+    {
+        EmbeddedSizes.erase(TargetId);
+        const auto It = EmbeddedRenderers.find(TargetId);
+        if (It == EmbeddedRenderers.end())
         {
             return;
         }
-        if (Self.ActiveEmbeddedDisplay == TargetId)
+        if (ActiveEmbeddedDisplay == TargetId)
         {
-            ShowEmbeddedRender(0);
+            ShowEmbeddedRenderOnUi(0);
         }
         if (It->second)
         {
             DestroyWindow(It->second);
         }
-        Self.EmbeddedRenderers.erase(It);
+        EmbeddedRenderers.erase(It);
+    }
+
+    auto SessionWindow::RemoveEmbeddedRender(unsigned TargetId)
+        -> void
+    {
+        const auto Lifetime = Implementation;
+        if (!Lifetime->OnUiThread())
+        {
+            (void)Lifetime->PostUiTask([Lifetime, TargetId]() { Lifetime->RemoveEmbeddedRenderOnUi(TargetId); });
+            return;
+        }
+        Lifetime->RemoveEmbeddedRenderOnUi(TargetId);
     }
 
     auto SessionWindow::ActiveEmbeddedDisplay() const
         -> unsigned
     {
-        return Implementation->ActiveEmbeddedDisplay;
+        return Implementation->ActiveEmbeddedDisplayAtomic.load(std::memory_order_acquire);
     }
 } // namespace lr::windows

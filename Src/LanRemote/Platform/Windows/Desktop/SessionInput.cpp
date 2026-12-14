@@ -64,9 +64,7 @@ namespace lr::windows
             POINT Cursor{};
             if (GetCursorPos(&Cursor) && WindowFromPoint(Cursor) == Surface)
             {
-                SetCursor(TouchInput
-                        ? nullptr
-                        : reinterpret_cast<HCURSOR>(GetClassLongPtrW(Surface, GCLP_HCURSOR)));
+                SetCursor(TouchInput ? nullptr : ResolveRemoteCursor());
             }
         }
         // PC 桌面鼠标控制使用零延迟本机硬件指针，隐藏被控端画面中的延迟重影指针；
@@ -76,6 +74,85 @@ namespace lr::windows
         {
             CaptureCursorVisible = Visible;
             Emit({InputKind::CaptureCursor, static_cast<std::uint16_t>(Visible)});
+        }
+    }
+
+    auto SessionWindow::State::ResolveRemoteCursor() const
+        -> HCURSOR
+    {
+        if (RemoteCursor == CursorShapeId::Hidden)
+        {
+            return nullptr;
+        }
+        WORD ResourceId = 32512; // IDC_ARROW
+        switch (RemoteCursor)
+        {
+        case CursorShapeId::IBeam:
+            ResourceId = 32513; // IDC_IBEAM
+            break;
+        case CursorShapeId::Wait:
+            ResourceId = 32514; // IDC_WAIT
+            break;
+        case CursorShapeId::Cross:
+            ResourceId = 32515; // IDC_CROSS
+            break;
+        case CursorShapeId::SizeNwSe:
+            ResourceId = 32642; // IDC_SIZENWSE
+            break;
+        case CursorShapeId::SizeNeSw:
+            ResourceId = 32643; // IDC_SIZENESW
+            break;
+        case CursorShapeId::SizeWe:
+            ResourceId = 32644; // IDC_SIZEWE
+            break;
+        case CursorShapeId::SizeNs:
+            ResourceId = 32645; // IDC_SIZENS
+            break;
+        case CursorShapeId::SizeAll:
+            ResourceId = 32646; // IDC_SIZEALL
+            break;
+        case CursorShapeId::No:
+            ResourceId = 32648; // IDC_NO
+            break;
+        case CursorShapeId::Hand:
+            ResourceId = 32649; // IDC_HAND
+            break;
+        case CursorShapeId::AppStarting:
+            ResourceId = 32650; // IDC_APPSTARTING
+            break;
+        case CursorShapeId::Help:
+            ResourceId = 32651; // IDC_HELP
+            break;
+        case CursorShapeId::UpArrow:
+            ResourceId = 32516; // IDC_UPARROW
+            break;
+        default:
+            ResourceId = 32512; // IDC_ARROW
+            break;
+        }
+        return LoadCursorW(nullptr, MAKEINTRESOURCEW(ResourceId));
+    }
+
+    auto SessionWindow::State::ApplyRemoteCursor(CursorShapeId Shape)
+        -> void
+    {
+        if (RemoteCursor == Shape)
+        {
+            return;
+        }
+        RemoteCursor = Shape;
+        if (!Surface || PanelOpen || ExternalPanelOpen || LastInputTouch || GameMouseLocked)
+        {
+            return;
+        }
+        POINT Cursor{};
+        if (GetCursorPos(&Cursor))
+        {
+            const HWND Under = WindowFromPoint(Cursor);
+            if (Under == Surface || (Under && GetParent(Under) == Surface))
+            {
+                SetCursor(ResolveRemoteCursor());
+            }
         }
     }
 
@@ -125,7 +202,7 @@ namespace lr::windows
             }
             if (Surface)
             {
-                SetCursor(reinterpret_cast<HCURSOR>(GetClassLongPtrW(Surface, GCLP_HCURSOR)));
+                SetCursor(ResolveRemoteCursor());
             }
         }
         if (Ready)

@@ -95,6 +95,9 @@ namespace lr::windows::detail
 
     inline constexpr UINT FlushMouseMessage = WM_APP + 1;
     inline constexpr UINT OpenSessionOptionsMessage = WM_APP + 2;
+    inline constexpr UINT RemoteCursorMessage = WM_APP + 3;
+    inline constexpr UINT UiTaskMessage = WM_APP + 4;
+    inline constexpr UINT CoalescedUpdateMessage = WM_APP + 5;
 
     inline constexpr UINT_PTR FullscreenDockTimer = 1;
     inline constexpr UINT_PTR SubmenuHoverTimer = 2;

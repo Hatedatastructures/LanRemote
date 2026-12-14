@@ -122,62 +122,103 @@ namespace lr::windows
     auto SessionWindow::State::LayoutCaption(int Width)
         -> bool
     {
+        const auto SetTextIfChanged = [](HWND Target, const wchar_t* Text)
+        {
+            if (!Target)
+            {
+                return;
+            }
+            wchar_t Current[128]{};
+            GetWindowTextW(Target, Current, static_cast<int>(std::size(Current)));
+            if (std::wstring_view(Current) != Text)
+            {
+                SetWindowTextW(Target, Text);
+            }
+        };
+        const auto DeferItem = [](HDWP& Batch, HWND Target, HWND InsertAfter, int X, int Y, int W, int H,
+                                   bool Visible)
+        {
+            if (!Target)
+            {
+                return;
+            }
+            const bool WasVisible = IsWindowVisible(Target) != FALSE;
+            if (!Visible)
+            {
+                if (WasVisible)
+                {
+                    if (Batch)
+                    {
+                        Batch = DeferWindowPos(Batch, Target, nullptr, 0, 0, 0, 0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW);
+                    }
+                    else
+                    {
+                        ShowWindow(Target, SW_HIDE);
+                    }
+                }
+                return;
+            }
+            UINT Flags = SWP_NOACTIVATE | (WasVisible ? 0u : SWP_SHOWWINDOW) |
+                (InsertAfter ? 0u : SWP_NOZORDER);
+            if (Batch)
+            {
+                Batch = DeferWindowPos(Batch, Target, InsertAfter, X, Y, std::max(1, W), std::max(1, H),
+                    Flags);
+            }
+            else
+            {
+                SetWindowPos(Target, InsertAfter, X, Y, std::max(1, W), std::max(1, H), Flags);
+            }
+        };
+
+        // 单次原子 DeferWindowPos 批处理全部顶栏子窗口，消除拖拽缩放时逐控件 MoveWindow 重排抖动。
+        HDWP Batch = BeginDeferWindowPos(static_cast<int>(8 + TabButtons.size()));
         const int Pad = Scaled(detail::CaptionInset);
         const int Height = Scaled(detail::CaptionHeight);
         const int ControlWidth = Scaled(detail::MenuWidth);
         const int ButtonsWidth = CaptionButtonsWidth();
         const int DockLeft =
             Fullscreen ? (Width - ControlWidth) / 2 : Width - ButtonsWidth - Pad - ControlWidth;
-        if (!Fullscreen || DockVisible || PanelOpen || CanRetry)
-        {
-            SetWindowPos(MenuButton, HWND_TOP, DockLeft, Scaled(detail::MenuTop), ControlWidth,
-                Scaled(detail::MenuHeight), SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        }
-        else
-        {
-            ShowWindow(MenuButton, SW_HIDE);
-        }
+        const bool ShowMenu = !Fullscreen || DockVisible || PanelOpen || CanRetry;
+        DeferItem(Batch, MenuButton, HWND_TOP, DockLeft, Scaled(detail::MenuTop), ControlWidth,
+            Scaled(detail::MenuHeight), ShowMenu);
 
         const int ButtonWidth = Scaled(detail::CaptionButtonWidth);
         int ButtonLeft = Width - ButtonsWidth;
         for (const auto Button : CaptionButtons)
         {
+            DeferItem(Batch, Button, nullptr, ButtonLeft, 0, ButtonWidth, Height, ButtonsWidth != 0);
             if (ButtonsWidth)
             {
-                MoveWindow(Button, ButtonLeft, 0, ButtonWidth, Height, TRUE);
-                ShowWindow(Button, SW_SHOWNA);
                 ButtonLeft += ButtonWidth;
-            }
-            else
-            {
-                ShowWindow(Button, SW_HIDE);
             }
         }
         if (ButtonsWidth)
         {
-            SetWindowTextW(CaptionButtons[1], IsZoomed(Window) ? L"还原窗口" : L"最大化");
+            SetTextIfChanged(CaptionButtons[1], IsZoomed(Window) ? L"还原窗口" : L"最大化");
         }
 
         if (Fullscreen)
         {
             TabBounds = {};
-            ShowWindow(Status, SW_HIDE);
-            if (MetricsLabel)
-            {
-                ShowWindow(MetricsLabel, SW_HIDE);
-            }
+            DeferItem(Batch, Status, nullptr, 0, 0, 1, 1, false);
+            DeferItem(Batch, MetricsLabel, nullptr, 0, 0, 1, 1, false);
             for (const auto Tab : TabButtons)
             {
-                ShowWindow(Tab, SW_HIDE);
+                DeferItem(Batch, Tab, nullptr, 0, 0, 1, 1, false);
             }
-            ShowWindow(NewDisplay, SW_HIDE);
+            DeferItem(Batch, NewDisplay, nullptr, 0, 0, 1, 1, false);
+            if (Batch)
+            {
+                EndDeferWindowPos(Batch);
+            }
             return false;
         }
 
         // 紧凑单行顶栏：[● 时间] [主显示器] [+] ... [帧率 · 延迟 · 速度 · 编码] [控制中心] [─ ▢ ×]
         const int StatusW = std::min(std::max(1, DockLeft - 2 * Pad), Scaled(Ready ? 84 : 132));
-        MoveWindow(Status, Pad, 0, StatusW, Height, TRUE);
-        ShowWindow(Status, SW_SHOWNA);
+        DeferItem(Batch, Status, nullptr, Pad, 0, StatusW, Height, true);
 
         const int Gap = Scaled(4);
         const int TabH = Scaled(detail::MenuHeight);
@@ -199,20 +240,20 @@ namespace lr::windows
             const auto Target = TabButtons[Index];
             if (!ShowTabs || Index >= Count)
             {
-                ShowWindow(Target, SW_HIDE);
+                DeferItem(Batch, Target, nullptr, 0, 0, 1, 1, false);
                 continue;
             }
             const auto Name = DisplayName(Displays[Index]);
-            SetWindowTextW(Target, Name.c_str());
+            SetTextIfChanged(Target, Name.c_str());
             const bool ClosableVirtual =
                 Displays[Index].IsVirtual && !Displays[Index].Primary && Callbacks.RemoveExtendedDisplay;
             const int TabW = Scaled(Name.size() <= 4 ? 72 : 86) + (ClosableVirtual ? Scaled(20) : 0);
             if (CursorX + TabW + AddW > MaxTabsRight)
             {
-                ShowWindow(Target, SW_HIDE);
+                DeferItem(Batch, Target, nullptr, 0, 0, 1, 1, false);
                 continue;
             }
-            SetWindowPos(Target, HWND_TOP, CursorX, TabTop, TabW, TabH, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            DeferItem(Batch, Target, HWND_TOP, CursorX, TabTop, TabW, TabH, true);
             CursorX += TabW + Gap;
             VisibleTabRight = CursorX;
         }
@@ -221,28 +262,29 @@ namespace lr::windows
             : RECT{};
         if (ShowTabs && ShowAddButton && CursorX + AddW <= MaxTabsRight)
         {
-            EnableWindow(NewDisplay, Ready);
-            SetWindowPos(NewDisplay, HWND_TOP, CursorX, TabTop, AddW, TabH, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            if ((IsWindowEnabled(NewDisplay) != FALSE) != Ready)
+            {
+                EnableWindow(NewDisplay, Ready);
+            }
+            DeferItem(Batch, NewDisplay, HWND_TOP, CursorX, TabTop, AddW, TabH, true);
             CursorX += AddW + Gap;
         }
         else
         {
-            ShowWindow(NewDisplay, SW_HIDE);
+            DeferItem(Batch, NewDisplay, nullptr, 0, 0, 1, 1, false);
         }
 
         if (MetricsLabel)
         {
             const int MetricsLeft = CursorX + Scaled(4);
             const int MetricsRight = DockLeft - Scaled(10);
-            if (Ready && MetricsRight - MetricsLeft >= Scaled(96))
-            {
-                MoveWindow(MetricsLabel, MetricsLeft, 0, MetricsRight - MetricsLeft, Height, TRUE);
-                ShowWindow(MetricsLabel, SW_SHOWNA);
-            }
-            else
-            {
-                ShowWindow(MetricsLabel, SW_HIDE);
-            }
+            const bool ShowMetrics = Ready && MetricsRight - MetricsLeft >= Scaled(96);
+            DeferItem(Batch, MetricsLabel, nullptr, MetricsLeft, 0, MetricsRight - MetricsLeft, Height,
+                ShowMetrics);
+        }
+        if (Batch)
+        {
+            EndDeferWindowPos(Batch);
         }
         return !InputCovered && !Fullscreen;
     }
@@ -323,6 +365,7 @@ namespace lr::windows
             {
                 SetWindowPos(ActiveRender, nullptr, 0, 0, Width, VidH,
                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+                RequestVideoExpose();
             }
         }
         ShowWindow(Surface, CanRetry ? SW_HIDE : SW_SHOWNA);
@@ -359,11 +402,12 @@ namespace lr::windows
             }
         }
         LayoutPanel();
-        if (Toolbar > 0)
+        if (Toolbar > 0 && (Width != LastCaptionWidth || !Ready || CanRetry))
         {
             RECT BarRc{0, 0, Width, Toolbar};
             InvalidateRect(Window, &BarRc, TRUE);
         }
+        LastCaptionWidth = Width;
         if (CanRetry)
         {
             InvalidateRect(Window, &StageBounds, TRUE);

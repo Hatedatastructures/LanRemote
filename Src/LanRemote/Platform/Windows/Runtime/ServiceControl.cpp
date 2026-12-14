@@ -40,24 +40,45 @@ namespace lr::windows
 
     void DesktopService::SendInputEvent(Input Event, std::uint64_t Generation, unsigned Display)
     {
-        // 分流策略：
+        // 全链路 UDP 快通道分流策略：
         // 1) 高频指针移动（Move / RelativeMove / RawRelativeMove）走无锁 UDP 快通道（<0.5ms），
-        //    丢一帧立即被下一帧覆盖，且记录最新绝对坐标 LastFastMove_；
-        // 2) 离散状态边沿（Button / Key / Wheel / Release / Touch / Pen / Text / Gamepad）走有序可靠 SCTP，
-        //    确保 Wi-Fi 偶发丢包时绝不丢失 Button Up / Key Up（消除卡键与拖拽粘连）；
-        //    并在点击/滚轮前原子附带最新 LastFastMove_，确保点击位置与当前光标严格一致。
+        //    丢一帧立即被下一帧覆盖，并记录最新绝对坐标 LastFastMove_；
+        // 2) 离散状态边沿（Button / Key / Wheel / Release / Touch / Pen / Text / Gamepad）在 FastInput
+        //    就绪时优先走可靠 UDP（FastKindReliableInput + 15ms 快速重传 + 64 位去重），并在点击/滚轮时
+        //    于同一 32 字节 UDP 包内原子附带 LastFastMove_，彻底绕过 WebRTC SCTP 队头阻塞；
+        // 3) 媒体控制事件（CaptureCursor / DisplayTarget）或 FastInput 未就绪时自动回退 WebRTC SCTP。
         const bool IsMotion = Event.Kind == InputKind::Move ||
             Event.Kind == InputKind::RelativeMove || Event.Kind == InputKind::RawRelativeMove;
-        if (IsMotion)
+        const bool IsControlOnly =
+            Event.Kind == InputKind::CaptureCursor || Event.Kind == InputKind::DisplayTarget;
+
+        std::shared_ptr<media::FastInputSender> Fast;
+        std::optional<lr::Input> PrecedingMove;
+        if (!IsControlOnly)
         {
-            std::shared_ptr<media::FastInputSender> Fast;
+            std::scoped_lock Guard(Implementation->FastInputMutex);
+            if (Implementation->FastInputActiveGen == Generation)
             {
-                std::scoped_lock Guard(Implementation->FastInputMutex);
-                if (Implementation->FastInputActiveGen == Generation)
+                Fast = Implementation->FastInputActiveSender;
+            }
+            if (!IsMotion && (Event.Kind == InputKind::Button || Event.Kind == InputKind::Wheel))
+            {
+                if (Implementation->LastFastMoveGen_ == Generation && Implementation->LastFastMove_ &&
+                    Implementation->LastFastMove_->second == Display)
                 {
-                    Fast = Implementation->FastInputActiveSender;
+                    PrecedingMove = Implementation->LastFastMove_->first;
+                    Implementation->LastFastMove_.reset();
                 }
             }
+            else if (Event.Kind == InputKind::Release &&
+                Implementation->LastFastMoveGen_ == Generation)
+            {
+                Implementation->LastFastMove_.reset();
+            }
+        }
+
+        if (IsMotion)
+        {
             if (Fast && Fast->TrySend(Event, static_cast<std::uint16_t>(Display)))
             {
                 if (Event.Kind == InputKind::Move)
@@ -74,16 +95,11 @@ namespace lr::windows
             Implementation->EnqueueInput(Event, Generation, Display);
             return;
         }
-        std::optional<lr::Input> PrecedingMove;
-        if (Event.Kind == InputKind::Button || Event.Kind == InputKind::Wheel)
+
+        if (!IsControlOnly && Fast &&
+            Fast->TrySendReliable(Event, static_cast<std::uint16_t>(Display), PrecedingMove))
         {
-            std::scoped_lock Guard(Implementation->FastInputMutex);
-            if (Implementation->LastFastMoveGen_ == Generation && Implementation->LastFastMove_ &&
-                Implementation->LastFastMove_->second == Display)
-            {
-                PrecedingMove = Implementation->LastFastMove_->first;
-                Implementation->LastFastMove_.reset();
-            }
+            return;
         }
         Implementation->EnqueueInput(Event, Generation, Display, PrecedingMove);
     }
@@ -375,6 +391,33 @@ namespace lr::windows
                 if (Current->QualityWake)
                 {
                     Current->QualityWake->cancel();
+                }
+            });
+    }
+
+    void DesktopService::ExposeVideo(std::uint64_t Generation, unsigned Display)
+    {
+        Implementation->Post(
+            [Owner = Implementation.get(), Generation, Display]
+            {
+                const auto& Current = Owner->Active;
+                if (!Current || Current->Info.Hosting || !Current->Ready || Current->Stopped ||
+                    (Generation && Current->Info.Generation != Generation))
+                {
+                    return;
+                }
+                if (Display != 0 && Display != Current->Info.Display)
+                {
+                    if (const auto It = Current->DisplayEndpoints.find(Display);
+                        It != Current->DisplayEndpoints.end() && It->second)
+                    {
+                        It->second->Expose();
+                        return;
+                    }
+                }
+                if (Current->Media)
+                {
+                    Current->Media->Expose();
                 }
             });
     }

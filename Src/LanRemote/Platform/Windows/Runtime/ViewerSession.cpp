@@ -80,6 +80,7 @@ namespace lr::windows
         Current->CredentialRequest.reset();
         Current->RenewRelayAt.reset();
         Current->Media = nullptr;
+        Current->DisplayEndpoints.clear();
         StopFiles(*Current);
         Current->ClipboardRequest.reset();
         StopClipboardSync(*Current);

@@ -164,11 +164,12 @@ namespace lr::windows::runtime
         std::shared_ptr<ControlChannel> FileDial;
         std::shared_ptr<HubLink> CredentialRequest;
         std::optional<Clock::time_point> RenewRelayAt;
-        bool CaptureCursorVisible = true;
+        bool CaptureCursorVisible = false;
         std::optional<Digest> AssistanceKey;
         std::optional<Digest> HubTicket;
         std::shared_ptr<lr::windows::PortLease> PortLease;
         std::map<unsigned, void*> DisplaySurfaces;
+        std::map<unsigned, media::Endpoint*> DisplayEndpoints;
         unsigned InputTarget = 0;
         bool RefreshDisplayStreams = false;
         std::vector<std::pair<unsigned, unsigned>> PendingDisplayRates;

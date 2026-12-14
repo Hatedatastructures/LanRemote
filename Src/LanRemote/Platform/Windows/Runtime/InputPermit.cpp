@@ -312,12 +312,17 @@ namespace lr::windows
                 PendingInput.pop_front();
             }
             const auto& [Event, Display] = Next;
+            if (Event.Kind == InputKind::CaptureCursor)
+            {
+                if (Active->Media->Send(Event) == media::InputSendResult::Sent)
+                {
+                    InputBackpressureSince.reset();
+                    Active->CaptureCursorVisible = Event.A != 0;
+                }
+                continue;
+            }
             if (Display)
             {
-                if (Event.Kind == InputKind::CaptureCursor)
-                {
-                    continue;
-                }
                 const auto Stream =
                     std::ranges::find(Active->Info.DisplayStreams, Display, &DisplayStreamInfo::Id);
                 if (!Active->DisplaySurfaces.contains(Display) ||

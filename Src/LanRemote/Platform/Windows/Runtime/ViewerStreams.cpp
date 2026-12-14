@@ -241,6 +241,7 @@ namespace lr::windows
             }
             if (Close)
             {
+                Main.DisplayEndpoints.erase(Id);
                 Info->Video = {};
                 co_await Main.Wire->Write(
                     Kind::DisplayStreamClose, MakeDisplayId(Id), runtime::WireWait);
@@ -278,7 +279,9 @@ namespace lr::windows
                     Loop, Attempt, Current->Info.ConfiguredVideo, Current->QualityPolicy, Id);
                 auto Stream = co_await ViewDisplayStream(*Current, Id, Render, Next, Attempt.Local,
                     Loop.TargetAddress.Ip, Attempt.Ice, Attempt.MakeFrameActivityWake());
+                auto* RawEndpoint = Stream.Endpoint.get();
                 Attempt.Streams.emplace(Id, std::move(Stream));
+                Current->DisplayEndpoints[Id] = RawEndpoint;
             }
             catch (const ProtocolError&)
             {

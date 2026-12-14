@@ -289,7 +289,8 @@ namespace lr::windows
         {
             // 虚拟屏设置 / 详细画质与 2 级菜单统一为 Win11 顶层弹出面板，遵循相同的边界左右翻转。
             SubmenuBounds = {SubX, SubY, SubX + SubWidth, SubY + SubHeight};
-            SetWindowPos(ToolPane, HWND_TOP, SubX, SubY, SubWidth, SubHeight, SWP_NOACTIVATE);
+            SetWindowPos(ToolPane, HWND_TOP, SubX, SubY, SubWidth, SubHeight,
+                SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
             if (SubPanel)
             {
                 ShowWindow(SubPanel, SW_HIDE);

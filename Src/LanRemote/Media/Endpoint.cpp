@@ -229,6 +229,9 @@ namespace lr::media
             Encoder.get(), Options.Video, Plan.Hardware, Plan.Nvenc);
         const auto Capture = detail::BinElement(Video, "capture");
 #ifdef _WIN32
+        const bool ShowInitialCursor = Options.PeerPorts == LanPorts::SystemAssigned;
+        DesiredCursorCapture.store(ShowInitialCursor, std::memory_order_relaxed);
+        CursorCaptured = ShowInitialCursor;
         if (Capture && !Options.TestPattern && !Plan.NativeSource)
         {
             DesktopSource = Capture.get(); // Owned by the video bin.
@@ -249,6 +252,7 @@ namespace lr::media
             NativeCapture = std::make_unique<WgcCapture>(Capture.get(), Pipeline, Options.Monitor,
                 AdapterLuid, Options.Video,
                 Options.CaptureHdr ? std::optional(Options.SdrWhiteNits) : std::nullopt);
+            NativeCapture->SetCursorCapture(ShowInitialCursor);
             if (!Options.CaptureHdr)
             {
                 Backend = NativeCapture->UsesDxgiDirtyRects() ? "DXGI DirtyRect" : "WGC native";

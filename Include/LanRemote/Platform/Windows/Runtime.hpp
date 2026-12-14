@@ -235,6 +235,8 @@ namespace lr::windows
         bool FileTransfer = false;
         bool TestPublicCandidatesOnly = false;
         std::function<void()> StateChanged;
+        /** @brief 远端操作系统硬件光标形状变更回调（来自 FastInput UDP 快通道，可能在后台 I/O 线程触发）。 */
+        std::function<void(CursorShapeId)> CursorChanged;
         bool AdaptiveFallback = false;
         unsigned FileLimitKbps = 0;
         std::function<std::unique_ptr<DisplayExtension>(const DisplayCommand&)> TestCreateDisplay;
@@ -342,6 +344,8 @@ namespace lr::windows
         void CloseDisplayStream(unsigned Display);
         /** @brief 实时调整主屏或并行副屏流的前后台目标帧率（0 表示恢复全速 144Hz，5 表示后台低开销保活）。 */
         void SetDisplayStreamFps(unsigned Display, unsigned Fps, std::uint64_t Generation);
+        /** @brief 立即请求主屏或副屏视频渲染器重绘最近一帧（消除窗口缩放或遮挡恢复时的短暂黑边）。 */
+        void ExposeVideo(std::uint64_t Generation, unsigned Display = 0);
         /** @brief 开启或关闭双向语音（主控麦克风上行至被控端虚拟麦克风/扬声器）。 */
         void SetVoiceUplinkEnabled(bool Enabled, std::uint64_t Generation);
         /** @brief 设置或清除本机作为被控端时的独立安全访问密码（空字符串表示关闭）。 */

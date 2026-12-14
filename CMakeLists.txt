@@ -113,6 +113,7 @@ if(LR_WINDOWS)
         Src/LanRemote/Platform/Windows/Desktop/SessionInput.cpp
         Src/LanRemote/Platform/Windows/Desktop/SessionCommands.cpp
         Src/LanRemote/Platform/Windows/Desktop/SessionProcs.cpp
+        Src/LanRemote/Platform/Windows/Desktop/SessionThread.cpp
         Src/LanRemote/Platform/Windows/Desktop/SessionWindow.cpp)
     target_include_directories(lr_desktop PRIVATE Include/LanRemote/Platform/Windows/Detail)
     target_compile_definitions(lr_desktop PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
@@ -140,7 +141,8 @@ if(LR_WINDOWS)
             Src/LanRemote/Media/WasapiLoopback.cpp
             Src/LanRemote/Media/MobileUdpFec.cpp
             Src/LanRemote/Media/MobileTcpLink.cpp
-            Src/LanRemote/Media/FastInputChannel.cpp)
+            Src/LanRemote/Media/FastInputChannel.cpp
+            Src/LanRemote/Media/FastInputSender.cpp)
         target_include_directories(lr_media PRIVATE Include/LanRemote/Media/Detail)
         target_include_directories(lr_media SYSTEM PRIVATE
             "${LR_BOOST_INCLUDE}"

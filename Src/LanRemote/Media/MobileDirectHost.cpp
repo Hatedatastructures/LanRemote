@@ -278,6 +278,7 @@ namespace lr::media
             NativeCapture_ = std::make_unique<WgcCapture>(Capture.get(), Pipeline_, Options_.Monitor,
                 HasLuid && Luid ? std::optional<std::int64_t>(Luid) : std::nullopt, Options_.Video,
                 Options_.CaptureHdr ? std::optional(Options_.SdrWhiteNits) : std::nullopt);
+            NativeCapture_->SetCursorCapture(true);
             if (!Options_.CaptureHdr && NativeCapture_->UsesDxgiDirtyRects())
             {
                 Backend_ = std::string("DXGI DirtyRect / ") +

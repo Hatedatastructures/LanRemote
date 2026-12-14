@@ -67,6 +67,8 @@ namespace lr::media
     class FastInputSender
     {
     public:
+        using CursorCallback = std::function<void(CursorShapeId)>;
+
         FastInputSender(boost::asio::io_context& Io, const FastInputOfferInfo& Offer,
             std::vector<Address> HostCandidates);
         ~FastInputSender();
@@ -82,11 +84,21 @@ namespace lr::media
         [[nodiscard]] auto InputRttMs() const noexcept -> double;
         /** @brief 返回已通过 UDP 快通道发送的输入包计数。 */
         [[nodiscard]] auto PacketsSent() const noexcept -> std::uint64_t;
+        /** @brief 返回最近同步到的远端硬件光标形状。 */
+        [[nodiscard]] auto RemoteCursorShape() const noexcept -> CursorShapeId;
+        /** @brief 注册远端光标形状变更回调（在低优先级或快通道回包线程触发，调用方应轻量投递至 UI）。 */
+        void SetCursorCallback(CursorCallback OnCursor);
         /**
-         * @brief 线程安全零阻塞直发输入事件（可直接从 WM_MOUSEMOVE / WM_INPUT 调用，完全不进 Runtime.Io 队列）。
+         * @brief 线程安全零阻塞直发高频指针移动事件（可直接从 WM_MOUSEMOVE / WM_INPUT 调用，完全不进 Runtime.Io 队列）。
          * @return 成功通过已验证 UDP 快通道发出返回 true；未就绪或出错返回 false（调用方自动回退 WebRTC DataChannel）。
          */
         [[nodiscard]] auto TrySend(const Input& Event, std::uint16_t DisplayId) noexcept -> bool;
+        /**
+         * @brief 线程安全直发可靠离散输入（点击/按键/滚轮/释放/触控/压感），附带 15ms 快速重传与 ACK 确认，
+         *        可原子携带一条前置绝对移动坐标在同一 32 字节 UDP 包中发出，彻底绕过 WebRTC SCTP 队头阻塞。
+         */
+        [[nodiscard]] auto TrySendReliable(const Input& Event, std::uint16_t DisplayId,
+            std::optional<Input> PrecedingMove = std::nullopt) noexcept -> bool;
         void Close();
 
     private:
