@@ -36,6 +36,15 @@ try
 {
     auto Ip = IPv4::Parse("192.168.18.1");
     Check(Ip && Ip->IsLocalRange() && Ip->Str() == "192.168.18.1", "IPv4 round trip");
+    const auto TailscaleIp = IPv4::Parse("100.64.0.1");
+    const auto TailscaleHigh = IPv4::Parse("100.127.255.254");
+    const auto PublicAfterCgnat = IPv4::Parse("100.128.0.1");
+    Check(TailscaleIp && TailscaleIp->IsLocalRange() && !TailscaleIp->IsPublicUnicast(),
+        "RFC 6598 CGNAT low bound enables mesh VPN direct UDP without being public unicast");
+    Check(TailscaleHigh && TailscaleHigh->IsLocalRange() && !TailscaleHigh->IsPublicUnicast(),
+        "RFC 6598 CGNAT high bound enables mesh VPN direct UDP");
+    Check(PublicAfterCgnat && !PublicAfterCgnat->IsLocalRange() && PublicAfterCgnat->IsPublicUnicast(),
+        "100.128.0.1 remains public unicast");
     Check(Ip->SharesPrefix(*IPv4::Parse("192.168.18.254"), 24) &&
             !Ip->SharesPrefix(*IPv4::Parse("192.168.19.1"), 24),
         "subnet match");

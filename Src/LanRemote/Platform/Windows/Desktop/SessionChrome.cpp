@@ -259,13 +259,43 @@ namespace lr::windows
     {
         if (Mode.IsVirtual)
         {
-            return Mode.Primary ? L"虚拟主显示器" : L"虚拟屏 " + std::to_wstring(Mode.Id);
+            if (Mode.Primary)
+            {
+                return L"虚拟主屏";
+            }
+            unsigned VirtualIndex = 0;
+            unsigned VirtualTotal = 0;
+            for (const auto& Entry : Displays)
+            {
+                if (Entry.IsVirtual && !Entry.Primary)
+                {
+                    ++VirtualTotal;
+                    if (Entry.Id == Mode.Id)
+                    {
+                        VirtualIndex = VirtualTotal;
+                    }
+                }
+            }
+            return VirtualTotal > 1 && VirtualIndex > 0 ? (L"并行虚拟屏 " + std::to_wstring(VirtualIndex))
+                                                        : L"并行虚拟屏";
         }
         if (Mode.Primary)
         {
             return L"主显示器";
         }
-        return L"显示器 " + std::to_wstring(&Mode - Displays.data() + 1);
+        unsigned PhysicalIndex = 0;
+        for (const auto& Entry : Displays)
+        {
+            if (!Entry.IsVirtual)
+            {
+                ++PhysicalIndex;
+                if (Entry.Id == Mode.Id)
+                {
+                    return L"物理副屏 " + std::to_wstring(PhysicalIndex);
+                }
+            }
+        }
+        return L"物理副屏 " + std::to_wstring(Mode.Id);
     }
 
     auto SessionWindow::State::IsCurrentDisplay(const DisplayMode& Mode) const

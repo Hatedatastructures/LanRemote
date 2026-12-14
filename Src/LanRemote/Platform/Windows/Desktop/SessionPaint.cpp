@@ -204,9 +204,10 @@ namespace lr::windows
             Bounds.right -= Scaled(10);
             const auto Label = DisplayName(*Mode) + (IsCurrentDisplay(*Mode) ? L" · 当前" : L"");
             const auto Pixels = std::to_wstring(Mode->Width) + L" × " + std::to_wstring(Mode->Height) +
+                (Mode->Refresh >= 15 ? L" @" + std::to_wstring(Mode->Refresh) + L"Hz" : L"") +
                 (Mode->Hdr ? L" · HDR" : L"");
             RECT Title = Bounds;
-            Title.right = (Bounds.left + Bounds.right) / 2;
+            Title.right = Bounds.left + (Bounds.right - Bounds.left) * 44 / 100;
             constexpr UINT Flags = DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
             DrawTextW(Dc, Label.c_str(), -1, &Title, Flags);
             Bounds.left = Title.right;
@@ -533,8 +534,9 @@ namespace lr::windows
         {
             const bool Current = IsCurrentDisplay(Mode);
             const auto Label = DisplayName(Mode) + L"   " + std::to_wstring(Mode.Width) + L" × " +
-                std::to_wstring(Mode.Height) + (Mode.Hdr ? L" · HDR" : L"") +
-                (Current ? L" · 当前" : L"");
+                std::to_wstring(Mode.Height) +
+                (Mode.Refresh >= 15 ? L" @" + std::to_wstring(Mode.Refresh) + L"Hz" : L"") +
+                (Mode.Hdr ? L" · HDR" : L"") + (Current ? L" · 当前" : L"");
             const auto Index = SendMessageW(List, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(Label.c_str()));
             if (Index < 0)
             {

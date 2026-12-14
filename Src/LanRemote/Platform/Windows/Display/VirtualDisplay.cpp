@@ -16,6 +16,7 @@
 #include <span>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 
 namespace lr::windows
 {
@@ -188,8 +189,9 @@ namespace lr::windows
             -> Handle
         {
             const auto Path = DriverPath();
-            const auto Raw = CreateFileW(Path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-                OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+            const auto Raw = CreateFileW(Path.c_str(), GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED,
+                nullptr);
             if (Raw == INVALID_HANDLE_VALUE)
             {
                 const auto Error = GetLastError();
@@ -205,6 +207,175 @@ namespace lr::windows
             }
             return Driver;
         }
+
+        // 进程内共享 SudoVDA 句柄与看门狗，使 PrimaryTakeover (LRVDA0001) 与 Extend (LRVDA0002) 可解耦共存。
+        class SharedVirtualDriver
+        {
+        public:
+            class Token
+            {
+            public:
+                Token() = default;
+                Token(SharedVirtualDriver* OwnerIn, VirtualDisplayRole RoleIn, HANDLE DeviceIn) noexcept
+                    : Owner_(OwnerIn), Role_(RoleIn), Device_(DeviceIn)
+                {
+                }
+                ~Token()
+                {
+                    Reset();
+                }
+                Token(const Token&) = delete;
+                Token& operator=(const Token&) = delete;
+                Token(Token&& Other) noexcept
+                    : Owner_(std::exchange(Other.Owner_, nullptr)), Role_(Other.Role_),
+                      Device_(std::exchange(Other.Device_, nullptr))
+                {
+                }
+                Token& operator=(Token&& Other) noexcept
+                {
+                    if (this != &Other)
+                    {
+                        Reset();
+                        Owner_ = std::exchange(Other.Owner_, nullptr);
+                        Role_ = Other.Role_;
+                        Device_ = std::exchange(Other.Device_, nullptr);
+                    }
+                    return *this;
+                }
+
+                auto Reset() noexcept
+                    -> void
+                {
+                    if (Owner_)
+                    {
+                        Owner_->Release(Role_);
+                        Owner_ = nullptr;
+                        Device_ = nullptr;
+                    }
+                }
+
+                [[nodiscard]] auto Get() const noexcept
+                    -> HANDLE
+                {
+                    return Device_;
+                }
+
+                [[nodiscard]] auto WatchdogFailed() const noexcept
+                    -> bool
+                {
+                    return Owner_ && Owner_->Failed_.load(std::memory_order_acquire);
+                }
+
+            private:
+                SharedVirtualDriver* Owner_ = nullptr;
+                VirtualDisplayRole Role_ = VirtualDisplayRole::Extend;
+                HANDLE Device_ = nullptr;
+            };
+
+            static auto Instance()
+                -> SharedVirtualDriver&
+            {
+                static SharedVirtualDriver Shared;
+                return Shared;
+            }
+
+            auto Acquire(VirtualDisplayRole Role)
+                -> Token
+            {
+                const auto Slot = static_cast<std::size_t>(Role);
+                std::scoped_lock Lock(Mutex_);
+                if (Slot >= RoleActive_.size() || RoleActive_[Slot])
+                {
+                    throw VirtualDisplayError(DisplayStatus::DriverBusy);
+                }
+                if (ActiveCount_ == 0)
+                {
+                    Watchdog Status{};
+                    auto Opened = ReserveVirtualDriver(Status);
+                    Failed_.store(false, std::memory_order_release);
+                    Device_ = std::move(Opened);
+                    WatchdogThread_ = std::jthread(
+                        [this, RawHandle = Device_.get(),
+                            Interval = std::chrono::milliseconds(std::min(Status.Timeout, 5u) * 1000u / 3)](
+                            std::stop_token Stop)
+                        {
+                            std::mutex WaitMutex;
+                            std::unique_lock WaitLock(WaitMutex);
+                            while (!Stop.stop_requested())
+                            {
+                                if (!Ioctl(RawHandle, WatchdogPing, nullptr, 0, nullptr, 0))
+                                {
+                                    Failed_.store(true, std::memory_order_release);
+                                    break;
+                                }
+                                Sleep_.wait_for(WaitLock, Stop, Interval, [] { return false; });
+                            }
+                        });
+                }
+                RoleActive_[Slot] = true;
+                ++ActiveCount_;
+                return Token{this, Role, Device_.get()};
+            }
+
+            auto Probe()
+                -> DisplayStatus
+            {
+                std::scoped_lock Lock(Mutex_);
+                if (ActiveCount_ > 0 && Device_)
+                {
+                    if (Failed_.load(std::memory_order_acquire))
+                    {
+                        return DisplayStatus::DriverUnavailable;
+                    }
+                    return ActiveCount_ < RoleActive_.size() ? DisplayStatus::Available
+                                                             : DisplayStatus::DriverBusy;
+                }
+                try
+                {
+                    Watchdog Status{};
+                    static_cast<void>(ReserveVirtualDriver(Status));
+                    return DisplayStatus::Available;
+                }
+                catch (const VirtualDisplayError& Error)
+                {
+                    return Error.Status;
+                }
+            }
+
+        private:
+            auto Release(VirtualDisplayRole Role) noexcept
+                -> void
+            {
+                std::scoped_lock Lock(Mutex_);
+                const auto Slot = static_cast<std::size_t>(Role);
+                if (Slot < RoleActive_.size() && RoleActive_[Slot])
+                {
+                    RoleActive_[Slot] = false;
+                    if (ActiveCount_ > 0)
+                    {
+                        --ActiveCount_;
+                    }
+                }
+                if (ActiveCount_ == 0)
+                {
+                    if (WatchdogThread_.joinable())
+                    {
+                        WatchdogThread_.request_stop();
+                        Sleep_.notify_all();
+                        WatchdogThread_.join();
+                    }
+                    Device_.reset();
+                }
+            }
+
+            std::mutex Mutex_;
+            Handle Device_;
+            std::array<bool, 2> RoleActive_{false, false};
+            std::size_t ActiveCount_ = 0;
+            std::condition_variable_any Sleep_;
+            std::jthread WatchdogThread_;
+            std::atomic_bool Failed_{false};
+        };
 
         auto MatchesMode(const DisplayInfo& Info, const VideoConfig& Mode, unsigned AppliedRefresh = 0)
             -> bool
@@ -276,8 +447,7 @@ namespace lr::windows
         explicit State(VideoConfig Desired, VirtualDisplayRole DisplayRole)
             : Mode(Desired), Role(DisplayRole)
         {
-            Watchdog Status;
-            Driver = ReserveVirtualDriver(Status);
+            Driver = SharedVirtualDriver::Instance().Acquire(Role);
             Before = ActiveDisplays();
             AllowVirtualHdr = std::ranges::any_of(Before,
                 [](const DisplayInfo& D) { return !D.IsVirtual && D.Hdr; });
@@ -302,8 +472,8 @@ namespace lr::windows
             std::snprintf(Request.Serial, sizeof(Request.Serial), "%s",
                 Role == VirtualDisplayRole::PrimaryTakeover ? "LRVDA0001" : "LRVDA0002");
             // 若上次进程异常强杀导致该固定槽位残留，先幂等清理再挂载。
-            (void)Ioctl(Driver.get(), RemoveDisplay, &Request.Instance, sizeof(Request.Instance), nullptr, 0);
-            bool Added = Ioctl(Driver.get(), AddDisplay, &Request, sizeof(Request), &Target, sizeof(Target));
+            (void)Ioctl(Driver.Get(), RemoveDisplay, &Request.Instance, sizeof(Request.Instance), nullptr, 0);
+            bool Added = Ioctl(Driver.Get(), AddDisplay, &Request, sizeof(Request), &Target, sizeof(Target));
             if (!Added && ((Mode.MaxWidth & 7u) != 0 || (Mode.MaxHeight & 7u) != 0))
             {
                 // EDID/CVT 水平像素通常要求 8 像素对齐（如一加 2772 -> 2776），失败时自动对齐重试
@@ -311,7 +481,7 @@ namespace lr::windows
                 const unsigned AlignedH = std::max(180u, (Mode.MaxHeight + 4u) & ~7u);
                 Request.Width = AlignedW;
                 Request.Height = AlignedH;
-                Added = Ioctl(Driver.get(), AddDisplay, &Request, sizeof(Request), &Target, sizeof(Target));
+                Added = Ioctl(Driver.Get(), AddDisplay, &Request, sizeof(Request), &Target, sizeof(Target));
                 if (Added)
                 {
                     Mode.MaxWidth = AlignedW;
@@ -326,46 +496,18 @@ namespace lr::windows
                 }
                 std::snprintf(Request.Serial, sizeof(Request.Serial), "%08lX%04X", Request.Instance.Data1,
                     Request.Instance.Data2);
-                if (!Ioctl(Driver.get(), AddDisplay, &Request, sizeof(Request), &Target, sizeof(Target)))
+                if (!Ioctl(Driver.Get(), AddDisplay, &Request, sizeof(Request), &Target, sizeof(Target)))
                 {
                     Remove();
                     throw std::runtime_error("virtual display creation failed");
                 }
             }
-            try
-            {
-                Ping = std::jthread(
-                    [this, Interval = std::chrono::milliseconds(std::min(Status.Timeout, 5u) * 1000u / 3)](
-                        std::stop_token Stop)
-                    {
-                        std::mutex Mutex;
-                        std::unique_lock Lock(Mutex);
-                        while (!Stop.stop_requested())
-                        {
-                            if (!Ioctl(Driver.get(), WatchdogPing, nullptr, 0, nullptr, 0))
-                            {
-                                Failed = true;
-                                break;
-                            }
-                            Sleep.wait_for(Lock, Stop, Interval, [] { return false; });
-                        }
-                    });
-            }
-            catch (...)
-            {
-                Remove();
-                throw;
-            }
         }
 
         ~State()
         {
-            Ping.request_stop();
-            if (Ping.joinable())
-            {
-                Ping.join();
-            }
             Remove();
+            Driver.Reset();
         }
 
         auto Remove()
@@ -387,7 +529,7 @@ namespace lr::windows
                 // 先原子恢复保存的实体显示器拓扑，再卸载虚拟屏，保证所有窗口与桌面无损回迁
                 //（即使 Windows CCD 记住了固定 GUID 提前自动激活虚拟屏导致 Activated=false，也必须恢复）。
                 (void)detail::RestoreSavedConfiguration(BeforeConfiguration);
-                const bool DriverRemoved = Ioctl(Driver.get(), RemoveDisplay, &Request.Instance,
+                const bool DriverRemoved = Ioctl(Driver.Get(), RemoveDisplay, &Request.Instance,
                     sizeof(Request.Instance), nullptr, 0);
                 const auto Until = Clock::now() + std::chrono::milliseconds(1500);
                 while (Clock::now() < Until)
@@ -408,7 +550,7 @@ namespace lr::windows
                 }
                 return DriverRemoved;
             }
-            return Ioctl(Driver.get(), RemoveDisplay, &Request.Instance, sizeof(Request.Instance), nullptr, 0);
+            return Ioctl(Driver.Get(), RemoveDisplay, &Request.Instance, sizeof(Request.Instance), nullptr, 0);
         }
 
         struct ExtensionSource
@@ -454,14 +596,11 @@ namespace lr::windows
 
         VideoConfig Mode;
         VirtualDisplayRole Role = VirtualDisplayRole::Extend;
-        Handle Driver;
+        SharedVirtualDriver::Token Driver;
         AddRequest Request{};
         detail::Target Target{};
         std::vector<DisplayInfo> Before;
         detail::DisplayConfiguration BeforeConfiguration;
-        std::condition_variable_any Sleep;
-        std::jthread Ping;
-        std::atomic_bool Failed{false};
         bool Configured = false;
         bool Removed = false;
         bool Activated = false;
@@ -482,7 +621,7 @@ namespace lr::windows
     std::optional<DisplayInfo> VirtualDisplay::Ready()
     {
         auto& CurrentState = *Implementation;
-        if (CurrentState.Failed)
+        if (CurrentState.Driver.WatchdogFailed())
         {
             throw std::runtime_error("virtual display driver stopped responding");
         }
@@ -588,7 +727,7 @@ namespace lr::windows
 
     std::optional<DisplayInfo> VirtualDisplay::Active() const
     {
-        if (Implementation->Removed || Implementation->Failed)
+        if (Implementation->Removed || Implementation->Driver.WatchdogFailed())
         {
             return {};
         }
@@ -601,16 +740,7 @@ namespace lr::windows
 
     DisplayStatus ProbeVirtualDisplay()
     {
-        try
-        {
-            Watchdog Status;
-            const auto Driver = ReserveVirtualDriver(Status);
-            return DisplayStatus::Available;
-        }
-        catch (const VirtualDisplayError& Error)
-        {
-            return Error.Status;
-        }
+        return SharedVirtualDriver::Instance().Probe();
     }
 
     bool VirtualDisplayAvailable()

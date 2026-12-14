@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <span>
 
 namespace lr::windows
 {
@@ -76,32 +77,42 @@ namespace lr::windows
             return Flags;
         }
 
+        bool ContainsAnyLowerToken(const wchar_t* Raw, std::span<const std::wstring_view> Tokens)
+        {
+            if (!Raw || !*Raw)
+                return false;
+            std::wstring Lower(Raw);
+            for (auto& Ch : Lower)
+            {
+                if (Ch >= L'A' && Ch <= L'Z')
+                    Ch = static_cast<wchar_t>(Ch + (L'a' - L'A'));
+            }
+            for (const auto Token : Tokens)
+            {
+                if (Lower.find(Token) != std::wstring::npos)
+                    return true;
+            }
+            return false;
+        }
+
+        bool IsMeshVpnAdapter(const wchar_t* Description, const wchar_t* FriendlyName)
+        {
+            static constexpr std::wstring_view Tokens[] = {
+                L"tailscale", L"wireguard", L"zerotier", L"netbird", L"wintun", L"headscale", L"easytier"
+            };
+            return ContainsAnyLowerToken(Description, Tokens) ||
+                ContainsAnyLowerToken(FriendlyName, Tokens);
+        }
+
         bool IsSecondaryOrTetherAdapter(const wchar_t* Description, const wchar_t* FriendlyName)
         {
             static constexpr std::wstring_view Tokens[] = {
                 L"remote ndis", L"rndis", L"usb", L"tether", L"cellular", L"mobile broadband",
-                L"hyper-v", L"wsl", L"vmware", L"virtualbox", L"bluetooth",
-                L"tailscale", L"zerotier", L"wintun", L"wireguard", L"tap-windows"
+                L"hyper-v", L"wsl", L"vmware", L"virtualbox", L"bluetooth", L"tap-windows"
             };
-            auto ContainsLower = [](const wchar_t* Raw) -> bool
-            {
-                if (!Raw || !*Raw)
-                    return false;
-                std::wstring Lower(Raw);
-                for (auto& Ch : Lower)
-                {
-                    if (Ch >= L'A' && Ch <= L'Z')
-                        Ch = static_cast<wchar_t>(Ch + (L'a' - L'A'));
-                }
-                for (const auto Token : Tokens)
-                {
-                    if (Lower.find(Token) != std::wstring::npos)
-                        return true;
-                }
-                return false;
-            };
-            // 降权手机 USB 共享网络 (Remote NDIS) 与常见虚拟/隧道适配器，防止其抢占真实家庭/办公局域网主网卡。
-            return ContainsLower(Description) || ContainsLower(FriendlyName);
+            // 降权手机 USB 共享网络 (Remote NDIS) 与本地虚拟化桥接网卡，防止其抢占真实家庭/办公局域网主网卡。
+            return ContainsAnyLowerToken(Description, Tokens) ||
+                ContainsAnyLowerToken(FriendlyName, Tokens);
         }
 
     } // namespace
@@ -147,7 +158,16 @@ namespace lr::windows
     {
         if (Index == 0)
             return Address.Value == 0x7f000001 && Peer == Address;
-        if (!Peer.IsLocalRange() || !Address.SharesPrefix(Peer, Prefix))
+        if (!Peer.IsLocalRange() || Peer == Address)
+            return false;
+        // 兼容 Tailscale/WireGuard Wintun 的 /32 点对点虚拟隧道：允许同为 100.64/10 CGNAT 或同 /16 私网对端直连。
+        if (Prefix == 32)
+        {
+            if ((Address.Value >> 22) == 0x191 && (Peer.Value >> 22) == 0x191)
+                return true;
+            return Address.SharesPrefix(Peer, 16);
+        }
+        if (!Address.SharesPrefix(Peer, Prefix))
             return false;
         if (Prefix < 31)
         {
@@ -156,7 +176,7 @@ namespace lr::windows
             if (HostPart == 0 || HostPart == HostMask)
                 return false;
         }
-        return Peer != Address;
+        return true;
     }
 
     std::vector<Interface> LanInterfaces(bool CheckInboundFirewall)
@@ -183,12 +203,19 @@ namespace lr::windows
         for (auto* Adapter = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(Storage.data()); Adapter;
             Adapter = Adapter->Next)
         {
-            if (Adapter->OperStatus != IfOperStatusUp ||
-                (Adapter->IfType != IF_TYPE_ETHERNET_CSMACD && Adapter->IfType != IF_TYPE_IEEE80211))
+            const bool PhysicalIfType =
+                Adapter->IfType == IF_TYPE_ETHERNET_CSMACD || Adapter->IfType == IF_TYPE_IEEE80211;
+            const bool TunnelIfType =
+                Adapter->IfType == IF_TYPE_PROP_VIRTUAL || Adapter->IfType == IF_TYPE_TUNNEL;
+            if (Adapter->OperStatus != IfOperStatusUp || (!PhysicalIfType && !TunnelIfType))
                 continue;
             MIB_IF_ROW2 Record{};
             Record.InterfaceLuid = Adapter->Luid;
-            if (GetIfEntry2(&Record) != NO_ERROR || !Record.InterfaceAndOperStatusFlags.HardwareInterface)
+            if (GetIfEntry2(&Record) != NO_ERROR)
+                continue;
+            const bool IsHardware = Record.InterfaceAndOperStatusFlags.HardwareInterface != FALSE;
+            const bool IsMeshVpn = IsMeshVpnAdapter(Adapter->Description, Adapter->FriendlyName);
+            if (!IsHardware && !IsMeshVpn)
                 continue;
             const auto InboundFirewallBlocked = std::ranges::any_of(NetFlags.BlockedInbound,
                 [&](const GUID& Id) { return IsEqualGUID(Id, Record.InterfaceGuid); });
@@ -196,19 +223,25 @@ namespace lr::windows
                 [&](const GUID& Id) { return IsEqualGUID(Id, Record.InterfaceGuid); });
             const auto IsSecondary = IsSecondaryOrTetherAdapter(Adapter->Description, Adapter->FriendlyName);
             const auto IsWired = Adapter->IfType == IF_TYPE_ETHERNET_CSMACD;
+            // 物理有线/Wi-Fi 优先，Tailscale/WireGuard/ZeroTier 组网隧道 (+25) 次之，USB 共享/WSL (+40) 最低。
             const int Rank = (InboundFirewallBlocked ? 100 : 0) + (IsSecondary ? 40 : 0) +
-                (IsPrivateOrDomain ? 0 : 10) + (IsWired ? 0 : 2);
+                (IsMeshVpn ? 25 : 0) + (IsPrivateOrDomain ? 0 : 10) + (IsWired ? 0 : 2);
             for (auto* Address = Adapter->FirstUnicastAddress; Address; Address = Address->Next)
             {
                 if (!Address->Address.lpSockaddr || Address->Address.lpSockaddr->sa_family != AF_INET ||
                     Address->DadState != IpDadStatePreferred || !Address->OnLinkPrefixLength ||
-                    Address->OnLinkPrefixLength >= 32)
+                    Address->OnLinkPrefixLength > 32)
                     continue;
                 const auto* Ipv4 = reinterpret_cast<const sockaddr_in*>(Address->Address.lpSockaddr);
                 IPv4 Ip{ntohl(Ipv4->sin_addr.S_un.S_addr)};
+                const bool IsCgnat = (Ip.Value >> 22) == 0x191;
+                if (Address->OnLinkPrefixLength == 32 && !IsMeshVpn && !IsCgnat)
+                    continue;
                 if (Ip.IsLocalRange())
                 {
-                    Ranked.push_back({{Ip, Address->OnLinkPrefixLength, Adapter->IfIndex,
+                    const unsigned EffectivePrefix =
+                        (IsCgnat && Address->OnLinkPrefixLength == 32) ? 10u : Address->OnLinkPrefixLength;
+                    Ranked.push_back({{Ip, EffectivePrefix, Adapter->IfIndex,
                         Utf8(Adapter->FriendlyName ? Adapter->FriendlyName : L"LAN"), InboundFirewallBlocked},
                         Rank});
                 }

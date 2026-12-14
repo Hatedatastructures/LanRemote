@@ -463,10 +463,11 @@ auto WorkspaceBridge::State::SyncEmbeddedParallelDesktops(const win::SessionInfo
             }
         }
     }
-    // 自动为其余物理副屏 / 新建「+」并行虚拟桌面预热内嵌渲染面（后台 5fps 保活，点击标签 0.1ms 无感秒切）。
+    // 仅为用户主动新建的「+」并行虚拟桌面自动预热内嵌渲染面（0.1ms 无感秒切）；
+    // 物理副屏按需在点击标签时通过主机 <20ms SwitchMonitor 热切或在拖出独立窗口时开流，避免多屏连接空闲占用多路 NVENC。
     for (const auto& Disp : Info.Displays)
     {
-        if (Disp.Id == Info.Display || DetachedWindows_.contains(Disp.Id) ||
+        if (!Disp.IsVirtual || Disp.Primary || Disp.Id == Info.Display || DetachedWindows_.contains(Disp.Id) ||
             EmbeddedDisplays_.contains(Disp.Id) || ClosingEmbeddedDisplays_.contains(Disp.Id) ||
             FailedEmbeddedDisplays_.contains(Disp.Id))
         {

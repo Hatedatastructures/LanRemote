@@ -99,6 +99,30 @@ namespace lr::windows
             return std::clamp(static_cast<float>(Level.SDRWhiteLevel) * 0.08f, 80.f, 480.f);
         }
 
+        auto TargetFriendlyName(const detail::Target& Value)
+            -> std::string
+        {
+            DISPLAYCONFIG_TARGET_DEVICE_NAME DeviceName{};
+            DeviceName.header = {DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, sizeof(DeviceName),
+                Value.Adapter, Value.Id};
+            if (DisplayConfigGetDeviceInfo(&DeviceName.header) != ERROR_SUCCESS ||
+                !DeviceName.flags.friendlyNameFromEdid || DeviceName.monitorFriendlyDeviceName[0] == L'\0')
+            {
+                return {};
+            }
+            const std::wstring_view WideName(DeviceName.monitorFriendlyDeviceName);
+            const int Bytes = WideCharToMultiByte(CP_UTF8, 0, WideName.data(),
+                static_cast<int>(WideName.size()), nullptr, 0, nullptr, nullptr);
+            if (Bytes <= 0)
+            {
+                return {};
+            }
+            std::string Out(static_cast<std::size_t>(Bytes), '\0');
+            WideCharToMultiByte(CP_UTF8, 0, WideName.data(), static_cast<int>(WideName.size()),
+                Out.data(), Bytes, nullptr, nullptr);
+            return Out;
+        }
+
         auto IsSudoVdaAdapter(std::wstring Instance)
             -> bool
         {
@@ -522,6 +546,7 @@ namespace lr::windows
                 {
                     Result.SdrWhiteNits = SdrWhite(*Value);
                 }
+                Result.Name = TargetFriendlyName(*Value);
             }
             return Result;
         }

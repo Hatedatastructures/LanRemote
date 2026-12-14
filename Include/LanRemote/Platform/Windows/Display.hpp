@@ -3,6 +3,7 @@
 #include <LanRemote/Core/Input.hpp>
 
 #include <memory>
+#include <string>
 
 namespace lr::windows
 {
@@ -17,6 +18,7 @@ namespace lr::windows
         unsigned Id = 0;
         bool Primary = false;
         bool IsVirtual = false;
+        std::string Name;
 
         [[nodiscard]] DisplayMode Mode() const;
     };

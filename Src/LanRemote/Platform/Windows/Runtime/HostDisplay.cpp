@@ -150,14 +150,15 @@ namespace lr::windows
         {
             Current->SuppressDisplayChangeUntil = Clock::now() + std::chrono::seconds(4);
         }
-        if (Command.Action != DisplayAction::List && Options.AllowVirtualDisplay)
+        if (Command.Action == DisplayAction::Remove && Lease.Id != 0 && Options.AllowVirtualDisplay)
         {
-            for (auto& [Id, Stream] : Ctx.Streams)
+            // 仅关闭正在移除的扩展虚拟屏自身副流，保留其他正在显示的物理副屏独立窗口流。
+            if (const auto It = Ctx.Streams.find(Lease.Id); It != Ctx.Streams.end())
             {
-                Current->Permit->RemoveDisplay(Id);
-                co_await runtime::CloseEndpoint(Stream.Endpoint, static_cast<bool>(Ctx.Bridge));
+                Current->Permit->RemoveDisplay(It->first);
+                co_await runtime::CloseEndpoint(It->second.Endpoint, static_cast<bool>(Ctx.Bridge));
+                Ctx.Streams.erase(It);
             }
-            Ctx.Streams.clear();
         }
         auto Inventory = co_await HandleDisplayCommand(*Current, Lease,
             Ctx.ControlSession.PrimaryVirtual, Command, Ctx.DisplayRestart, Ctx.Endpoint,
@@ -583,20 +584,40 @@ namespace lr::windows
             // 被控实体屏息屏让出桌面，所有窗口与任务栏无缝移至主控窗口显示，断开或还原时自动恢复实体屏。
             try
             {
-                if (Lease.Extension)
-                {
-                    (void)Lease.Extension->Remove();
-                    Lease = {};
-                    co_await runtime::Pause(std::chrono::milliseconds(120));
-                }
                 Ctx.ControlSession.PrimaryVirtual.reset();
                 co_await runtime::Pause(std::chrono::milliseconds(120));
                 const unsigned TargetHz = std::clamp(
                     std::max({Current->Info.Requested.Fps, Ctx.Capture.Fps, Screen.Refresh}), 60u,
                     240u);
                 VideoConfig VdMode{Size.Width & ~1u, Size.Height & ~1u, TargetHz};
-                auto Taken =
-                    std::make_unique<VirtualDisplay>(VdMode, VirtualDisplayRole::PrimaryTakeover);
+                std::unique_ptr<VirtualDisplay> Taken;
+                bool RetryWithoutExtension = false;
+                try
+                {
+                    Taken = std::make_unique<VirtualDisplay>(VdMode, VirtualDisplayRole::PrimaryTakeover);
+                }
+                catch (const std::exception&)
+                {
+                    if (!Lease.Extension)
+                    {
+                        throw;
+                    }
+                    RetryWithoutExtension = true;
+                }
+                if (RetryWithoutExtension)
+                {
+                    // 仅当驱动或系统拒绝与现有扩展屏同时挂载时，回退清理扩展屏后重试一次。
+                    if (const auto It = Ctx.Streams.find(Lease.Id); It != Ctx.Streams.end())
+                    {
+                        Current->Permit->RemoveDisplay(It->first);
+                        co_await runtime::CloseEndpoint(It->second.Endpoint, static_cast<bool>(Ctx.Bridge));
+                        Ctx.Streams.erase(It);
+                    }
+                    (void)Lease.Extension->Remove();
+                    Lease = {};
+                    co_await runtime::Pause(std::chrono::milliseconds(120));
+                    Taken = std::make_unique<VirtualDisplay>(VdMode, VirtualDisplayRole::PrimaryTakeover);
+                }
                 const auto Until = Clock::now() + std::chrono::seconds(5);
                 std::optional<DisplayInfo> ReadyDisp;
                 while (!ReadyDisp && Ctx.Wire->Open() && !Current->Stopped && Clock::now() < Until)

@@ -143,8 +143,9 @@ namespace lr
     auto IPv4::IsLocalRange() const
         -> bool
     {
+        // RFC 1918 (10/8, 172.16/12, 192.168/16), RFC 3927 (169.254/16) 与 RFC 6598 CGNAT (100.64/10, Tailscale/NetBird 组网直连)。
         return (Value >> 24) == 10 || (Value >> 20) == 0xAC1 || (Value >> 16) == 0xC0A8 ||
-               (Value >> 16) == 0xA9FE;
+               (Value >> 16) == 0xA9FE || (Value >> 22) == 0x191;
     }
 
     auto IPv4::IsPublicUnicast() const
