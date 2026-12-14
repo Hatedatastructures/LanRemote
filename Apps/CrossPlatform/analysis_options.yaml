@@ -1,0 +1,46 @@
+# LanRemote Flutter / Dart 静态分析规则
+# 遵循 Docs/Standards/Coding.md：项目自有 Dart 标识符使用 PascalCase（私有前导 _），
+# 同时开启死代码、未使用符号与异步安全强校验。
+
+analyzer:
+  exclude:
+    - build/**
+    - .dart_tool/**
+    - .widget_preview/**
+    - android/**
+    - ios/**
+    - windows/**
+    - linux/**
+  errors:
+    dead_code: warning
+    unused_import: warning
+    unused_local_variable: warning
+    unused_field: warning
+    unused_element: warning
+    unawaited_futures: ignore
+
+linter:
+  rules:
+    # 代码正确性与资源生命周期
+    - avoid_empty_else
+    - avoid_relative_lib_imports
+    - cancel_subscriptions
+    - close_sinks
+    - empty_statements
+    - hash_and_equals
+    - no_duplicate_case_values
+    - prefer_void_to_null
+    - unrelated_type_equality_checks
+    - valid_regexps
+    # 清理垃圾与冗余代码
+    - avoid_unnecessary_containers
+    - empty_catches
+    - prefer_is_empty
+    - prefer_is_not_empty
+    - unnecessary_const
+    - unnecessary_new
+    - unnecessary_null_in_if_null_operators
+    - unnecessary_this
+    # 遵循项目 PascalCase 约定，关闭 camelCase 强校验
+    - non_constant_identifier_names: false
+    - constant_identifier_names: false

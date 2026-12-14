@@ -97,7 +97,7 @@ BitFieldColonSpacing: Both
 # 换行策略
 # 短参数同行，超宽参数按固定缩进换行
 # clang-format 会按行宽处理尾随返回类型。
-# Prism 要求 -> 固定另起一行，格式化后按 LanRemote 编码规范 复核。
+# LanRemote 要求 -> 固定另起一行，格式化后按 Docs/Standards/Coding.md 复核。
 # ═══════════════════════════════════════════════════════════════
 AlwaysBreakTemplateDeclarations: Yes
 AlwaysBreakBeforeMultilineStrings: false
@@ -113,9 +113,30 @@ ConstructorInitializerIndentWidth: 4
 ContinuationIndentWidth: 4
 
 # ═══════════════════════════════════════════════════════════════
-# Include 顺序按各平台头文件的构建契约保留。
-SortIncludes: Never
-IncludeBlocks: Preserve
+# Include 排序（参考 Prism 分组策略，并保证 winsock2.h 先于 windows.h）
+# LanRemote 项目头文件 → 第三方库 → 平台 SDK → 标准库 → 其他头文件
+# ═══════════════════════════════════════════════════════════════
+SortIncludes: CaseInsensitive
+IncludeBlocks: Regroup
+IncludeCategories:
+  # 项目公开头文件
+  - Regex: '^<LanRemote/.*\.hpp>'
+    Priority: 1
+  # 第三方库
+  - Regex: '^<(boost|openssl|gst|glib|flutter|sqlite3)/'
+    Priority: 2
+  # WinSock2 必须排在 windows.h 之前
+  - Regex: '^<winsock2\.h>'
+    Priority: 3
+  # Windows / WinRT / DirectX SDK
+  - Regex: '^<(ws2tcpip|mswsock|windows|windowsx|wrl|d3d11|dxgi|dwmapi|shlobj|iphlpapi|wtsapi32|winrt|commctrl|shellapi|timeapi|avrt|mmdeviceapi|audioclient|ole2|objbase|bcrypt|wincrypt|cfgmgr32|setupapi|netfw|netlistmgr|windns|winhttp|knownfolders|roapi|inspectable|unknwn)'
+    Priority: 4
+  # C++ 标准库
+  - Regex: '^<[a-z_][a-z0-9_]*(/[^>]*)?>'
+    Priority: 5
+  # 同模块私有/相对头文件
+  - Regex: '.*'
+    Priority: 6
 
 # ═══════════════════════════════════════════════════════════════
 # 杂项
