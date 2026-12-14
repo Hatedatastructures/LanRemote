@@ -251,8 +251,8 @@ namespace lr::windows
             : Page == detail::PanelPage::Displays
             ? 22 + 40 * DisplayRows + (Callbacks.OpenDisplays ? 36 : 0) + (CanDetach ? 36 : 0) +
                 (Callbacks.ScreenResolution ? 104 : 0) + (Callbacks.ScreenScale ? 104 : 0)
-            : Page == detail::PanelPage::Presets ? (Callbacks.QuickQuality ? 416
-                                                       : Callbacks.QualityProfile ? 236
+            : Page == detail::PanelPage::Presets ? (Callbacks.QuickQuality ? 478
+                                                       : Callbacks.QualityProfile ? 256
                                                                                   : 196)
             : Page == detail::PanelPage::Tools   ? 198
             : Page == detail::PanelPage::Window || Page == detail::PanelPage::Security ||

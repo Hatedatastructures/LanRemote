@@ -397,7 +397,10 @@ try
              Kind::PrivacyControl, Kind::PrivacyReply, Kind::PreviewSnapshotReq, Kind::PreviewSnapshotData,
              Kind::DevPreviewOpen, Kind::DevPreviewData, Kind::DevPreviewClose,
              Kind::TerminalList, Kind::TerminalListReply,
-             Kind::GameLibraryReq, Kind::GameLibraryReply, Kind::FileResumeOffer})
+             Kind::GameLibraryReq, Kind::GameLibraryReply, Kind::FileResumeOffer,
+             Kind::HostInfoReq, Kind::HostInfoReply, Kind::SelectDisplay,
+             Kind::FastInputOffer, Kind::FastInputReady, Kind::AccessAuth, Kind::AccessAuthReply,
+             Kind::VoiceUplink, Kind::DisplayStreamRate, Kind::StreamPerfControl})
     {
         const auto NewPacket = Encode({NewKind, ToBytes("ok")});
         const auto [DecodedKind, DecodedSize] = DecodeHeader(std::span(NewPacket).first<HeaderSize>());

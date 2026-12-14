@@ -262,7 +262,7 @@ namespace lr
         const auto Type = Reader.ReadU8();
         const auto Size = Reader.ReadU32();
         if (Type < static_cast<unsigned>(Kind::Pair) ||
-            Type > static_cast<unsigned>(Kind::DisplayStreamRate) || Size > MaxMessage)
+            Type > static_cast<unsigned>(Kind::StreamPerfControl) || Size > MaxMessage)
         {
             throw ProtocolError("invalid message header");
         }

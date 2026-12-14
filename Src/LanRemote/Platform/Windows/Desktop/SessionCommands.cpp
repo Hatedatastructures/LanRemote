@@ -82,14 +82,25 @@ namespace lr::windows
         if (Page == detail::PanelPage::Presets && Callbacks.QualityProfile &&
             (Id == detail::FirstQualityId || Id == detail::FirstQualityId + 1))
         {
-            DismissPanel();
+            const bool NeedProfileSwitch = Id != detail::FirstQualityId || Quality != QualityMode::Performance;
+            if (NeedProfileSwitch)
+            {
+                DismissPanel();
+            }
             if (CanControl())
             {
-                if (Id == detail::FirstQualityId && Callbacks.StreamPerformance && (FullFps || FullBitrate))
+                if (Callbacks.StreamPerformance && (FullFps || FullBitrate))
                 {
+                    FullFps = false;
+                    FullBitrate = false;
+                    UpdatePanelButtons();
+                    if (SubPanel)
+                    {
+                        InvalidateRect(SubPanel, nullptr, FALSE);
+                    }
                     Callbacks.StreamPerformance(false, false);
                 }
-                if (Id != detail::FirstQualityId || Quality != QualityMode::Performance)
+                if (NeedProfileSwitch)
                 {
                     Callbacks.QualityProfile(
                         Id == detail::FirstQualityId ? AutomaticQuality : CompatibilityQuality);
@@ -630,13 +641,25 @@ namespace lr::windows
         case detail::FullFpsId:
             if (Callbacks.StreamPerformance)
             {
-                Callbacks.StreamPerformance(!FullFps, FullBitrate);
+                FullFps = !FullFps;
+                UpdatePanelButtons();
+                if (SubPanel)
+                {
+                    InvalidateRect(SubPanel, nullptr, FALSE);
+                }
+                Callbacks.StreamPerformance(FullFps, FullBitrate);
             }
             break;
         case detail::FullBitrateId:
             if (Callbacks.StreamPerformance)
             {
-                Callbacks.StreamPerformance(FullFps, !FullBitrate);
+                FullBitrate = !FullBitrate;
+                UpdatePanelButtons();
+                if (SubPanel)
+                {
+                    InvalidateRect(SubPanel, nullptr, FALSE);
+                }
+                Callbacks.StreamPerformance(FullFps, FullBitrate);
             }
             break;
         case detail::FitId:
