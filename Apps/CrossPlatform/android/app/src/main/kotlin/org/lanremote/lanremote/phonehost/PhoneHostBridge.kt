@@ -30,6 +30,21 @@ class PhoneHostBridge(private val context: Context) {
         val method = MethodChannel(messenger, METHOD_CHANNEL)
         val events = EventChannel(messenger, EVENT_CHANNEL)
 
+        // 自动恢复上次开启的「允许电脑远控」前台服务（应用升级或重启后免手动重开）
+        val bootPrefs = context.getSharedPreferences("lanremote_phone_host", Context.MODE_PRIVATE)
+        if (bootPrefs.getBoolean("host_enabled", false) && PhoneHostService.currentInstance() == null) {
+            runCatching {
+                val intent = Intent(context, PhoneHostService::class.java).apply {
+                    action = PhoneHostService.ACTION_START
+                }
+                if (Build.VERSION.SDK_INT >= 26) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            }
+        }
+
         events.setStreamHandler(object : EventChannel.StreamHandler {
             override fun onListen(arguments: Any?, sink: EventChannel.EventSink?) {
                 eventSink = sink
@@ -49,6 +64,7 @@ class PhoneHostBridge(private val context: Context) {
                 "getState" -> result.success(PhoneHostService.buildStaticSnapshot(context))
                 "setEnabled" -> {
                     val enabled = call.argument<Boolean>("enabled") ?: false
+                    prefs.edit().putBoolean("host_enabled", enabled).apply()
                     val intent = Intent(context, PhoneHostService::class.java).apply {
                         action = if (enabled) PhoneHostService.ACTION_START else PhoneHostService.ACTION_STOP
                     }

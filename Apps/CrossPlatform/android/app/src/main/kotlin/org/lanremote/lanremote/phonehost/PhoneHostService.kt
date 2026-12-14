@@ -641,11 +641,11 @@ class PhoneHostService : Service() {
             runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY) }
 
             val autoScreenOff = prefs.getBoolean("auto_screen_off", true) && ((clientFlags and 1) != 0)
-            // Always native 1:1 physical resolution (maxDim=0), auto max refresh up to 144Hz, 20Mbps zero-bufferbloat HEVC
+            // Always native 1:1 physical resolution (maxDim=0), auto max refresh up to 144Hz, 32Mbps razor-sharp LAN HEVC
             val startCfg = byteArrayOf(
                 0.toByte(), 0.toByte(),
                 144.toByte(),
-                (20000 shr 16).toByte(), ((20000 shr 8) and 0xFF).toByte(), (20000 and 0xFF).toByte(),
+                (32000 shr 16).toByte(), ((32000 shr 8) and 0xFF).toByte(), (32000 and 0xFF).toByte(),
                 1.toByte(),
                 if (autoScreenOff) 1.toByte() else 0.toByte()
             )

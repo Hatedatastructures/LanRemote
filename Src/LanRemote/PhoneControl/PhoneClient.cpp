@@ -170,9 +170,9 @@ namespace lr::phone
                     {
                         const auto Now = std::chrono::steady_clock::now();
                         const auto Since = std::chrono::duration_cast<std::chrono::milliseconds>(Now - LastMoveSent);
-                        if (Since.count() < 6)
+                        if (Since.count() < 2)
                         {
-                            InputCv_.wait_for(Lock, std::chrono::milliseconds(6 - Since.count()));
+                            InputCv_.wait_for(Lock, std::chrono::milliseconds(2 - Since.count()));
                             continue;
                         }
                         Cmd = {detail::MsgTouch, std::move(PendingMove_)};
@@ -309,10 +309,12 @@ namespace lr::phone
                 if (Ds == INVALID_SOCKET) return INVALID_SOCKET;
                 const BOOL NoDelay = TRUE;
                 setsockopt(Ds, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&NoDelay), sizeof(NoDelay));
-                const int RcvBuf = 512 * 1024;
+                const int RcvBuf = 1024 * 1024;
                 const int SndBuf = 256 * 1024;
                 setsockopt(Ds, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&RcvBuf), sizeof(RcvBuf));
                 setsockopt(Ds, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&SndBuf), sizeof(SndBuf));
+                const int DscpEf = 0xB8;
+                setsockopt(Ds, IPPROTO_IP, IP_TOS, reinterpret_cast<const char*>(&DscpEf), sizeof(DscpEf));
                 const DWORD SetupTimeout = 2000;
                 setsockopt(Ds, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&SetupTimeout), sizeof(SetupTimeout));
                 setsockopt(Ds, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&SetupTimeout), sizeof(SetupTimeout));
@@ -605,8 +607,8 @@ namespace lr::phone
                             continue;
                         }
                         // 兜底：若直连端口被路由器隔离，回退至 45865 通道启动流
-                        const std::uint8_t FallbackCfg[8]{0, 0, 144, (20000 >> 16) & 0xFF,
-                            (20000 >> 8) & 0xFF, 20000 & 0xFF, 1,
+                        const std::uint8_t FallbackCfg[8]{0, 0, 144, (32000 >> 16) & 0xFF,
+                            (32000 >> 8) & 0xFF, 32000 & 0xFF, 1,
                             static_cast<std::uint8_t>(Options_.StartScreenOff ? 1 : 0)};
                         (void)SendEncrypted(detail::MsgStartStream, FallbackCfg);
                         continue;

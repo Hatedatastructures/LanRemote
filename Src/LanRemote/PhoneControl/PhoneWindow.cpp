@@ -693,7 +693,7 @@ namespace lr::phone::detail
                     else if (Telemetry_.TargetFpsSetting >= 90) NextFps = 60;
                     else NextFps = 144;
                     Telemetry_.TargetFpsSetting = NextFps;
-                    Callbacks_.OnStreamConfig(0 /* 始终原生 1:1 物理分辨率 */, NextFps, 20000u);
+                    Callbacks_.OnStreamConfig(0 /* 始终原生 1:1 物理分辨率 */, NextFps, 32000u);
                     InvalidateRect(Hwnd, nullptr, FALSE);
                 }
                 break;

@@ -186,13 +186,28 @@ final class DisplayBridge {
                 int dpi = info.getClass().getField("logicalDensityDpi").getInt(info);
                 int hz = 60;
                 try {
-                    Method getRr = info.getClass().getMethod("getRefreshRate");
-                    Object rr = getRr.invoke(info);
-                    if (rr instanceof Float) {
-                        hz = Math.max(60, Math.min(144, Math.round((Float) rr)));
+                    // Read the MAXIMUM hardware supported refresh rate from DisplayInfo.supportedModes
+                    // (NOT getRefreshRate(), which returns transient idle 60Hz under LTPO!)
+                    Object modesObj = info.getClass().getField("supportedModes").get(info);
+                    if (modesObj instanceof android.view.Display.Mode[]) {
+                        for (android.view.Display.Mode m : (android.view.Display.Mode[]) modesObj) {
+                            int r = Math.round(m.getRefreshRate());
+                            if (r > hz) hz = r;
+                        }
                     }
                 } catch (Throwable ignored) {
                 }
+                if (hz <= 60) {
+                    try {
+                        Method getRr = info.getClass().getMethod("getRefreshRate");
+                        Object rr = getRr.invoke(info);
+                        if (rr instanceof Float) {
+                            hz = Math.max(hz, Math.round((Float) rr));
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+                hz = Math.max(60, Math.min(165, hz));
                 if (w > 0 && h > 0) {
                     return new DisplayMetricsInfo(w, h, rot, dpi > 0 ? dpi : 420, hz);
                 }
