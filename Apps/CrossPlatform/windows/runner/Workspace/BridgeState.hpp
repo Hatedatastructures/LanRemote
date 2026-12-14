@@ -40,7 +40,10 @@ namespace workspace
 
     inline constexpr UINT WorkspaceChanged = WM_APP + 0x152;
     inline constexpr UINT OpenFilePicker = WM_APP + 0x153;
-    inline constexpr UINT RunWorkspaceTask = WM_APP + 0x154;
+    // 避开 WorkspaceBridge::FinishClosing (+0x154)、FlutterWindow::TrayMessage (+0x155) 与 ReceiverNetworkChanged (+0x156)。
+    inline constexpr UINT RunWorkspaceTask = WM_APP + 0x157;
+    static_assert(RunWorkspaceTask != WorkspaceBridge::FinishClosing &&
+        RunWorkspaceTask != WorkspaceBridge::ReceiverNetworkChanged);
     inline constexpr UINT_PTR DiscoveryTimer = 0x4c52;
     inline constexpr UINT_PTR PairingCountdown = 0x4c53;
     inline constexpr UINT_PTR ConnectionDeadline = 0x4c54;

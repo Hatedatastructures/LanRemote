@@ -1496,18 +1496,20 @@ namespace
             if ((CaptureDesktop && !CheckNativeDisplay) || PresentAv1 || Feature.Mode == L"session-ui" ||
                 Feature.Performance() || Feature.Soak() || Feature.LiveVideo() || Feature.QualityMatrix())
             {
-                SessionCallbacks Callbacks{[&](Input Event)
-                    {
-                        if (Feature.Mode == L"session-ui")
-                            SessionUiInput.push_back(Event);
-                        if (!Feature.Performance() || !Generation)
-                            return;
-                        if (Event.Kind == InputKind::Move)
-                            MotionDispatched[{Event.A, Event.B}] = perf::Ticks();
-                        Viewer.SendInputEvent(Event, Generation);
-                    },
-                    [&] { Viewer.Disconnect(); }, {},
-                    [] { return std::wstring(L"TLS 1.3\nDTLS-SRTP\nVideo and network diagnostics"); }};
+                SessionCallbacks Callbacks;
+                Callbacks.Input = [&](Input Event)
+                {
+                    if (Feature.Mode == L"session-ui")
+                        SessionUiInput.push_back(Event);
+                    if (!Feature.Performance() || !Generation)
+                        return;
+                    if (Event.Kind == InputKind::Move)
+                        MotionDispatched[{Event.A, Event.B}] = perf::Ticks();
+                    Viewer.SendInputEvent(Event, Generation);
+                };
+                Callbacks.Closed = [&] { Viewer.Disconnect(); };
+                Callbacks.Details = []
+                { return std::wstring(L"TLS 1.3\nDTLS-SRTP\nVideo and network diagnostics"); };
                 if (Feature.Mode == L"session-ui")
                     Callbacks.QuickQuality = [](std::optional<unsigned>, std::optional<unsigned>) {};
                 Surface = std::make_unique<SessionWindow>(std::move(Callbacks));
