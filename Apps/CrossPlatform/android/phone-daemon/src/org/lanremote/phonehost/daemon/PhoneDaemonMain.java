@@ -2,8 +2,10 @@ package org.lanremote.phonehost.daemon;
 
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
 import android.media.MediaFormat;
 import android.os.Bundle;
+import android.os.Process;
 import android.os.SystemClock;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -68,6 +70,12 @@ public final class PhoneDaemonMain {
             } catch (NumberFormatException ignored) {
             }
         }
+        final boolean benchOnly = args != null && args.length > 0 && "--bench".equals(args[0]);
+        if (benchOnly) {
+            runHardwareBench();
+            System.exit(0);
+            return;
+        }
         final boolean probeOnly = args != null && args.length > 0 && "--probe".equals(args[0]);
         if (probeOnly) {
             DisplayBridge.DisplayMetricsInfo info = DisplayBridge.getDisplayInfo();
@@ -109,6 +117,7 @@ public final class PhoneDaemonMain {
     }
 
     private static void handleAppConnection(Socket socket) throws IOException {
+        try { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY); } catch (Throwable ignored) {}
         DataInputStream in = new DataInputStream(new BufferedInputStream(socket.getInputStream(), 32768));
         DataOutputStream out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream(), 262144));
 
@@ -258,6 +267,7 @@ public final class PhoneDaemonMain {
     private static void runEncoderLoop(
             int maxDim, int fps, int bitrateKbps, boolean preferHevc, boolean startScreenOff,
             DataOutputStream out) {
+        try { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY); } catch (Throwable ignored) {}
         boolean firstStart = true;
         while (streaming) {
             DisplayBridge.DisplayMetricsInfo info = DisplayBridge.getDisplayInfo();
@@ -266,19 +276,9 @@ public final class PhoneDaemonMain {
             activeRotation = info.rotation;
 
             int targetFps = fps > 0 ? Math.min(fps, Math.max(60, info.refreshRate)) : Math.max(60, Math.min(144, info.refreshRate));
-            int encW = info.width;
-            int encH = info.height;
-            // maxDim == 0 means true 1:1 native physical resolution!
-            if (maxDim >= 480) {
-                int longest = Math.max(encW, encH);
-                if (longest > maxDim) {
-                    double scale = (double) maxDim / longest;
-                    encW = (int) Math.round(encW * scale);
-                    encH = (int) Math.round(encH * scale);
-                }
-            }
-            encW = Math.max(320, encW & ~7);
-            encH = Math.max(320, encH & ~7);
+            // Always 1:1 true native physical resolution (never downscale to 1080p/2K!)
+            int encW = Math.max(320, info.width & ~7);
+            int encH = Math.max(320, info.height & ~7);
             activeEncW = encW;
             activeEncH = encH;
 
@@ -415,14 +415,103 @@ public final class PhoneDaemonMain {
         }
     }
 
+    private static String pickHardwareEncoderName(String mime) {
+        try {
+            MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
+            String fallback = null;
+            for (MediaCodecInfo info : list.getCodecInfos()) {
+                if (!info.isEncoder()) continue;
+                boolean matches = false;
+                for (String t : info.getSupportedTypes()) {
+                    if (t.equalsIgnoreCase(mime)) {
+                        matches = true;
+                        break;
+                    }
+                }
+                if (!matches) continue;
+                String name = info.getName();
+                boolean hw = info.isHardwareAccelerated() && !info.isSoftwareOnly();
+                // Skip .cq (constant-quality photo encoder) which is capped to 20fps on Qualcomm!
+                if (name.endsWith(".cq")) continue;
+                if (hw) {
+                    if (name.contains("low_latency")) return name;
+                    if (fallback == null) fallback = name;
+                }
+            }
+            return fallback;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void runHardwareBench() {
+        DisplayBridge.DisplayMetricsInfo info = DisplayBridge.getDisplayInfo();
+        int encW = Math.max(320, info.width & ~7);
+        int encH = Math.max(320, info.height & ~7);
+        System.out.println("BENCH display=" + info.width + "x" + info.height + " hz=" + info.refreshRate
+                + " enc=" + encW + "x" + encH);
+        for (String mime : new String[]{MediaFormat.MIMETYPE_VIDEO_HEVC, MediaFormat.MIMETYPE_VIDEO_AVC}) {
+            String hwName = pickHardwareEncoderName(mime);
+            System.out.println("BENCH mime=" + mime + " hwEncoder=" + hwName);
+            MediaCodec codec = null;
+            DisplayBridge.CaptureDisplay cap = null;
+            try {
+                codec = createEncoder(mime, encW, encH, info.refreshRate, 20_000_000);
+                String actualName = codec.getName();
+                boolean isHw = codec.getCodecInfo().isHardwareAccelerated();
+                Surface surf = codec.createInputSurface();
+                codec.start();
+                cap = DisplayBridge.createCaptureDisplay(info.width, info.height, encW, encH, info.densityDpi, surf);
+                MediaCodec.BufferInfo bi = new MediaCodec.BufferInfo();
+                long startNs = System.nanoTime();
+                long endNs = startNs + 2_000_000_000L;
+                int frames = 0;
+                long totalBytes = 0;
+                long maxGapUs = 0;
+                long prevNs = 0;
+                while (System.nanoTime() < endNs) {
+                    int idx = codec.dequeueOutputBuffer(bi, 10000);
+                    if (idx >= 0) {
+                        long nowNs = System.nanoTime();
+                        if ((bi.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && bi.size > 0) {
+                            frames++;
+                            totalBytes += bi.size;
+                            if (prevNs != 0) {
+                                long gap = (nowNs - prevNs) / 1000L;
+                                if (gap > maxGapUs) maxGapUs = gap;
+                            }
+                            prevNs = nowNs;
+                        }
+                        codec.releaseOutputBuffer(idx, false);
+                    }
+                }
+                double sec = (System.nanoTime() - startNs) / 1e9;
+                System.out.println(String.format(
+                        "BENCH RESULT mime=%s actual=%s hw=%s frames=%d fps=%.1f mbps=%.2f maxGap=%.1fms",
+                        mime, actualName, isHw, frames, frames / sec, (totalBytes * 8.0) / (sec * 1e6),
+                        maxGapUs / 1000.0));
+            } catch (Throwable err) {
+                System.out.println("BENCH ERR mime=" + mime + ": " + err);
+            } finally {
+                if (cap != null) cap.close();
+                if (codec != null) {
+                    try { codec.stop(); } catch (Throwable ignored) {}
+                    try { codec.release(); } catch (Throwable ignored) {}
+                }
+            }
+        }
+    }
+
     private static MediaCodec createEncoder(String mime, int w, int h, int fps, int bitrateBps) throws IOException {
+        String hwName = pickHardwareEncoderName(mime);
+        boolean isMtk = hwName != null && hwName.contains("mtk");
         MediaFormat fmt = MediaFormat.createVideoFormat(mime, w, h);
         fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
         fmt.setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps);
         fmt.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
-        fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 5);
-        // Repeat static frame at ~30Hz cadence so remote HUD and initial frames stay responsive without wasting bandwidth
-        fmt.setInteger(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 33333);
+        fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
+        // 60Hz static floor (16.6ms) keeps display snappy while moving content runs at full 120-144Hz
+        fmt.setInteger(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 16666);
         try {
             // Zero B-frames + Android 11+ official KEY_LOW_LATENCY + Qualcomm/MTK ultra-low-latency vendor hints
             fmt.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
@@ -432,10 +521,13 @@ public final class PhoneDaemonMain {
             fmt.setInteger(MediaFormat.KEY_LATENCY, 1);
             fmt.setInteger("vendor.qti-ext-enc-low-latency.enable", 1);
             fmt.setInteger("vendor.low-latency.enable", 1);
-            fmt.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR);
+            // MediaTek VBR explodes to 62Mbps under high operating-rate and chokes Wi-Fi -> use CBR on MTK!
+            fmt.setInteger(MediaFormat.KEY_BITRATE_MODE, isMtk
+                    ? MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
+                    : MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR);
         } catch (Throwable ignored) {
         }
-        MediaCodec codec = MediaCodec.createEncoderByType(mime);
+        MediaCodec codec = hwName != null ? MediaCodec.createByCodecName(hwName) : MediaCodec.createEncoderByType(mime);
         try {
             codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
         } catch (Throwable strictErr) {
@@ -444,8 +536,8 @@ public final class PhoneDaemonMain {
             clean.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
             clean.setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps);
             clean.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
-            clean.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 5);
-            clean.setInteger(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 33333);
+            clean.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
+            clean.setInteger(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 16666);
             try {
                 clean.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
                 clean.setInteger(MediaFormat.KEY_PRIORITY, 0);
@@ -454,6 +546,9 @@ public final class PhoneDaemonMain {
             }
             codec.configure(clean, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
         }
+        System.out.println("LanRemote PhoneDaemon encoder=" + codec.getName()
+                + " hw=" + codec.getCodecInfo().isHardwareAccelerated()
+                + " " + w + "x" + h + "@" + fps + "fps");
         return codec;
     }
 

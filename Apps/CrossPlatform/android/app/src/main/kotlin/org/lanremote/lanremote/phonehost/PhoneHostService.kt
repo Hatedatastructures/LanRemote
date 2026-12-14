@@ -10,8 +10,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
+import android.os.Process
 import android.provider.Settings
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -24,7 +27,6 @@ import java.net.InetAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
-import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -150,7 +152,15 @@ class PhoneHostService : Service() {
     @Volatile private var daemonOut: DataOutputStream? = null
     @Volatile private var activeClientSocket: Socket? = null
     @Volatile private var activeClientChannel: EncryptedFrameChannel? = null
-    private val txQueue = ArrayBlockingQueue<Pair<Int, ByteArray>>(2)
+    private var wifiLowLatencyLock: WifiManager.WifiLock? = null
+    private var cpuWakeLock: PowerManager.WakeLock? = null
+
+    // Zero-allocation 2-slot ring buffer between daemon IPC RX and LAN encrypted TX
+    private class TxSlot(var buf: ByteArray = ByteArray(512 * 1024), var type: Int = 0, var len: Int = 0, var ready: Boolean = false)
+    private val txRingLock = Object()
+    private val txSlots = arrayOf(TxSlot(), TxSlot())
+    private var txReadIdx = 0
+    private var txWriteIdx = 0
     @Volatile private var txThread: Thread? = null
 
     private var daemonAcceptThread: Thread? = null
@@ -257,7 +267,8 @@ class PhoneHostService : Service() {
         activeClientChannel = null
         txThread?.interrupt()
         txThread = null
-        txQueue.clear()
+        clearTxRing()
+        releasePerformanceLocks()
         connectedPcName = ""
         connectedPcIp = ""
         screenOffActive = false
@@ -304,25 +315,73 @@ class PhoneHostService : Service() {
         }, "LanRemotePhoneDaemonRx").apply { isDaemon = true; start() }
     }
 
+    private fun acquirePerformanceLocks() {
+        runCatching {
+            if (wifiLowLatencyLock == null) {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                val mode = if (Build.VERSION.SDK_INT >= 29) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLowLatencyLock = wm?.createWifiLock(mode, "LanRemote:PhoneHostLowLatency")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wifiLowLatencyLock?.isHeld == false) wifiLowLatencyLock?.acquire()
+        }
+        runCatching {
+            if (cpuWakeLock == null) {
+                val pm = applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                cpuWakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LanRemote:PhoneHostCpu")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (cpuWakeLock?.isHeld == false) cpuWakeLock?.acquire(4 * 60 * 60 * 1000L)
+        }
+    }
+
+    private fun releasePerformanceLocks() {
+        runCatching { if (wifiLowLatencyLock?.isHeld == true) wifiLowLatencyLock?.release() }
+        runCatching { if (cpuWakeLock?.isHeld == true) cpuWakeLock?.release() }
+    }
+
+    private fun clearTxRing() {
+        synchronized(txRingLock) {
+            txSlots[0].ready = false
+            txSlots[1].ready = false
+            txReadIdx = 0
+            txWriteIdx = 0
+            txRingLock.notifyAll()
+        }
+    }
+
     private fun handleDaemonSocket(sock: Socket) {
+        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY) }
         runCatching { daemonSocket?.close() }
         daemonSocket = sock
         val input = DataInputStream(BufferedInputStream(sock.inputStream, 262144))
         val output = DataOutputStream(BufferedOutputStream(sock.outputStream, 32768))
         daemonOut = output
+        var rxScratch = ByteArray(512 * 1024)
         try {
             while (running.get()) {
                 val type = input.readUnsignedByte()
                 val len = input.readInt()
                 if (len < 0 || len > 8 * 1024 * 1024) break
-                val body = ByteArray(len)
-                input.readFully(body)
+                if (rxScratch.size < len) {
+                    rxScratch = ByteArray(maxOf(len, rxScratch.size * 2))
+                }
+                if (len > 0) {
+                    input.readFully(rxScratch, 0, len)
+                }
                 when (type) {
                     PhoneHostCrypto.MSG_HELLO_DAEMON -> {
-                        if (body.size >= 5) {
-                            daemonWidth = ((body[0].toInt() and 0xFF) shl 8) or (body[1].toInt() and 0xFF)
-                            daemonHeight = ((body[2].toInt() and 0xFF) shl 8) or (body[3].toInt() and 0xFF)
-                            screenOffSupported = body[4].toInt() != 0
+                        if (len >= 5) {
+                            daemonWidth = ((rxScratch[0].toInt() and 0xFF) shl 8) or (rxScratch[1].toInt() and 0xFF)
+                            daemonHeight = ((rxScratch[2].toInt() and 0xFF) shl 8) or (rxScratch[3].toInt() and 0xFF)
+                            screenOffSupported = rxScratch[4].toInt() != 0
                             daemonReady.set(true)
                             lastError = ""
                             refreshBeaconConfig()
@@ -331,21 +390,21 @@ class PhoneHostService : Service() {
                         }
                     }
                     PhoneHostCrypto.MSG_VIDEO_FRAME -> {
-                        if (body.isNotEmpty()) {
-                            screenOffActive = (body[0].toInt() and 8) != 0
+                        if (len > 0) {
+                            screenOffActive = (rxScratch[0].toInt() and 8) != 0
                         }
-                        enqueueClientFrame(type, body)
+                        enqueueClientFrameSlice(type, rxScratch, len)
                     }
                     PhoneHostCrypto.MSG_PONG -> {
-                        if (body.isNotEmpty()) {
-                            screenOffActive = body[0].toInt() != 0
+                        if (len > 0) {
+                            screenOffActive = rxScratch[0].toInt() != 0
                             publishState()
                         }
-                        enqueueClientFrame(type, body)
+                        enqueueClientFrameSlice(type, rxScratch, len)
                     }
                     PhoneHostCrypto.MSG_ERROR -> {
-                        lastError = String(body, Charsets.UTF_8)
-                        enqueueClientFrame(type, body)
+                        lastError = String(rxScratch, 0, len, Charsets.UTF_8)
+                        enqueueClientFrameSlice(type, rxScratch, len)
                         publishState()
                     }
                 }
@@ -364,16 +423,31 @@ class PhoneHostService : Service() {
         }
     }
 
-    private fun enqueueClientFrame(type: Int, body: ByteArray) {
+    private fun enqueueClientFrameSlice(type: Int, src: ByteArray, len: Int) {
         if (activeClientChannel == null) return
-        val item = Pair(type, body)
-        if (txQueue.offer(item)) return
-        // Non-blocking backpressure: drop only old non-critical P-frame so MediaCodec never stalls
         val critical = type != PhoneHostCrypto.MSG_VIDEO_FRAME ||
-            (body.isNotEmpty() && (body[0].toInt() and 3) != 0)
-        if (critical) {
-            txQueue.poll()
-            txQueue.offer(item)
+            (len > 0 && (src[0].toInt() and 3) != 0)
+        synchronized(txRingLock) {
+            var slot = txSlots[txWriteIdx]
+            if (slot.ready) {
+                if (!critical) {
+                    // Both slots busy with fresher/active frames: drop stale P-frame without blocking MediaCodec
+                    return
+                }
+                // Overwrite oldest queued slot for critical config/IDR/pong frame
+                txReadIdx = txWriteIdx
+            }
+            if (slot.buf.size < len) {
+                slot.buf = ByteArray(maxOf(len, slot.buf.size * 2))
+            }
+            if (len > 0) {
+                System.arraycopy(src, 0, slot.buf, 0, len)
+            }
+            slot.type = type
+            slot.len = len
+            slot.ready = true
+            txWriteIdx = (txWriteIdx + 1) and 1
+            txRingLock.notify()
         }
     }
 
@@ -502,15 +576,36 @@ class PhoneHostService : Service() {
 
             sendAuthReply(output, PhoneHostCrypto.STATUS_OK, daemonWidth, daemonHeight, screenOffSupported)
 
-            val channel = EncryptedFrameChannel(input, output, readKey = keyC2S, writeKey = keyS2C)
-            txQueue.clear()
+            val channel = EncryptedFrameChannel(input, socket.outputStream, readKey = keyC2S, writeKey = keyS2C)
+            clearTxRing()
+            acquirePerformanceLocks()
             activeClientSocket = socket
             activeClientChannel = channel
             val sender = Thread({
+                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY) }
+                var sendScratch = ByteArray(512 * 1024)
                 try {
                     while (running.get() && !socket.isClosed && activeClientChannel === channel) {
-                        val next = txQueue.take()
-                        channel.writeFrame(next.first, next.second)
+                        var type = 0
+                        var len = 0
+                        synchronized(txRingLock) {
+                            while (!txSlots[txReadIdx].ready) {
+                                if (!running.get() || socket.isClosed || activeClientChannel !== channel) return@Thread
+                                txRingLock.wait(250)
+                            }
+                            val slot = txSlots[txReadIdx]
+                            type = slot.type
+                            len = slot.len
+                            if (sendScratch.size < len) {
+                                sendScratch = ByteArray(maxOf(len, sendScratch.size * 2))
+                            }
+                            if (len > 0) {
+                                System.arraycopy(slot.buf, 0, sendScratch, 0, len)
+                            }
+                            slot.ready = false
+                            txReadIdx = (txReadIdx + 1) and 1
+                        }
+                        channel.writeFrameSlice(type, sendScratch, len)
                     }
                 } catch (_: Throwable) {
                 }
@@ -526,9 +621,10 @@ class PhoneHostService : Service() {
             socket.soTimeout = 8000 // Heartbeat timeout ensures auto screen-on if PC drops unexpectedly
             updateNotification()
             publishState()
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY) }
 
             val autoScreenOff = prefs.getBoolean("auto_screen_off", true) && ((clientFlags and 1) != 0)
-            // Native 1:1 physical resolution (maxDim=0), auto max refresh up to 144Hz (Pad=144Hz, OnePlus=120Hz), 20Mbps zero-bufferbloat HEVC
+            // Always native 1:1 physical resolution (maxDim=0), auto max refresh up to 144Hz, 20Mbps zero-bufferbloat HEVC
             val startCfg = byteArrayOf(
                 0.toByte(), 0.toByte(),
                 144.toByte(),
@@ -559,7 +655,8 @@ class PhoneHostService : Service() {
                     activeClientChannel = null
                     txThread?.interrupt()
                     txThread = null
-                    txQueue.clear()
+                    clearTxRing()
+                    releasePerformanceLocks()
                 }
                 connectedPcName = ""
                 connectedPcIp = ""

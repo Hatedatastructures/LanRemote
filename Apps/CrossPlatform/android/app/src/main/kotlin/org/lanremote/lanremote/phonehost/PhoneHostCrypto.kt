@@ -199,42 +199,68 @@ object PhoneHostCrypto {
 }
 
 /**
- * Bidirectional AES-256-GCM encrypted frame channel (4-byte length + ciphertext+16B tag).
+ * Bidirectional zero-allocation AES-256-GCM encrypted frame channel (4-byte length + ciphertext+16B tag).
  * Plaintext inside each frame is [1B type][payload...].
+ * Reuses native BoringSSL/Conscrypt Cipher instances & pre-allocated buffers to eliminate GC pauses at 120-144fps.
  */
 class EncryptedFrameChannel(
     private val input: DataInputStream,
-    private val output: DataOutputStream,
+    private val rawOut: java.io.OutputStream,
     readKey: ByteArray,
     writeKey: ByteArray
 ) {
     private val readSpec = SecretKeySpec(readKey, "AES")
     private val writeSpec = SecretKeySpec(writeKey, "AES")
+    private val writeCipher = Cipher.getInstance("AES/GCM/NoPadding")
+    private val readCipher = Cipher.getInstance("AES/GCM/NoPadding")
+    private val writeNonce = ByteArray(12)
+    private val readNonce = ByteArray(12)
+    private val typePrefix = ByteArray(1)
+    private var writeOutBuf = ByteArray(512 * 1024)
+    private var readEncBuf = ByteArray(4096)
+    private var readPlainBuf = ByteArray(4096)
     private val writeLock = Any()
     private var readSeq = 0L
     private var writeSeq = 0L
 
-    private fun buildNonce(seq: Long): ByteArray {
-        val nonce = ByteArray(12)
-        ByteBuffer.wrap(nonce, 4, 8).putLong(seq)
-        return nonce
+    private fun fillNonce(buf: ByteArray, seq: Long) {
+        buf[0] = 0; buf[1] = 0; buf[2] = 0; buf[3] = 0
+        buf[4] = (seq ushr 56).toByte()
+        buf[5] = (seq ushr 48).toByte()
+        buf[6] = (seq ushr 40).toByte()
+        buf[7] = (seq ushr 32).toByte()
+        buf[8] = (seq ushr 24).toByte()
+        buf[9] = (seq ushr 16).toByte()
+        buf[10] = (seq ushr 8).toByte()
+        buf[11] = seq.toByte()
     }
 
     @Throws(IOException::class)
     fun writeFrame(type: Int, payload: ByteArray) {
+        writeFrameSlice(type, payload, payload.size)
+    }
+
+    @Throws(IOException::class)
+    fun writeFrameSlice(type: Int, payload: ByteArray, length: Int) {
         synchronized(writeLock) {
-            val plain = ByteArray(1 + payload.size)
-            plain[0] = type.toByte()
-            if (payload.isNotEmpty()) {
-                System.arraycopy(payload, 0, plain, 1, payload.size)
+            val needed = 4 + 1 + length + 32
+            if (writeOutBuf.size < needed) {
+                writeOutBuf = ByteArray(maxOf(needed, writeOutBuf.size * 2))
             }
             val seq = writeSeq++
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, writeSpec, GCMParameterSpec(128, buildNonce(seq)))
-            val encrypted = cipher.doFinal(plain)
-            output.writeInt(encrypted.size)
-            output.write(encrypted)
-            output.flush()
+            fillNonce(writeNonce, seq)
+            writeCipher.init(Cipher.ENCRYPT_MODE, writeSpec, GCMParameterSpec(128, writeNonce))
+            typePrefix[0] = type.toByte()
+            var pos = 4
+            pos += writeCipher.update(typePrefix, 0, 1, writeOutBuf, pos)
+            pos += writeCipher.doFinal(payload, 0, length, writeOutBuf, pos)
+            val encLen = pos - 4
+            writeOutBuf[0] = (encLen ushr 24).toByte()
+            writeOutBuf[1] = (encLen ushr 16).toByte()
+            writeOutBuf[2] = (encLen ushr 8).toByte()
+            writeOutBuf[3] = encLen.toByte()
+            // Single direct socket write per frame: zero BufferedOutputStream copy, zero extra syscall
+            rawOut.write(writeOutBuf, 0, pos)
         }
     }
 
@@ -248,18 +274,23 @@ class EncryptedFrameChannel(
         if (len < 17 || len > 8 * 1024 * 1024) {
             throw IOException("Invalid encrypted frame size: $len")
         }
-        val encrypted = ByteArray(len)
-        input.readFully(encrypted)
+        if (readEncBuf.size < len) {
+            readEncBuf = ByteArray(maxOf(len, readEncBuf.size * 2))
+        }
+        input.readFully(readEncBuf, 0, len)
         val seq = readSeq++
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, readSpec, GCMParameterSpec(128, buildNonce(seq)))
-        val plain = try {
-            cipher.doFinal(encrypted)
+        fillNonce(readNonce, seq)
+        readCipher.init(Cipher.DECRYPT_MODE, readSpec, GCMParameterSpec(128, readNonce))
+        if (readPlainBuf.size < len) {
+            readPlainBuf = ByteArray(maxOf(len, readPlainBuf.size * 2))
+        }
+        val plainLen = try {
+            readCipher.doFinal(readEncBuf, 0, len, readPlainBuf, 0)
         } catch (e: Exception) {
             throw IOException("AEAD authentication failed", e)
         }
-        val type = plain[0].toInt() and 0xFF
-        val body = if (plain.size > 1) plain.copyOfRange(1, plain.size) else ByteArray(0)
+        val type = readPlainBuf[0].toInt() and 0xFF
+        val body = if (plainLen > 1) readPlainBuf.copyOfRange(1, plainLen) else ByteArray(0)
         return Pair(type, body)
     }
 }

@@ -47,7 +47,6 @@ namespace lr::phone::detail
         enum class PillId
         {
             None = 0,
-            ResMode,
             FpsMode,
             PowerToggle,
             NavBack,
@@ -498,12 +497,7 @@ namespace lr::phone::detail
                 !Telemetry_.ScreenOff, Telemetry_.ScreenOff, Telemetry_.Connected && Telemetry_.CanScreenOff);
 
             const std::wstring FpsLabel = std::to_wstring(Telemetry_.TargetFpsSetting) + L" Hz";
-            AddTopRight(PillId::FpsMode, FpsLabel, 58.0f, false, false, Telemetry_.Connected);
-
-            std::wstring ResLabel = L"原画";
-            if (Telemetry_.MaxDimSetting == 2160) ResLabel = L"2K";
-            else if (Telemetry_.MaxDimSetting == 1600) ResLabel = L"1080p";
-            AddTopRight(PillId::ResMode, ResLabel, 56.0f, false, false, Telemetry_.Connected);
+            AddTopRight(PillId::FpsMode, FpsLabel, 60.0f, false, false, Telemetry_.Connected);
             TopStatusRightLimit_ = RightX - 6.0f;
 
             // Bottom dock pills (centered sleek dock)
@@ -577,7 +571,7 @@ namespace lr::phone::detail
             if (Telemetry_.Connected && Telemetry_.VideoWidth >= 64)
             {
                 std::wstring MainText = Telemetry_.ScreenOff ? L"真息屏" : L"亮屏中";
-                std::wstring Meta = L"  ·  " + std::to_wstring(Telemetry_.VideoWidth) + L"×" +
+                std::wstring Meta = L"  ·  原生 " + std::to_wstring(Telemetry_.VideoWidth) + L"×" +
                     std::to_wstring(Telemetry_.VideoHeight);
                 if (Telemetry_.Fps >= 0.5)
                 {
@@ -690,19 +684,6 @@ namespace lr::phone::detail
             case PillId::PowerToggle:
                 if (Callbacks_.OnTogglePower) Callbacks_.OnTogglePower(Telemetry_.ScreenOff);
                 break;
-            case PillId::ResMode:
-                if (Callbacks_.OnStreamConfig)
-                {
-                    std::uint16_t NextDim = 0;
-                    std::uint32_t NextBitrate = 20000;
-                    if (Telemetry_.MaxDimSetting == 0) { NextDim = 2160; NextBitrate = 16000; }
-                    else if (Telemetry_.MaxDimSetting == 2160) { NextDim = 1600; NextBitrate = 10000; }
-                    else { NextDim = 0; NextBitrate = 20000; }
-                    Telemetry_.MaxDimSetting = NextDim;
-                    Callbacks_.OnStreamConfig(NextDim, Telemetry_.TargetFpsSetting, NextBitrate);
-                    InvalidateRect(Hwnd, nullptr, FALSE);
-                }
-                break;
             case PillId::FpsMode:
                 if (Callbacks_.OnStreamConfig)
                 {
@@ -712,9 +693,7 @@ namespace lr::phone::detail
                     else if (Telemetry_.TargetFpsSetting >= 90) NextFps = 60;
                     else NextFps = 144;
                     Telemetry_.TargetFpsSetting = NextFps;
-                    const std::uint32_t Bitrate = Telemetry_.MaxDimSetting == 0 ? 20000u
-                        : (Telemetry_.MaxDimSetting == 2160 ? 16000u : 10000u);
-                    Callbacks_.OnStreamConfig(Telemetry_.MaxDimSetting, NextFps, Bitrate);
+                    Callbacks_.OnStreamConfig(0 /* 始终原生 1:1 物理分辨率 */, NextFps, 20000u);
                     InvalidateRect(Hwnd, nullptr, FALSE);
                 }
                 break;
