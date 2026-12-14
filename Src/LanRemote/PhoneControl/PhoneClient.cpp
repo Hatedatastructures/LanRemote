@@ -7,8 +7,10 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -55,6 +57,12 @@ namespace lr::phone
             }
             return true;
         }
+
+        struct OutgoingCmd
+        {
+            std::uint8_t Type = 0;
+            std::vector<std::uint8_t> Body;
+        };
     } // namespace
 
     struct PhoneController::State : std::enable_shared_from_this<State>
@@ -90,6 +98,78 @@ namespace lr::phone
             }
         }
 
+        // 异步低延迟输入投递：永不阻塞 Win32 UI 线程，自动合并高频 ACTION_MOVE 避免拖动积压
+        auto EnqueueControl(std::uint8_t Type, std::vector<std::uint8_t> Body, bool CoalesceMove = false)
+            -> void
+        {
+            {
+                std::scoped_lock Lock(InputMtx_);
+                if (Stopping_.load(std::memory_order_acquire)) return;
+                if (CoalesceMove)
+                {
+                    PendingMove_ = std::move(Body);
+                    HasPendingMove_ = true;
+                }
+                else
+                {
+                    if (HasPendingMove_)
+                    {
+                        InputQueue_.push_back({detail::MsgTouch, std::move(PendingMove_)});
+                        HasPendingMove_ = false;
+                    }
+                    if (InputQueue_.size() >= 64)
+                    {
+                        InputQueue_.pop_front();
+                    }
+                    InputQueue_.push_back({Type, std::move(Body)});
+                }
+            }
+            InputCv_.notify_one();
+        }
+
+        auto RunInputSender()
+            -> void
+        {
+            auto LastMoveSent = std::chrono::steady_clock::now() - std::chrono::milliseconds(16);
+            while (!Stopping_.load(std::memory_order_acquire))
+            {
+                OutgoingCmd Cmd{};
+                bool HaveCmd = false;
+                {
+                    std::unique_lock Lock(InputMtx_);
+                    InputCv_.wait(Lock, [&]
+                    {
+                        return Stopping_.load(std::memory_order_acquire) || !InputQueue_.empty() || HasPendingMove_;
+                    });
+                    if (Stopping_.load(std::memory_order_acquire)) break;
+                    if (!InputQueue_.empty())
+                    {
+                        Cmd = std::move(InputQueue_.front());
+                        InputQueue_.pop_front();
+                        HaveCmd = true;
+                    }
+                    else if (HasPendingMove_)
+                    {
+                        const auto Now = std::chrono::steady_clock::now();
+                        const auto Since = std::chrono::duration_cast<std::chrono::milliseconds>(Now - LastMoveSent);
+                        if (Since.count() < 6)
+                        {
+                            InputCv_.wait_for(Lock, std::chrono::milliseconds(6 - Since.count()));
+                            continue;
+                        }
+                        Cmd = {detail::MsgTouch, std::move(PendingMove_)};
+                        HasPendingMove_ = false;
+                        LastMoveSent = std::chrono::steady_clock::now();
+                        HaveCmd = true;
+                    }
+                }
+                if (HaveCmd)
+                {
+                    (void)SendEncrypted(Cmd.Type, Cmd.Body);
+                }
+            }
+        }
+
         auto Start(PhoneConnectOptions Opts)
             -> void
         {
@@ -97,46 +177,68 @@ namespace lr::phone
             Options_ = std::move(Opts);
             Stopping_.store(false, std::memory_order_release);
             Active_.store(true, std::memory_order_release);
+            MaxDimSetting_ = 0; // 默认真原生物理分辨率
+            TargetFpsSetting_ = 120;
             Decoder_ = detail::CreatePhoneDecoder();
 
             auto Self = shared_from_this();
             detail::PhoneWindowCallbacks Cb;
             Cb.OnTouch = [Self](std::uint8_t Action, std::uint16_t Nx, std::uint16_t Ny)
             {
-                const std::uint8_t Body[6]{Action, 0,
+                std::vector<std::uint8_t> Body{Action, 0,
                     static_cast<std::uint8_t>(Nx >> 8), static_cast<std::uint8_t>(Nx & 0xFFu),
                     static_cast<std::uint8_t>(Ny >> 8), static_cast<std::uint8_t>(Ny & 0xFFu)};
-                (void)Self->SendEncrypted(detail::MsgTouch, Body);
+                Self->EnqueueControl(detail::MsgTouch, std::move(Body), Action == 2 /* ACTION_MOVE */);
             };
             Cb.OnScroll = [Self](std::uint16_t Nx, std::uint16_t Ny, std::int16_t DeltaY)
             {
                 const auto Dy = static_cast<std::uint16_t>(DeltaY);
-                const std::uint8_t Body[6]{
+                std::vector<std::uint8_t> Body{
                     static_cast<std::uint8_t>(Nx >> 8), static_cast<std::uint8_t>(Nx & 0xFFu),
                     static_cast<std::uint8_t>(Ny >> 8), static_cast<std::uint8_t>(Ny & 0xFFu),
                     static_cast<std::uint8_t>(Dy >> 8), static_cast<std::uint8_t>(Dy & 0xFFu)};
-                (void)Self->SendEncrypted(detail::MsgScroll, Body);
+                Self->EnqueueControl(detail::MsgScroll, std::move(Body));
             };
             Cb.OnKey = [Self](std::uint16_t KeyCode, std::uint8_t Action, std::uint8_t Meta)
             {
-                const std::uint8_t Body[4]{static_cast<std::uint8_t>(KeyCode >> 8),
+                std::vector<std::uint8_t> Body{static_cast<std::uint8_t>(KeyCode >> 8),
                     static_cast<std::uint8_t>(KeyCode & 0xFFu), Action, Meta};
-                (void)Self->SendEncrypted(detail::MsgKey, Body);
+                Self->EnqueueControl(detail::MsgKey, std::move(Body));
             };
             Cb.OnPasteText = [Self](std::string Text)
             {
-                (void)Self->SendEncrypted(detail::MsgText,
-                    {reinterpret_cast<const std::uint8_t*>(Text.data()), Text.size()});
+                std::vector<std::uint8_t> Body(Text.begin(), Text.end());
+                Self->EnqueueControl(detail::MsgText, std::move(Body));
             };
             Cb.OnTogglePower = [Self](bool ScreenOn)
             {
-                const std::uint8_t Body[1]{static_cast<std::uint8_t>(ScreenOn ? 1u : 0u)};
-                (void)Self->SendEncrypted(detail::MsgSetPower, Body);
+                Self->EnqueueControl(detail::MsgSetPower, {static_cast<std::uint8_t>(ScreenOn ? 1u : 0u)});
+            };
+            Cb.OnStreamConfig = [Self](std::uint16_t MaxDim, std::uint8_t Fps, std::uint32_t BitrateKbps)
+            {
+                Self->MaxDimSetting_ = MaxDim;
+                Self->TargetFpsSetting_ = Fps;
+                std::vector<std::uint8_t> Cfg{
+                    static_cast<std::uint8_t>((MaxDim >> 8) & 0xFFu),
+                    static_cast<std::uint8_t>(MaxDim & 0xFFu),
+                    Fps,
+                    static_cast<std::uint8_t>((BitrateKbps >> 16) & 0xFFu),
+                    static_cast<std::uint8_t>((BitrateKbps >> 8) & 0xFFu),
+                    static_cast<std::uint8_t>(BitrateKbps & 0xFFu),
+                    1u, // HEVC preferred
+                    0u, // keep current screen power state
+                };
+                Self->EnqueueControl(detail::MsgStartStream, std::move(Cfg));
+            };
+            Cb.OnRequestKeyframe = [Self]
+            {
+                Self->EnqueueControl(detail::MsgKeyframe, {});
             };
             Cb.OnExpose = [Self] { detail::ExposePhoneDecoder(Self->Decoder_); };
             Cb.OnClosed = [Self]
             {
                 Self->Stopping_.store(true, std::memory_order_release);
+                Self->InputCv_.notify_all();
                 Self->CloseSocket();
                 if (Self->Options_.OnClosed)
                 {
@@ -147,6 +249,7 @@ namespace lr::phone
             const std::wstring Title = L"LanRemote 手机远控 · " + Utf8ToWide(Options_.PhoneName) +
                 L" (" + Utf8ToWide(Options_.Address.Str()) + L")";
             Window_ = detail::CreatePhoneWindow(Title, Options_.DarkTheme, std::move(Cb));
+            InputThread_ = std::thread([Self] { Self->RunInputSender(); });
             NetThread_ = std::thread([Self] { Self->RunNetwork(); });
         }
 
@@ -184,10 +287,20 @@ namespace lr::phone
             -> void
         {
             Stopping_.store(true, std::memory_order_release);
+            InputCv_.notify_all();
             CloseSocket();
+            if (InputThread_.joinable() && InputThread_.get_id() != std::this_thread::get_id())
+            {
+                InputThread_.join();
+            }
             if (NetThread_.joinable() && NetThread_.get_id() != std::this_thread::get_id())
             {
                 NetThread_.join();
+            }
+            {
+                std::scoped_lock Lock(InputMtx_);
+                InputQueue_.clear();
+                HasPendingMove_ = false;
             }
             detail::StopPhoneDecoder(Decoder_);
             Decoder_.reset();
@@ -196,10 +309,23 @@ namespace lr::phone
             Active_.store(false, std::memory_order_release);
         }
 
-        auto Report(std::wstring UiText, std::string CallbackStatus = {})
+        auto PushUiState(std::wstring StatusText, std::string CallbackStatus = {})
             -> void
         {
-            detail::UpdatePhoneWindowState(Window_, std::move(UiText), VideoW_, VideoH_, ScreenOff_, CanScreenOff_);
+            detail::PhoneTelemetry T;
+            T.StatusText = std::move(StatusText);
+            T.VideoWidth = VideoW_;
+            T.VideoHeight = VideoH_;
+            T.Fps = LiveFps_;
+            T.BitrateMbps = LiveMbps_;
+            T.RttMs = LastRttMs_;
+            T.IsHevc = IsHevc_;
+            T.Connected = Connected_;
+            T.ScreenOff = ScreenOff_;
+            T.CanScreenOff = CanScreenOff_;
+            T.MaxDimSetting = MaxDimSetting_;
+            T.TargetFpsSetting = TargetFpsSetting_;
+            detail::UpdatePhoneWindowState(Window_, std::move(T));
             if (!CallbackStatus.empty() && Options_.OnStatus)
             {
                 Options_.OnStatus(std::move(CallbackStatus));
@@ -214,12 +340,15 @@ namespace lr::phone
             SOCKET Sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
             if (Sock == INVALID_SOCKET)
             {
-                Report(L"创建网络连接失败", "创建网络连接失败");
+                PushUiState(L"创建网络连接失败", "创建网络连接失败");
                 Active_.store(false, std::memory_order_release);
                 return;
             }
             const BOOL NoDelay = TRUE;
             setsockopt(Sock, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&NoDelay), sizeof(NoDelay));
+            const int SockBuf = 2 * 1024 * 1024;
+            setsockopt(Sock, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&SockBuf), sizeof(SockBuf));
+            setsockopt(Sock, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&SockBuf), sizeof(SockBuf));
             const DWORD HandshakeTimeoutMs = 35000;
             setsockopt(Sock, SOL_SOCKET, SO_RCVTIMEO,
                 reinterpret_cast<const char*>(&HandshakeTimeoutMs), sizeof(HandshakeTimeoutMs));
@@ -231,11 +360,12 @@ namespace lr::phone
             Addr.sin_port = htons(Options_.Port);
             Addr.sin_addr.S_un.S_addr = htonl(Options_.Address.Value);
 
-            Report(L"正在连接 " + Utf8ToWide(Options_.Address.Str()) + L"…");
+            Connected_ = false;
+            PushUiState(L"正在连接 " + Utf8ToWide(Options_.Address.Str()) + L"…");
             if (connect(Sock, reinterpret_cast<const sockaddr*>(&Addr), sizeof(Addr)) != 0)
             {
                 closesocket(Sock);
-                Report(L"无法连接手机，请确认手机已开启「允许电脑远控」且在同一局域网。", "连接手机失败");
+                PushUiState(L"无法连接手机，请确认手机已开启「允许电脑远控」且在同一局域网。", "连接手机失败");
                 Active_.store(false, std::memory_order_release);
                 return;
             }
@@ -248,7 +378,6 @@ namespace lr::phone
 
             try
             {
-                // 1) Read Server HELLO: magic(4) + ver(1) + serverFp(32) + serverNonce(32) + serverPub(65)
                 std::uint8_t Hello[134]{};
                 if (!RecvAll(Sock, Hello, sizeof(Hello)) ||
                     std::memcmp(Hello, detail::HelloMagic.data(), 4) != 0 ||
@@ -263,7 +392,6 @@ namespace lr::phone
                 std::memcpy(ServerNonce.data(), Hello + 37, 32);
                 std::memcpy(ServerPub.data(), Hello + 69, 65);
 
-                // 2) Generate ECDH + ClientNonce + Optional Same-Account HMAC Proof
                 detail::EphemeralEcdh Ecdh;
                 const auto ClientPub = Ecdh.PublicKey();
                 const auto ClientNonce = detail::Random32();
@@ -292,9 +420,8 @@ namespace lr::phone
                 {
                     throw std::runtime_error("发送认证报文失败");
                 }
-                Report(HasAccount ? L"正在验证同账号身份…" : L"等待手机端核对 IP 并确认允许…");
+                PushUiState(HasAccount ? L"正在验证同账号身份…" : L"等待手机端核对 IP 并确认允许…");
 
-                // 3) Read Auth Reply: status(1) + w(2) + h(2) + canScreenOff(1)
                 std::uint8_t Reply[6]{};
                 if (!RecvAll(Sock, Reply, sizeof(Reply)))
                 {
@@ -311,7 +438,7 @@ namespace lr::phone
                 }
                 if (Status == detail::StatusDaemonMissing)
                 {
-                    throw std::runtime_error("手机端真息屏引擎尚未激活，请先插 USB 点击「激活手机真息屏」");
+                    throw std::runtime_error("手机端真息屏引擎尚未激活，请先插 USB 点击「一键激活此手机」");
                 }
                 if (Status != detail::StatusOk)
                 {
@@ -332,24 +459,30 @@ namespace lr::phone
                     ChannelReady_ = true;
                 }
 
-                // Switch socket recv timeout to 1000ms so we can send 2s heartbeats cleanly
-                const DWORD StreamTimeoutMs = 1000;
+                const DWORD StreamTimeoutMs = 500;
                 setsockopt(Sock, SOL_SOCKET, SO_RCVTIMEO,
                     reinterpret_cast<const char*>(&StreamTimeoutMs), sizeof(StreamTimeoutMs));
 
-                Report(L"已连接 · 等待首帧画面…");
+                Connected_ = true;
+                PushUiState(L"已连接 · 等待首帧画面…");
                 std::uint64_t ReadSeq = 0;
-                auto NextPing = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-                auto FpsWindowStart = std::chrono::steady_clock::now();
+                auto NextPing = std::chrono::steady_clock::now();
+                auto PingSentAt = std::chrono::steady_clock::now();
+                bool PingPending = false;
+                auto StatsWindowStart = std::chrono::steady_clock::now();
                 unsigned FramesInWindow = 0;
-                double LiveFps = 0.0;
+                std::uint64_t BytesInWindow = 0;
+                std::vector<std::uint8_t> Cipher;
+                Cipher.reserve(256 * 1024);
 
                 while (!Stopping_.load(std::memory_order_acquire))
                 {
                     const auto Now = std::chrono::steady_clock::now();
                     if (Now >= NextPing)
                     {
-                        NextPing = Now + std::chrono::seconds(2);
+                        NextPing = Now + std::chrono::seconds(1);
+                        PingSentAt = Now;
+                        PingPending = true;
                         if (!SendEncrypted(detail::MsgPing, {}))
                         {
                             break;
@@ -378,7 +511,7 @@ namespace lr::phone
                     {
                         break;
                     }
-                    std::vector<std::uint8_t> Cipher(FrameLen);
+                    Cipher.resize(FrameLen);
                     if (!RecvAll(Sock, Cipher.data(), Cipher.size()))
                     {
                         break;
@@ -387,6 +520,7 @@ namespace lr::phone
                     if (Type == detail::MsgVideoFrame && Body.size() > 14)
                     {
                         const std::uint8_t Flags = Body[0];
+                        const bool IsConfig = (Flags & 1u) != 0;
                         const bool IsHevc = (Flags & 4u) != 0;
                         const bool ScreenOffNow = (Flags & 8u) != 0;
                         const unsigned Fw = (static_cast<unsigned>(Body[1]) << 8) | Body[2];
@@ -396,52 +530,65 @@ namespace lr::phone
                         {
                             PtsUs = (PtsUs << 8) | Body[6 + i];
                         }
-                        const bool StateChanged = Fw != VideoW_ || Fh != VideoH_ || ScreenOffNow != ScreenOff_;
+                        const bool StateChanged = Fw != VideoW_ || Fh != VideoH_ ||
+                            ScreenOffNow != ScreenOff_ || IsHevc != IsHevc_;
                         VideoW_ = Fw;
                         VideoH_ = Fh;
                         ScreenOff_ = ScreenOffNow;
+                        IsHevc_ = IsHevc;
                         detail::PushPhoneDecoderFrame(Decoder_, detail::PhoneWindowRenderHwnd(Window_),
-                            IsHevc, Fw, Fh, PtsUs,
+                            IsHevc, IsConfig, Fw, Fh, PtsUs,
                             std::span<const std::uint8_t>(Body.data() + 14, Body.size() - 14));
-                        ++FramesInWindow;
-                        const auto ElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                            std::chrono::steady_clock::now() - FpsWindowStart).count();
-                        if (StateChanged || ElapsedMs >= 1000)
+                        if (!IsConfig)
                         {
-                            if (ElapsedMs >= 1000)
+                            ++FramesInWindow;
+                        }
+                        BytesInWindow += Body.size();
+                        const auto ElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - StatsWindowStart).count();
+                        if (StateChanged || ElapsedMs >= 500)
+                        {
+                            if (ElapsedMs >= 500)
                             {
-                                LiveFps = FramesInWindow * 1000.0 / static_cast<double>(ElapsedMs);
+                                LiveFps_ = FramesInWindow * 1000.0 / static_cast<double>(ElapsedMs);
+                                LiveMbps_ = (BytesInWindow * 8.0) / (static_cast<double>(ElapsedMs) * 1000.0);
                                 FramesInWindow = 0;
-                                FpsWindowStart = std::chrono::steady_clock::now();
+                                BytesInWindow = 0;
+                                StatsWindowStart = std::chrono::steady_clock::now();
                             }
-                            const std::wstring ModeTag = ScreenOff_ ? L"真息屏中" : L"亮屏中";
-                            Report(ModeTag + L" · " + std::to_wstring(VideoW_) + L"×" +
-                                std::to_wstring(VideoH_) + L" · " +
-                                std::to_wstring(static_cast<int>(LiveFps + 0.5)) + L" fps");
+                            PushUiState(ScreenOff_ ? L"真息屏中" : L"亮屏中");
                         }
                     }
                     else if (Type == detail::MsgPong && !Body.empty())
                     {
+                        if (PingPending)
+                        {
+                            PingPending = false;
+                            const auto Rtt = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - PingSentAt).count();
+                            LastRttMs_ = static_cast<int>(std::max<long long>(1, Rtt));
+                        }
                         ScreenOff_ = Body[0] != 0;
-                        Report((ScreenOff_ ? L"真息屏中 · " : L"亮屏中 · ") +
-                            std::to_wstring(VideoW_) + L"×" + std::to_wstring(VideoH_));
+                        PushUiState(ScreenOff_ ? L"真息屏中" : L"亮屏中");
                     }
                     else if (Type == detail::MsgError && !Body.empty())
                     {
                         const std::string ErrMsg(reinterpret_cast<const char*>(Body.data()), Body.size());
-                        Report(L"手机端异常：" + Utf8ToWide(ErrMsg), ErrMsg);
+                        PushUiState(L"手机端异常：" + Utf8ToWide(ErrMsg), ErrMsg);
                     }
                 }
+                Connected_ = false;
                 if (!Stopping_.load(std::memory_order_acquire))
                 {
-                    Report(L"手机远控已断开（手机已自动恢复亮屏）");
+                    PushUiState(L"手机远控已断开（手机已自动恢复亮屏）");
                 }
             }
             catch (const std::exception& Err)
             {
+                Connected_ = false;
                 if (!Stopping_.load(std::memory_order_acquire))
                 {
-                    Report(Utf8ToWide(Err.what()), Err.what());
+                    PushUiState(Utf8ToWide(Err.what()), Err.what());
                 }
             }
             CloseSocket();
@@ -453,8 +600,15 @@ namespace lr::phone
         std::shared_ptr<detail::PhoneVideoDecoder> Decoder_;
         std::shared_ptr<detail::PhoneWindow> Window_;
         std::thread NetThread_;
+        std::thread InputThread_;
         std::atomic_bool Stopping_{false};
         std::atomic_bool Active_{false};
+
+        std::mutex InputMtx_;
+        std::condition_variable InputCv_;
+        std::deque<OutgoingCmd> InputQueue_;
+        std::vector<std::uint8_t> PendingMove_;
+        bool HasPendingMove_ = false;
 
         std::mutex WriteMtx_;
         SOCKET Sock_ = INVALID_SOCKET;
@@ -465,8 +619,15 @@ namespace lr::phone
 
         unsigned VideoW_ = 0;
         unsigned VideoH_ = 0;
+        double LiveFps_ = 0.0;
+        double LiveMbps_ = 0.0;
+        int LastRttMs_ = -1;
+        bool IsHevc_ = true;
+        bool Connected_ = false;
         bool ScreenOff_ = false;
         bool CanScreenOff_ = false;
+        std::uint16_t MaxDimSetting_ = 0;
+        std::uint8_t TargetFpsSetting_ = 120;
     };
 
     PhoneController::PhoneController()

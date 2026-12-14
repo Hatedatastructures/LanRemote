@@ -87,6 +87,8 @@ public final class PhoneDaemonMain {
         while (true) {
             try (Socket socket = new Socket(InetAddress.getByName("127.0.0.1"), ipcPort)) {
                 socket.setTcpNoDelay(true);
+                socket.setSendBufferSize(2 * 1024 * 1024);
+                socket.setReceiveBufferSize(512 * 1024);
                 lastErr = "";
                 System.out.println("LanRemote PhoneDaemon connected to app on 127.0.0.1:" + ipcPort);
                 handleAppConnection(socket);
@@ -107,8 +109,8 @@ public final class PhoneDaemonMain {
     }
 
     private static void handleAppConnection(Socket socket) throws IOException {
-        DataInputStream in = new DataInputStream(new BufferedInputStream(socket.getInputStream(), 16384));
-        DataOutputStream out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream(), 65536));
+        DataInputStream in = new DataInputStream(new BufferedInputStream(socket.getInputStream(), 32768));
+        DataOutputStream out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream(), 262144));
 
         DisplayBridge.DisplayMetricsInfo info = DisplayBridge.getDisplayInfo();
         activeDisplayW = info.width;
@@ -145,7 +147,7 @@ public final class PhoneDaemonMain {
                     return;
                 }
                 int maxDim = ((body[0] & 0xFF) << 8) | (body[1] & 0xFF);
-                int fps = Math.max(15, Math.min(120, body[2] & 0xFF));
+                int fps = Math.max(15, Math.min(144, body[2] & 0xFF));
                 int bitrateKbps = ((body[3] & 0xFF) << 16) | ((body[4] & 0xFF) << 8) | (body[5] & 0xFF);
                 boolean preferHevc = (body[6] & 0xFF) != 0;
                 boolean startScreenOff = (body[7] & 0xFF) != 0;
@@ -263,14 +265,17 @@ public final class PhoneDaemonMain {
             activeDisplayH = info.height;
             activeRotation = info.rotation;
 
+            int targetFps = fps > 0 ? Math.min(fps, Math.max(60, info.refreshRate)) : Math.max(60, Math.min(120, info.refreshRate));
             int encW = info.width;
             int encH = info.height;
-            int limit = maxDim >= 480 ? maxDim : 1920;
-            int longest = Math.max(encW, encH);
-            if (longest > limit) {
-                double scale = (double) limit / longest;
-                encW = (int) Math.round(encW * scale);
-                encH = (int) Math.round(encH * scale);
+            // maxDim == 0 means true 1:1 native physical resolution!
+            if (maxDim >= 480) {
+                int longest = Math.max(encW, encH);
+                if (longest > maxDim) {
+                    double scale = (double) maxDim / longest;
+                    encW = (int) Math.round(encW * scale);
+                    encH = (int) Math.round(encH * scale);
+                }
             }
             encW = Math.max(320, encW & ~7);
             encH = Math.max(320, encH & ~7);
@@ -280,17 +285,33 @@ public final class PhoneDaemonMain {
             MediaCodec codec = null;
             DisplayBridge.CaptureDisplay capture = null;
             int codecId = preferHevc ? 2 : 1;
+            int bitrateBps = Math.max(4000, bitrateKbps) * 1000;
             try {
                 String mime = preferHevc ? MediaFormat.MIMETYPE_VIDEO_HEVC : MediaFormat.MIMETYPE_VIDEO_AVC;
                 try {
-                    codec = createEncoder(mime, encW, encH, fps, Math.max(2000, bitrateKbps) * 1000);
-                } catch (Throwable hevcErr) {
+                    codec = createEncoder(mime, encW, encH, targetFps, bitrateBps);
+                } catch (Throwable primaryErr) {
                     if (preferHevc) {
                         codecId = 1;
-                        codec = createEncoder(MediaFormat.MIMETYPE_VIDEO_AVC, encW, encH, fps,
-                                Math.max(2000, bitrateKbps) * 1000);
+                        try {
+                            codec = createEncoder(MediaFormat.MIMETYPE_VIDEO_AVC, encW, encH, targetFps, bitrateBps);
+                        } catch (Throwable avcErr) {
+                            // Hardware encoder rejected native size -> safe fallback to 2560 longest edge
+                            int longest = Math.max(encW, encH);
+                            if (longest > 2560) {
+                                double s = 2560.0 / longest;
+                                encW = Math.max(320, ((int) Math.round(encW * s)) & ~7);
+                                encH = Math.max(320, ((int) Math.round(encH * s)) & ~7);
+                                activeEncW = encW;
+                                activeEncH = encH;
+                                codecId = 2;
+                                codec = createEncoder(MediaFormat.MIMETYPE_VIDEO_HEVC, encW, encH, targetFps, bitrateBps);
+                            } else {
+                                throw avcErr;
+                            }
+                        }
                     } else {
-                        throw hevcErr;
+                        throw primaryErr;
                     }
                 }
                 Surface inputSurface = codec.createInputSurface();
@@ -306,48 +327,67 @@ public final class PhoneDaemonMain {
                     }
                 }
 
+                // Background orientation watcher so DisplayManager IPC never stalls encoder frame dequeue
+                final AtomicBoolean orientationChanged = new AtomicBoolean(false);
+                final int watchRot = activeRotation;
+                final int watchW = activeDisplayW;
+                final int watchH = activeDisplayH;
+                Thread rotWatcher = new Thread(() -> {
+                    while (streaming && !orientationChanged.get()) {
+                        try {
+                            Thread.sleep(600);
+                        } catch (InterruptedException ie) {
+                            break;
+                        }
+                        if (!streaming) break;
+                        DisplayBridge.DisplayMetricsInfo cur = DisplayBridge.getDisplayInfo();
+                        if (cur.rotation != watchRot || cur.width != watchW || cur.height != watchH) {
+                            orientationChanged.set(true);
+                            break;
+                        }
+                    }
+                }, "LanRemotePhoneRotWatch");
+                rotWatcher.setDaemon(true);
+                rotWatcher.start();
+
                 MediaCodec.BufferInfo bi = new MediaCodec.BufferInfo();
-                long nextRotCheck = SystemClock.uptimeMillis() + 400;
-                while (streaming) {
-                    int idx = codec.dequeueOutputBuffer(bi, 25000);
+                byte[] reusableFrame = new byte[256 * 1024];
+                while (streaming && !orientationChanged.get()) {
+                    int idx = codec.dequeueOutputBuffer(bi, 16000);
                     if (idx >= 0) {
                         try {
                             ByteBuffer buf = codec.getOutputBuffer(idx);
                             if (buf != null && bi.size > 0) {
+                                int totalLen = 14 + bi.size;
+                                if (reusableFrame.length < totalLen) {
+                                    reusableFrame = new byte[Math.max(totalLen, reusableFrame.length * 2)];
+                                }
                                 buf.position(bi.offset);
                                 buf.limit(bi.offset + bi.size);
-                                byte[] frame = new byte[14 + bi.size];
                                 int flags = 0;
                                 if ((bi.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) flags |= 1;
                                 if ((bi.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0) flags |= 2;
                                 if (codecId == 2) flags |= 4;
                                 if (screenOffActive) flags |= 8;
-                                frame[0] = (byte) flags;
-                                frame[1] = (byte) (encW >> 8);
-                                frame[2] = (byte) encW;
-                                frame[3] = (byte) (encH >> 8);
-                                frame[4] = (byte) encH;
-                                frame[5] = (byte) activeRotation;
+                                reusableFrame[0] = (byte) flags;
+                                reusableFrame[1] = (byte) (encW >> 8);
+                                reusableFrame[2] = (byte) encW;
+                                reusableFrame[3] = (byte) (encH >> 8);
+                                reusableFrame[4] = (byte) encH;
+                                reusableFrame[5] = (byte) activeRotation;
                                 long pts = bi.presentationTimeUs;
                                 for (int i = 0; i < 8; i++) {
-                                    frame[6 + i] = (byte) (pts >> (56 - i * 8));
+                                    reusableFrame[6 + i] = (byte) (pts >> (56 - i * 8));
                                 }
-                                buf.get(frame, 14, bi.size);
-                                sendPacket(out, PKT_VIDEO_FRAME, frame);
+                                buf.get(reusableFrame, 14, bi.size);
+                                sendPacketSlice(out, PKT_VIDEO_FRAME, reusableFrame, totalLen);
                             }
                         } finally {
                             codec.releaseOutputBuffer(idx, false);
                         }
                     }
-                    long now = SystemClock.uptimeMillis();
-                    if (now >= nextRotCheck) {
-                        nextRotCheck = now + 400;
-                        DisplayBridge.DisplayMetricsInfo cur = DisplayBridge.getDisplayInfo();
-                        if (cur.rotation != activeRotation || cur.width != activeDisplayW || cur.height != activeDisplayH) {
-                            break; // Rebuild capture + encoder cleanly for new orientation
-                        }
-                    }
                 }
+                rotWatcher.interrupt();
             } catch (Throwable err) {
                 try {
                     String msg = err.getMessage() != null ? err.getMessage() : err.getClass().getSimpleName();
@@ -380,16 +420,40 @@ public final class PhoneDaemonMain {
         fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
         fmt.setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps);
         fmt.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
-        fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
-        fmt.setInteger(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100000);
+        fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 5);
+        // Repeat static frame at ~30Hz cadence so remote HUD and initial frames stay responsive without wasting bandwidth
+        fmt.setInteger(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 33333);
         try {
-            fmt.setInteger(MediaFormat.KEY_OPERATING_RATE, fps);
+            // Zero B-frames + Android 11+ official KEY_LOW_LATENCY + Qualcomm/MTK ultra-low-latency vendor hints
+            fmt.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
+            fmt.setInteger(MediaFormat.KEY_OPERATING_RATE, Math.max(fps, 120));
             fmt.setInteger(MediaFormat.KEY_PRIORITY, 0);
-            fmt.setInteger(MediaFormat.KEY_LATENCY, 0);
+            fmt.setInteger("low-latency", 1);
+            fmt.setInteger(MediaFormat.KEY_LATENCY, 1);
+            fmt.setInteger("vendor.qti-ext-enc-low-latency.enable", 1);
+            fmt.setInteger("vendor.low-latency.enable", 1);
+            fmt.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR);
         } catch (Throwable ignored) {
         }
         MediaCodec codec = MediaCodec.createEncoderByType(mime);
-        codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+        try {
+            codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+        } catch (Throwable strictErr) {
+            // Fallback without vendor keys if strict codec rejects them
+            MediaFormat clean = MediaFormat.createVideoFormat(mime, w, h);
+            clean.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+            clean.setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps);
+            clean.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
+            clean.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 5);
+            clean.setInteger(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 33333);
+            try {
+                clean.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
+                clean.setInteger(MediaFormat.KEY_PRIORITY, 0);
+                clean.setInteger("low-latency", 1);
+            } catch (Throwable ignored) {
+            }
+            codec.configure(clean, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+        }
         return codec;
     }
 
@@ -414,10 +478,14 @@ public final class PhoneDaemonMain {
     }
 
     private static void sendPacket(DataOutputStream out, int type, byte[] payload) throws IOException {
+        sendPacketSlice(out, type, payload, payload.length);
+    }
+
+    private static void sendPacketSlice(DataOutputStream out, int type, byte[] payload, int length) throws IOException {
         synchronized (WRITE_LOCK) {
             out.writeByte(type);
-            out.writeInt(payload.length);
-            out.write(payload);
+            out.writeInt(length);
+            out.write(payload, 0, length);
             out.flush();
         }
     }

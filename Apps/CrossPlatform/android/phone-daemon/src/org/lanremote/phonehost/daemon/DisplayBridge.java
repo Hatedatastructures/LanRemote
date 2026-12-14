@@ -32,12 +32,14 @@ final class DisplayBridge {
         final int height;
         final int rotation;
         final int densityDpi;
+        final int refreshRate;
 
-        DisplayMetricsInfo(int width, int height, int rotation, int densityDpi) {
+        DisplayMetricsInfo(int width, int height, int rotation, int densityDpi, int refreshRate) {
             this.width = width;
             this.height = height;
             this.rotation = rotation;
             this.densityDpi = densityDpi;
+            this.refreshRate = refreshRate;
         }
     }
 
@@ -182,13 +184,22 @@ final class DisplayBridge {
                 int h = info.getClass().getField("logicalHeight").getInt(info);
                 int rot = info.getClass().getField("rotation").getInt(info);
                 int dpi = info.getClass().getField("logicalDensityDpi").getInt(info);
+                int hz = 60;
+                try {
+                    Method getRr = info.getClass().getMethod("getRefreshRate");
+                    Object rr = getRr.invoke(info);
+                    if (rr instanceof Float) {
+                        hz = Math.max(60, Math.min(144, Math.round((Float) rr)));
+                    }
+                } catch (Throwable ignored) {
+                }
                 if (w > 0 && h > 0) {
-                    return new DisplayMetricsInfo(w, h, rot, dpi > 0 ? dpi : 420);
+                    return new DisplayMetricsInfo(w, h, rot, dpi > 0 ? dpi : 420, hz);
                 }
             }
         } catch (Throwable ignored) {
         }
-        return new DisplayMetricsInfo(1080, 2400, 0, 420);
+        return new DisplayMetricsInfo(1080, 2400, 0, 420, 60);
     }
 
     static CaptureDisplay createCaptureDisplay(int srcW, int srcH, int encW, int encH, int dpi, Surface surface)

@@ -171,7 +171,7 @@ if(LR_WINDOWS)
             "${LR_GST_ROOT}/include/gstreamer-1.0" "${LR_GST_ROOT}/include/glib-2.0"
             "${LR_GST_ROOT}/lib/glib-2.0/include" "${LR_GST_ROOT}/lib/gstreamer-1.0/include")
         target_compile_definitions(lr_phone_control PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00 UNICODE _UNICODE)
-        target_link_libraries(lr_phone_control PUBLIC lr_core OpenSSL::Crypto ws2_32 dwmapi user32 gdi32
+        target_link_libraries(lr_phone_control PUBLIC lr_core OpenSSL::Crypto ws2_32 dwmapi user32 gdi32 d2d1 dwrite
             "${LR_GST_gstreamer-1.0}" "${LR_GST_gstapp-1.0}" "${LR_GST_gstvideo-1.0}" "${LR_GST_gobject-2.0}" "${LR_GST_glib-2.0}")
         add_library(lr_runtime STATIC
             Src/LanRemote/Platform/Windows/Runtime/Account.cpp

@@ -93,9 +93,26 @@ namespace lr::phone::detail
     class PhoneVideoDecoder;
     [[nodiscard]] auto CreatePhoneDecoder() -> std::shared_ptr<PhoneVideoDecoder>;
     auto PushPhoneDecoderFrame(const std::shared_ptr<PhoneVideoDecoder>& Dec, void* Hwnd, bool IsHevc,
-        unsigned Width, unsigned Height, std::uint64_t PtsUs, std::span<const std::uint8_t> AnnexB) -> void;
+        bool IsConfig, unsigned Width, unsigned Height, std::uint64_t PtsUs,
+        std::span<const std::uint8_t> AnnexB) -> void;
     auto ExposePhoneDecoder(const std::shared_ptr<PhoneVideoDecoder>& Dec) -> void;
     auto StopPhoneDecoder(const std::shared_ptr<PhoneVideoDecoder>& Dec) -> void;
+
+    struct PhoneTelemetry
+    {
+        std::wstring StatusText;
+        unsigned VideoWidth = 0;
+        unsigned VideoHeight = 0;
+        double Fps = 0.0;
+        double BitrateMbps = 0.0;
+        int RttMs = -1;
+        bool IsHevc = true;
+        bool Connected = false;
+        bool ScreenOff = false;
+        bool CanScreenOff = false;
+        std::uint16_t MaxDimSetting = 0; // 0 = 原画物理分辨率, 2160 = 2K, 1600 = 1080p
+        std::uint8_t TargetFpsSetting = 120;
+    };
 
     struct PhoneWindowCallbacks
     {
@@ -104,6 +121,8 @@ namespace lr::phone::detail
         std::function<void(std::uint16_t AndroidKeyCode, std::uint8_t Action, std::uint8_t Meta)> OnKey;
         std::function<void(std::string Text)> OnPasteText;
         std::function<void(bool ScreenOn)> OnTogglePower;
+        std::function<void(std::uint16_t MaxDim, std::uint8_t Fps, std::uint32_t BitrateKbps)> OnStreamConfig;
+        std::function<void()> OnRequestKeyframe;
         std::function<void()> OnExpose;
         std::function<void()> OnClosed;
     };
@@ -112,7 +131,6 @@ namespace lr::phone::detail
     [[nodiscard]] auto CreatePhoneWindow(std::wstring Title, bool DarkTheme, PhoneWindowCallbacks Callbacks)
         -> std::shared_ptr<PhoneWindow>;
     [[nodiscard]] auto PhoneWindowRenderHwnd(const std::shared_ptr<PhoneWindow>& Win) -> void*;
-    auto UpdatePhoneWindowState(const std::shared_ptr<PhoneWindow>& Win, std::wstring Status,
-        unsigned VideoWidth, unsigned VideoHeight, bool ScreenOff, bool CanScreenOff) -> void;
+    auto UpdatePhoneWindowState(const std::shared_ptr<PhoneWindow>& Win, PhoneTelemetry Telemetry) -> void;
     auto ClosePhoneWindow(const std::shared_ptr<PhoneWindow>& Win) -> void;
 } // namespace lr::phone::detail

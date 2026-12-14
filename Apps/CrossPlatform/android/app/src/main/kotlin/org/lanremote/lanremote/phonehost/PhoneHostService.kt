@@ -24,6 +24,7 @@ import java.net.InetAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -149,6 +150,8 @@ class PhoneHostService : Service() {
     @Volatile private var daemonOut: DataOutputStream? = null
     @Volatile private var activeClientSocket: Socket? = null
     @Volatile private var activeClientChannel: EncryptedFrameChannel? = null
+    private val txQueue = ArrayBlockingQueue<Pair<Int, ByteArray>>(8)
+    @Volatile private var txThread: Thread? = null
 
     private var daemonAcceptThread: Thread? = null
     private var tcpAcceptThread: Thread? = null
@@ -252,6 +255,9 @@ class PhoneHostService : Service() {
         runCatching { activeClientSocket?.close() }
         activeClientSocket = null
         activeClientChannel = null
+        txThread?.interrupt()
+        txThread = null
+        txQueue.clear()
         connectedPcName = ""
         connectedPcIp = ""
         screenOffActive = false
@@ -287,6 +293,7 @@ class PhoneHostService : Service() {
                 while (running.get()) {
                     val sock = server.accept()
                     sock.tcpNoDelay = true
+                    runCatching { sock.receiveBufferSize = 2 * 1024 * 1024 }
                     Thread({ handleDaemonSocket(sock) }, "LanRemotePhoneDaemonConn").apply {
                         isDaemon = true
                         start()
@@ -300,8 +307,8 @@ class PhoneHostService : Service() {
     private fun handleDaemonSocket(sock: Socket) {
         runCatching { daemonSocket?.close() }
         daemonSocket = sock
-        val input = DataInputStream(BufferedInputStream(sock.inputStream, 65536))
-        val output = DataOutputStream(BufferedOutputStream(sock.outputStream, 16384))
+        val input = DataInputStream(BufferedInputStream(sock.inputStream, 262144))
+        val output = DataOutputStream(BufferedOutputStream(sock.outputStream, 32768))
         daemonOut = output
         try {
             while (running.get()) {
@@ -327,18 +334,18 @@ class PhoneHostService : Service() {
                         if (body.isNotEmpty()) {
                             screenOffActive = (body[0].toInt() and 8) != 0
                         }
-                        runCatching { activeClientChannel?.writeFrame(type, body) }
+                        enqueueClientFrame(type, body)
                     }
                     PhoneHostCrypto.MSG_PONG -> {
                         if (body.isNotEmpty()) {
                             screenOffActive = body[0].toInt() != 0
                             publishState()
                         }
-                        runCatching { activeClientChannel?.writeFrame(type, body) }
+                        enqueueClientFrame(type, body)
                     }
                     PhoneHostCrypto.MSG_ERROR -> {
                         lastError = String(body, Charsets.UTF_8)
-                        runCatching { activeClientChannel?.writeFrame(type, body) }
+                        enqueueClientFrame(type, body)
                         publishState()
                     }
                 }
@@ -354,6 +361,19 @@ class PhoneHostService : Service() {
                 updateNotification()
                 publishState()
             }
+        }
+    }
+
+    private fun enqueueClientFrame(type: Int, body: ByteArray) {
+        if (activeClientChannel == null) return
+        val item = Pair(type, body)
+        if (txQueue.offer(item)) return
+        // Non-blocking backpressure: drop only old non-critical P-frame so MediaCodec never stalls
+        val critical = type != PhoneHostCrypto.MSG_VIDEO_FRAME ||
+            (body.isNotEmpty() && (body[0].toInt() and 3) != 0)
+        if (critical) {
+            txQueue.poll()
+            txQueue.offer(item)
         }
     }
 
@@ -398,9 +418,14 @@ class PhoneHostService : Service() {
         var acquiredSlot = false
         try {
             socket.tcpNoDelay = true
+            runCatching {
+                socket.sendBufferSize = 2 * 1024 * 1024
+                socket.receiveBufferSize = 512 * 1024
+                socket.trafficClass = 0x10 // IPTOS_LOWDELAY
+            }
             socket.soTimeout = 15000
-            val input = DataInputStream(BufferedInputStream(socket.getInputStream(), 32768))
-            val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 65536))
+            val input = DataInputStream(BufferedInputStream(socket.getInputStream(), 65536))
+            val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 262144))
 
             val serverFp = PhoneHostCrypto.getOrCreateHostFingerprint(this)
             val serverNonce = PhoneHostCrypto.randomBytes(32)
@@ -477,8 +502,23 @@ class PhoneHostService : Service() {
             sendAuthReply(output, PhoneHostCrypto.STATUS_OK, daemonWidth, daemonHeight, screenOffSupported)
 
             val channel = EncryptedFrameChannel(input, output, readKey = keyC2S, writeKey = keyS2C)
+            txQueue.clear()
             activeClientSocket = socket
             activeClientChannel = channel
+            val sender = Thread({
+                try {
+                    while (running.get() && !socket.isClosed && activeClientChannel === channel) {
+                        val next = txQueue.take()
+                        channel.writeFrame(next.first, next.second)
+                    }
+                } catch (_: Throwable) {
+                }
+            }, "LanRemotePhoneTx").apply {
+                isDaemon = true
+                priority = Thread.MAX_PRIORITY
+                start()
+            }
+            txThread = sender
             connectedPcName = pcName
             connectedPcIp = realRemoteIp
             lastError = ""
@@ -487,11 +527,11 @@ class PhoneHostService : Service() {
             publishState()
 
             val autoScreenOff = prefs.getBoolean("auto_screen_off", true) && ((clientFlags and 1) != 0)
-            // Default start stream immediately (1920 maxDim, 60fps, 16Mbps HEVC, optional screen-off)
+            // Native 1:1 physical resolution (maxDim=0), up to 120fps, 36Mbps HEVC low-latency LAN stream
             val startCfg = byteArrayOf(
-                (1920 shr 8).toByte(), (1920 and 0xFF).toByte(),
-                60.toByte(),
-                (16000 shr 16).toByte(), ((16000 shr 8) and 0xFF).toByte(), (16000 and 0xFF).toByte(),
+                0.toByte(), 0.toByte(),
+                120.toByte(),
+                (36000 shr 16).toByte(), ((36000 shr 8) and 0xFF).toByte(), (36000 and 0xFF).toByte(),
                 1.toByte(),
                 if (autoScreenOff) 1.toByte() else 0.toByte()
             )
@@ -516,6 +556,9 @@ class PhoneHostService : Service() {
                 if (activeClientSocket === socket) {
                     activeClientSocket = null
                     activeClientChannel = null
+                    txThread?.interrupt()
+                    txThread = null
+                    txQueue.clear()
                 }
                 connectedPcName = ""
                 connectedPcIp = ""

@@ -12,11 +12,12 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace lr::phone::detail
 {
     /**
-     * @brief 独立轻量 GStreamer D3D11 硬件解码器，直接将手机推来的 HEVC/H.264 Annex-B 帧渲染到 Win32 HWND。
+     * @brief 极速零丢帧 GStreamer D3D11 硬件解码器，直接将手机推来的 HEVC/H.264 Annex-B 帧渲染到 Win32 HWND。
      */
     class PhoneVideoDecoder
     {
@@ -32,8 +33,8 @@ namespace lr::phone::detail
             Stop();
         }
 
-        auto PushFrame(void* TargetHwnd, bool IsHevc, unsigned Width, unsigned Height,
-            std::uint64_t PtsUs, std::span<const std::uint8_t> AnnexB)
+        auto PushFrame(void* TargetHwnd, bool IsHevc, bool IsConfig, unsigned Width, unsigned Height,
+            std::uint64_t /*PtsUs*/, std::span<const std::uint8_t> AnnexB)
             -> void
         {
             if (!TargetHwnd || AnnexB.empty() || Width < 64 || Height < 64)
@@ -41,25 +42,25 @@ namespace lr::phone::detail
                 return;
             }
             std::scoped_lock Lock(Mutex_);
-            if (!Pipeline_ || CodecIsHevc_ != IsHevc || Width_ != Width || Height_ != Height ||
-                TargetHwnd_ != TargetHwnd)
+            if (IsConfig)
+            {
+                CachedConfig_.assign(AnnexB.begin(), AnnexB.end());
+            }
+            const bool NeedRebuild = !Pipeline_ || CodecIsHevc_ != IsHevc || Width_ != Width ||
+                Height_ != Height || TargetHwnd_ != TargetHwnd;
+            if (NeedRebuild)
             {
                 RebuildLocked(TargetHwnd, IsHevc, Width, Height);
+                if (!IsConfig && !CachedConfig_.empty() && AppSrc_)
+                {
+                    PushRawLocked(CachedConfig_);
+                }
             }
             if (!AppSrc_)
             {
                 return;
             }
-            GstBuffer* Buf = gst_buffer_new_allocate(nullptr, AnnexB.size(), nullptr);
-            if (!Buf)
-            {
-                return;
-            }
-            gst_buffer_fill(Buf, 0, AnnexB.data(), AnnexB.size());
-            GST_BUFFER_PTS(Buf) = PtsUs * 1000ull;
-            GST_BUFFER_DTS(Buf) = GST_CLOCK_TIME_NONE;
-            GST_BUFFER_DURATION(Buf) = GST_CLOCK_TIME_NONE;
-            (void)gst_app_src_push_buffer(GST_APP_SRC(AppSrc_), Buf);
+            PushRawLocked(AnnexB);
         }
 
         auto Expose()
@@ -77,9 +78,26 @@ namespace lr::phone::detail
         {
             std::scoped_lock Lock(Mutex_);
             StopLocked();
+            CachedConfig_.clear();
         }
 
     private:
+        auto PushRawLocked(std::span<const std::uint8_t> Data)
+            -> void
+        {
+            GstBuffer* Buf = gst_buffer_new_allocate(nullptr, Data.size(), nullptr);
+            if (!Buf)
+            {
+                return;
+            }
+            gst_buffer_fill(Buf, 0, Data.data(), Data.size());
+            // sync=FALSE + 无时钟排队，确保 D3D11 解码完成瞬间零延迟上屏
+            GST_BUFFER_PTS(Buf) = GST_CLOCK_TIME_NONE;
+            GST_BUFFER_DTS(Buf) = GST_CLOCK_TIME_NONE;
+            GST_BUFFER_DURATION(Buf) = GST_CLOCK_TIME_NONE;
+            (void)gst_app_src_push_buffer(GST_APP_SRC(AppSrc_), Buf);
+        }
+
         auto StopLocked()
             -> void
         {
@@ -145,18 +163,29 @@ namespace lr::phone::detail
                 GstCaps* Caps = gst_caps_new_simple(MediaType,
                     "stream-format", G_TYPE_STRING, "byte-stream",
                     "alignment", G_TYPE_STRING, "au", nullptr);
+                // 禁止 appsrc 随意丢弃中间 P 帧导致花屏/卡顿，保持 4MB 非阻塞缓冲
                 g_object_set(Src,
                     "caps", Caps,
                     "is-live", TRUE,
                     "format", GST_FORMAT_TIME,
                     "stream-type", GST_APP_STREAM_TYPE_STREAM,
                     "do-timestamp", FALSE,
-                    "max-buffers", static_cast<guint64>(2),
-                    "leaky-type", 2,
+                    "block", FALSE,
+                    "max-bytes", static_cast<guint64>(4u * 1024u * 1024u),
                     nullptr);
                 gst_caps_unref(Caps);
                 g_object_set(Parse, "config-interval", -1, nullptr);
-                g_object_set(Sink, "sync", FALSE, "async", FALSE, "qos", FALSE, nullptr);
+                if (g_object_class_find_property(G_OBJECT_GET_CLASS(Dec), "discard-corrupted-frames"))
+                {
+                    g_object_set(Dec, "discard-corrupted-frames", FALSE, nullptr);
+                }
+                g_object_set(Sink,
+                    "sync", FALSE,
+                    "async", FALSE,
+                    "qos", FALSE,
+                    "max-lateness", static_cast<gint64>(-1),
+                    "enable-last-sample", FALSE,
+                    nullptr);
                 if (g_object_class_find_property(G_OBJECT_GET_CLASS(Sink), "force-aspect-ratio"))
                 {
                     g_object_set(Sink, "force-aspect-ratio", TRUE, nullptr);
@@ -209,6 +238,7 @@ namespace lr::phone::detail
         bool CodecIsHevc_ = true;
         unsigned Width_ = 0;
         unsigned Height_ = 0;
+        std::vector<std::uint8_t> CachedConfig_;
     };
 
     auto CreatePhoneDecoder()
@@ -218,12 +248,13 @@ namespace lr::phone::detail
     }
 
     auto PushPhoneDecoderFrame(const std::shared_ptr<PhoneVideoDecoder>& Dec, void* Hwnd, bool IsHevc,
-        unsigned Width, unsigned Height, std::uint64_t PtsUs, std::span<const std::uint8_t> AnnexB)
+        bool IsConfig, unsigned Width, unsigned Height, std::uint64_t PtsUs,
+        std::span<const std::uint8_t> AnnexB)
         -> void
     {
         if (Dec)
         {
-            Dec->PushFrame(Hwnd, IsHevc, Width, Height, PtsUs, AnnexB);
+            Dec->PushFrame(Hwnd, IsHevc, IsConfig, Width, Height, PtsUs, AnnexB);
         }
     }
 
