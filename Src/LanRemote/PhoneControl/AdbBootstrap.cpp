@@ -438,8 +438,16 @@ namespace lr::phone
             L"settings put global wifi_sleep_policy 2; "
             L"dumpsys deviceidle whitelist +org.lanremote.lanremote; "
             L"dumpsys deviceidle whitelist +org.lanremote.lanremote.dev; "
-            L"am set-standby-bucket org.lanremote.lanremote active; "
-            L"am set-standby-bucket org.lanremote.lanremote.dev active\"",
+            L"am set-standby-bucket org.lanremote.lanremote exempted; "
+            L"am set-standby-bucket org.lanremote.lanremote.dev exempted; "
+            L"cmd appops set org.lanremote.lanremote RUN_IN_BACKGROUND allow; "
+            L"cmd appops set org.lanremote.lanremote RUN_ANY_IN_BACKGROUND allow; "
+            L"cmd appops set org.lanremote.lanremote WAKE_LOCK allow; "
+            L"cmd appops set org.lanremote.lanremote START_FOREGROUND allow; "
+            L"cmd appops set org.lanremote.lanremote.dev RUN_IN_BACKGROUND allow; "
+            L"cmd appops set org.lanremote.lanremote.dev RUN_ANY_IN_BACKGROUND allow; "
+            L"cmd appops set org.lanremote.lanremote.dev WAKE_LOCK allow; "
+            L"cmd appops set org.lanremote.lanremote.dev START_FOREGROUND allow\"",
             5000);
 
         // 2) 推送真息屏守护进程 DEX

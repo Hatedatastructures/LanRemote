@@ -320,6 +320,27 @@ class _PhoneHostPageState extends State<PhoneHostPage>
                           color: Hairline,
                         ),
                         ColorOsSettingRow(
+                          Glyph: ColorOsGlyph.TeamShield,
+                          Tone: _State.BatteryExempt ? Mint : Accent,
+                          Title: '允许远控期间持续后台运行',
+                          Subtitle: _State.BatteryExempt
+                              ? '已加入系统电池白名单 · 后台常驻与远控期间防冻结保活已开启'
+                              : '点击授权忽略电池优化，防止 ColorOS / HyperOS 在后台冻结或杀进程',
+                          OnTap: () async {
+                            if (_State.BatteryExempt) {
+                              _Toast('已开启后台免冻结白名单，远控期间允许持续后台运行');
+                            } else {
+                              await PhoneHostChannel.RequestBatteryExemption();
+                            }
+                          },
+                        ),
+                        Divider(
+                          height: 0.5,
+                          thickness: 0.5,
+                          indent: 64,
+                          color: Hairline,
+                        ),
+                        ColorOsSettingRow(
                           Glyph: ColorOsGlyph.Settings,
                           Tone: Accent,
                           Title: '打开系统开发者选项',

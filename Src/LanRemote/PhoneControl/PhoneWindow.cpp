@@ -47,6 +47,7 @@ namespace lr::phone::detail
         enum class PillId
         {
             None = 0,
+            QualityMode,
             FpsMode,
             PowerToggle,
             NavBack,
@@ -498,6 +499,13 @@ namespace lr::phone::detail
 
             const std::wstring FpsLabel = std::to_wstring(Telemetry_.TargetFpsSetting) + L" Hz";
             AddTopRight(PillId::FpsMode, FpsLabel, 60.0f, false, false, Telemetry_.Connected);
+
+            if (DipW >= 460.0f)
+            {
+                const bool HighFpsScale = Telemetry_.MaxDimSetting >= 720;
+                AddTopRight(PillId::QualityMode, HighFpsScale ? L"2K高帧" : L"原画",
+                    HighFpsScale ? 62.0f : 50.0f, HighFpsScale, false, Telemetry_.Connected);
+            }
             TopStatusRightLimit_ = RightX - 6.0f;
 
             // Bottom dock pills (centered sleek dock)
@@ -582,7 +590,7 @@ namespace lr::phone::detail
                 {
                     Meta += L" · " + std::to_wstring(static_cast<int>(Telemetry_.Fps + 0.5)) + L" fps";
                 }
-                if (AvailW >= 260.0f && Telemetry_.BitrateMbps >= 0.1)
+                if (AvailW >= 220.0f && Telemetry_.BitrateMbps >= 0.1)
                 {
                     Meta += L" · " + FormatFixed1(Telemetry_.BitrateMbps) + L" Mbps";
                 }
@@ -696,6 +704,15 @@ namespace lr::phone::detail
             case PillId::PowerToggle:
                 if (Callbacks_.OnTogglePower) Callbacks_.OnTogglePower(Telemetry_.ScreenOff);
                 break;
+            case PillId::QualityMode:
+                if (Callbacks_.OnStreamConfig)
+                {
+                    const std::uint16_t NextMaxDim = (Telemetry_.MaxDimSetting >= 720) ? 0u : 2160u;
+                    Telemetry_.MaxDimSetting = NextMaxDim;
+                    Callbacks_.OnStreamConfig(NextMaxDim, Telemetry_.TargetFpsSetting, 36000u);
+                    InvalidateRect(Hwnd, nullptr, FALSE);
+                }
+                break;
             case PillId::FpsMode:
                 if (Callbacks_.OnStreamConfig)
                 {
@@ -705,7 +722,7 @@ namespace lr::phone::detail
                     else if (Telemetry_.TargetFpsSetting >= 90) NextFps = 60;
                     else NextFps = 144;
                     Telemetry_.TargetFpsSetting = NextFps;
-                    Callbacks_.OnStreamConfig(0 /* 始终原生 1:1 物理分辨率 */, NextFps, 32000u);
+                    Callbacks_.OnStreamConfig(Telemetry_.MaxDimSetting, NextFps, 36000u);
                     InvalidateRect(Hwnd, nullptr, FALSE);
                 }
                 break;

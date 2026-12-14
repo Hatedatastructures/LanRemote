@@ -15,6 +15,7 @@ class PhoneHostState {
     this.AutoScreenOff = true,
     this.HasWriteSecureSettings = false,
     this.WirelessDebuggingOn = false,
+    this.BatteryExempt = false,
     this.ConnectedPcName = '',
     this.ConnectedPcIp = '',
     this.LocalIp = '',
@@ -33,6 +34,7 @@ class PhoneHostState {
     AutoScreenOff: Data['autoScreenOff'] != false,
     HasWriteSecureSettings: Data['hasWriteSecureSettings'] == true,
     WirelessDebuggingOn: Data['wirelessDebuggingOn'] == true,
+    BatteryExempt: Data['batteryExempt'] == true,
     ConnectedPcName: (Data['connectedPcName'] as String?) ?? '',
     ConnectedPcIp: (Data['connectedPcIp'] as String?) ?? '',
     LocalIp: (Data['localIp'] as String?) ?? '',
@@ -50,6 +52,7 @@ class PhoneHostState {
   final bool AutoScreenOff;
   final bool HasWriteSecureSettings;
   final bool WirelessDebuggingOn;
+  final bool BatteryExempt;
   final String ConnectedPcName;
   final String ConnectedPcIp;
   final String LocalIp;
@@ -136,5 +139,10 @@ class PhoneHostChannel {
   static Future<void> OpenDeveloperOptions() async {
     if (!Supported) return;
     await _Method.invokeMethod<void>('openDeveloperOptions');
+  }
+
+  static Future<void> RequestBatteryExemption() async {
+    if (!Supported) return;
+    await _Method.invokeMethod<void>('requestBatteryExemption');
   }
 }

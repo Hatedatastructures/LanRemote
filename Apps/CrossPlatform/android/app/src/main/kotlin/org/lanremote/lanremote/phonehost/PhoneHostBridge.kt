@@ -2,6 +2,7 @@ package org.lanremote.lanremote.phonehost
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -108,6 +109,18 @@ class PhoneHostBridge(private val context: Context) {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
                         context.startActivity(intent)
+                    }
+                    result.success(true)
+                }
+                "requestBatteryExemption" -> {
+                    runCatching {
+                        if (Build.VERSION.SDK_INT >= 23) {
+                            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                data = Uri.parse("package:${context.packageName}")
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            context.startActivity(intent)
+                        }
                     }
                     result.success(true)
                 }

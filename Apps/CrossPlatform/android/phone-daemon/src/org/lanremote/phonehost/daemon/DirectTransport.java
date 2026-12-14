@@ -305,6 +305,41 @@ final class DirectTransport {
         }
     }
 
+    private static final AtomicBoolean bgExemptApplied = new AtomicBoolean(false);
+
+    /**
+     * Grants full shell-level background survival exemptions to LanRemote (Doze whitelist, exempted
+     * standby bucket, AppOps RUN_IN_BACKGROUND/RUN_ANY_IN_BACKGROUND/WAKE_LOCK/START_FOREGROUND,
+     * Wi-Fi always-on) so ColorOS Hans & HyperOS Millet never freeze/kill the background host service.
+     */
+    static void ensureBackgroundExemptions() {
+        if (!bgExemptApplied.compareAndSet(false, true)) return;
+        Thread t = new Thread(() -> {
+            try {
+                String cmd = buildBackgroundExemptionCmd();
+                runShellQuiet(cmd);
+                System.out.println("LanRemote BackgroundGuard ACTIVE (exempted + appops + wifi_sleep_policy=2)");
+            } catch (Throwable ignored) {
+            }
+        }, "LanRemoteBgExempt");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static String buildBackgroundExemptionCmd() {
+        StringBuilder cmd = new StringBuilder();
+        cmd.append("settings put global wifi_sleep_policy 2 2>/dev/null");
+        for (String pkg : new String[]{"org.lanremote.lanremote.dev", "org.lanremote.lanremote"}) {
+            cmd.append("; dumpsys deviceidle whitelist +").append(pkg).append(" >/dev/null 2>&1");
+            cmd.append("; am set-standby-bucket ").append(pkg).append(" exempted 2>/dev/null");
+            cmd.append("; cmd appops set ").append(pkg).append(" RUN_IN_BACKGROUND allow 2>/dev/null");
+            cmd.append("; cmd appops set ").append(pkg).append(" RUN_ANY_IN_BACKGROUND allow 2>/dev/null");
+            cmd.append("; cmd appops set ").append(pkg).append(" WAKE_LOCK allow 2>/dev/null");
+            cmd.append("; cmd appops set ").append(pkg).append(" START_FOREGROUND allow 2>/dev/null");
+        }
+        return cmd.toString();
+    }
+
     static void boostPerformanceMode(int targetRefreshHz) {
         if (!perfBoostActive.compareAndSet(false, true)) {
             if (targetRefreshHz >= 60) {
@@ -319,11 +354,7 @@ final class DirectTransport {
                 savedMinRefreshValid = true;
                 StringBuilder cmd = new StringBuilder();
                 cmd.append("cmd power set-fixed-performance-mode-enabled true 2>/dev/null; ");
-                cmd.append("settings put global wifi_sleep_policy 2 2>/dev/null; ");
-                cmd.append("dumpsys deviceidle whitelist +org.lanremote.lanremote.dev >/dev/null 2>&1; ");
-                cmd.append("dumpsys deviceidle whitelist +org.lanremote.lanremote >/dev/null 2>&1; ");
-                cmd.append("am set-standby-bucket org.lanremote.lanremote.dev active 2>/dev/null; ");
-                cmd.append("am set-standby-bucket org.lanremote.lanremote active 2>/dev/null");
+                cmd.append(buildBackgroundExemptionCmd());
                 if (targetRefreshHz >= 60) {
                     cmd.append("; settings put system min_refresh_rate ").append(targetRefreshHz).append(" 2>/dev/null");
                 }

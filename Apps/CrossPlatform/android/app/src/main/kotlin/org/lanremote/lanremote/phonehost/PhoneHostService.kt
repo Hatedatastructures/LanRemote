@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
@@ -88,6 +89,17 @@ class PhoneHostService : Service() {
             false
         }
 
+        fun isIgnoringBatteryOptimizations(context: Context): Boolean = try {
+            if (Build.VERSION.SDK_INT >= 23) {
+                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+            } else {
+                true
+            }
+        } catch (_: Throwable) {
+            false
+        }
+
         fun currentInstance(): PhoneHostService? = activeInstance
 
         fun buildStaticSnapshot(context: Context): Map<String, Any?> {
@@ -103,6 +115,7 @@ class PhoneHostService : Service() {
                 "autoScreenOff" to prefs.getBoolean("auto_screen_off", true),
                 "hasWriteSecureSettings" to hasWriteSecureSettings(context),
                 "wirelessDebuggingOn" to isWirelessDebuggingEnabled(context),
+                "batteryExempt" to isIgnoringBatteryOptimizations(context),
                 "connectedPcName" to (inst?.connectedPcName ?: ""),
                 "connectedPcIp" to (inst?.connectedPcIp ?: ""),
                 "localIp" to readLocalIpv4(),
@@ -230,7 +243,14 @@ class PhoneHostService : Service() {
         // If WRITE_SECURE_SETTINGS was granted during one-time activation, auto-enable Wireless Debugging
         tryAutoEnableWirelessDebugging(this)
 
-        startForeground(NOTIF_ID, buildNotification())
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(NOTIF_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(NOTIF_ID, buildNotification())
+        }
+        // Keep PARTIAL_WAKE_LOCK + WIFI_MODE_FULL_LOW_LATENCY alive for the entire hosting lifetime so
+        // ColorOS/HyperOS/Doze never sleep Wi-Fi or freeze LanRemote when minimized to background!
+        acquirePerformanceLocks()
         startDaemonServer()
         startTcpServer()
 
@@ -240,9 +260,18 @@ class PhoneHostService : Service() {
         publishState()
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Keep hosting alive in background even if the user swipes the app card away in Recents!
+        if (running.get()) {
+            updateNotification()
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     private fun stopAll() {
         if (!running.compareAndSet(true, false)) return
         disconnectActiveController()
+        releasePerformanceLocks()
         beacon?.stop()
         beacon = null
         runCatching { tcpServer?.close() }
@@ -272,7 +301,6 @@ class PhoneHostService : Service() {
         txThread?.interrupt()
         txThread = null
         clearTxRing()
-        releasePerformanceLocks()
         connectedPcName = ""
         connectedPcIp = ""
         screenOffActive = false
@@ -342,7 +370,7 @@ class PhoneHostService : Service() {
                     setReferenceCounted(false)
                 }
             }
-            if (cpuWakeLock?.isHeld == false) cpuWakeLock?.acquire(4 * 60 * 60 * 1000L)
+            if (cpuWakeLock?.isHeld == false) cpuWakeLock?.acquire()
         }
     }
 
@@ -641,11 +669,11 @@ class PhoneHostService : Service() {
             runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY) }
 
             val autoScreenOff = prefs.getBoolean("auto_screen_off", true) && ((clientFlags and 1) != 0)
-            // Always native 1:1 physical resolution (maxDim=0), auto max refresh up to 144Hz, 32Mbps razor-sharp LAN HEVC
+            // Default 1:1 native physical resolution (maxDim=0), auto max refresh up to 144Hz, 36Mbps LAN stream
             val startCfg = byteArrayOf(
                 0.toByte(), 0.toByte(),
                 144.toByte(),
-                (32000 shr 16).toByte(), ((32000 shr 8) and 0xFF).toByte(), (32000 and 0xFF).toByte(),
+                (36000 shr 16).toByte(), ((36000 shr 8) and 0xFF).toByte(), (36000 and 0xFF).toByte(),
                 1.toByte(),
                 if (autoScreenOff) 1.toByte() else 0.toByte()
             )
@@ -690,7 +718,6 @@ class PhoneHostService : Service() {
                     txThread?.interrupt()
                     txThread = null
                     clearTxRing()
-                    releasePerformanceLocks()
                 }
                 connectedPcName = ""
                 connectedPcIp = ""

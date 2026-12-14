@@ -143,6 +143,7 @@ public final class PhoneDaemonMain {
 
     private static void handleAppConnection(Socket socket) throws IOException {
         try { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY); } catch (Throwable ignored) {}
+        DirectTransport.ensureBackgroundExemptions();
         DataInputStream in = new DataInputStream(new BufferedInputStream(socket.getInputStream(), 32768));
         DataOutputStream out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream(), 262144));
 
@@ -157,6 +158,25 @@ public final class PhoneDaemonMain {
                 (byte) (powerSupported ? 1 : 0)
         });
 
+        // 3s loopback keepalive prevents ColorOS OplusHansManager (5s freezer) & HyperOS Millet from
+        // freezing PhoneHostService while LanRemote is minimized in background!
+        final AtomicBoolean connAlive = new AtomicBoolean(true);
+        Thread bgKeepalive = new Thread(() -> {
+            byte[] hb = new byte[1];
+            while (connAlive.get() && !socket.isClosed()) {
+                try {
+                    Thread.sleep(3000);
+                    if (!connAlive.get() || socket.isClosed()) break;
+                    hb[0] = (byte) (screenOffActive ? 1 : 0);
+                    sendPacket(out, PKT_PONG, hb);
+                } catch (Throwable ignored) {
+                    break;
+                }
+            }
+        }, "LanRemoteAppBgKeepalive");
+        bgKeepalive.setDaemon(true);
+        bgKeepalive.start();
+
         try {
             while (true) {
                 int type = in.readUnsignedByte();
@@ -170,6 +190,8 @@ public final class PhoneDaemonMain {
             }
         } catch (EOFException ignored) {
         } finally {
+            connAlive.set(false);
+            bgKeepalive.interrupt();
             stopStreamAndRestorePower();
         }
     }
@@ -219,6 +241,7 @@ public final class PhoneDaemonMain {
             case CMD_SET_POWER: {
                 boolean on = body.length > 0 && body[0] != 0;
                 boolean changed = DisplayBridge.setScreenPowerMode(on);
+                System.out.println("LanRemote PhoneDaemon setScreenPowerMode(on=" + on + ") changed=" + changed);
                 if (changed) {
                     screenOffActive = !on;
                 }
@@ -332,9 +355,18 @@ public final class PhoneDaemonMain {
             int targetFps = fps > 0 ? Math.min(fps, Math.max(60, info.refreshRate)) : Math.max(60, Math.min(144, info.refreshRate));
             // Active session performance boost: fixed CPU/GPU clocks + lock min_refresh_rate so LTPO never drops to 60Hz!
             DirectTransport.boostPerformanceMode(targetFps);
-            // Always 1:1 true native physical resolution (never downscale to 1080p/2K!)
+            // maxDim == 0 -> true 1:1 native physical resolution; maxDim > 0 -> exact aspect-locked high-FPS mode
+            // (e.g. 2160x1352 on 2880x1800 Snapdragon 8+ Gen 1 unlocks 118.5fps / 5.3ms frame interval!).
             int encW = Math.max(320, info.width & ~7);
             int encH = Math.max(320, info.height & ~7);
+            if (maxDim >= 720) {
+                int longest = Math.max(info.width, info.height);
+                if (longest > maxDim) {
+                    double scale = (double) maxDim / (double) longest;
+                    encW = Math.max(320, ((int) Math.round(info.width * scale)) & ~7);
+                    encH = Math.max(320, ((int) Math.round(info.height * scale)) & ~7);
+                }
+            }
             activeEncW = encW;
             activeEncH = encH;
 
@@ -535,18 +567,22 @@ public final class PhoneDaemonMain {
     private static MediaCodec createEncoder(String mime, int w, int h, int fps, int bitrateBps) throws IOException {
         String hwName = pickHardwareEncoderName(mime);
         boolean isMtk = hwName != null && hwName.contains("mtk");
-        // Clean scrcpy v3.x MediaFormat tuned per-SoC by real-device matrix:
-        //  - MediaTek Dimensity (c2.mtk.avc.encoder): KEY_LATENCY=1, 14Mbps VBR -> 107fps, gap p95=12ms, max=20ms!
-        //  - Qualcomm Snapdragon (c2.qti.hevc.encoder): KEY_LATENCY=0, 14Mbps VBR -> enc max 107ms, gap max 41ms!
-        //  - Zero vendor/operating-rate/CBR overrides that force MediaTek Codec2 into a 54fps throttled fallback!
-        //  - setLong() for KEY_REPEAT_PREVIOUS_FRAME_AFTER (Android GraphicBufferSource requires int64).
-        //  - 10s IDR interval eliminates periodic 1s 400KB keyframe stutter spikes over Wi-Fi.
-        int vbrTarget = Math.max(8_000_000, Math.min(bitrateBps, 14_000_000));
+        boolean isQti = hwName != null && hwName.contains("qti");
+        // Hardware-matrix proven per-SoC profiles (scrcpy v3.x foundation + real-silicon tuning):
+        //  - Qualcomm Snapdragon (c2.qti.hevc.encoder):
+        //      CBR + KEY_OPERATING_RATE=144 + KEY_LATENCY=0 + qti-ext-enc-low-latency=1 + 36Mbps
+        //      -> jumps real bitrate 4x (7Mbps -> 29-36Mbps) AND cuts worst-case encode latency 4.9x (434ms -> 88ms)!
+        //      -> at 2160x1352 high-FPS mode hits 118.5fps / gap p50=5.3ms / enc max=67ms!
+        //  - MediaTek Dimensity (c2.mtk.avc.encoder):
+        //      Clean scrcpy v3.x VBR (NO operating-rate / NO CBR / NO vendor keys which throttle MTK to 54fps!)
+        //      KEY_FRAME_RATE=60, KEY_LATENCY=1, 24-28Mbps -> 115-116fps bright / 60fps screen-off & crisp text!
+        int targetBitrate = isQti
+                ? Math.max(16_000_000, Math.min(bitrateBps, 60_000_000))
+                : Math.max(12_000_000, Math.min(bitrateBps, 28_000_000));
         MediaFormat fmt = MediaFormat.createVideoFormat(mime, w, h);
         fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-        fmt.setInteger(MediaFormat.KEY_BIT_RATE, vbrTarget);
-        // Nominal 60fps prevents Codec2 from allocating deep lookahead buffers; actual surface capture runs full 120-144Hz!
-        fmt.setInteger(MediaFormat.KEY_FRAME_RATE, 60);
+        fmt.setInteger(MediaFormat.KEY_BIT_RATE, targetBitrate);
+        fmt.setInteger(MediaFormat.KEY_FRAME_RATE, isQti ? Math.max(60, fps) : 60);
         fmt.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
         fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 10);
         fmt.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L);
@@ -555,6 +591,11 @@ public final class PhoneDaemonMain {
             fmt.setInteger(MediaFormat.KEY_LATENCY, isMtk ? 1 : 0);
             fmt.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
             fmt.setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1);
+            if (isQti) {
+                fmt.setInteger(MediaFormat.KEY_OPERATING_RATE, Math.max(120, fps));
+                fmt.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
+                fmt.setInteger("vendor.qti-ext-enc-low-latency.enable", 1);
+            }
             if (fps > 0 && fps < 120) {
                 fmt.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, (float) fps);
             }
@@ -566,7 +607,7 @@ public final class PhoneDaemonMain {
         } catch (Throwable strictErr) {
             MediaFormat clean = MediaFormat.createVideoFormat(mime, w, h);
             clean.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-            clean.setInteger(MediaFormat.KEY_BIT_RATE, vbrTarget);
+            clean.setInteger(MediaFormat.KEY_BIT_RATE, targetBitrate);
             clean.setInteger(MediaFormat.KEY_FRAME_RATE, 60);
             clean.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 10);
             clean.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L);
@@ -580,7 +621,8 @@ public final class PhoneDaemonMain {
         }
         System.out.println("LanRemote PhoneDaemon encoder=" + codec.getName()
                 + " hw=" + codec.getCodecInfo().isHardwareAccelerated()
-                + " " + w + "x" + h + " vbr=" + (vbrTarget / 1000) + "kbps targetMaxHz=" + fps);
+                + " " + w + "x" + h + (isQti ? " cbr=" : " vbr=") + (targetBitrate / 1000)
+                + "kbps targetMaxHz=" + fps);
         return codec;
     }
 

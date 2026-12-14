@@ -639,8 +639,8 @@ namespace lr::phone
                             continue;
                         }
                         // 兜底：若直连端口被路由器隔离，回退至 45865 通道启动流
-                        const std::uint8_t FallbackCfg[8]{0, 0, 144, (32000 >> 16) & 0xFF,
-                            (32000 >> 8) & 0xFF, 32000 & 0xFF, 1,
+                        const std::uint8_t FallbackCfg[8]{0, 0, 144, (36000 >> 16) & 0xFF,
+                            (36000 >> 8) & 0xFF, 36000 & 0xFF, 1,
                             static_cast<std::uint8_t>(Options_.StartScreenOff ? 1 : 0)};
                         (void)SendEncrypted(detail::MsgStartStream, FallbackCfg);
                         continue;
