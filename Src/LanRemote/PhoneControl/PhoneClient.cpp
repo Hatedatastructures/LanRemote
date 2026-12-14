@@ -527,7 +527,7 @@ namespace lr::phone
                 SOCKET ActiveRxSock = Sock;
                 std::uint64_t ReadSeq = 0;
                 auto NextPing = std::chrono::steady_clock::now();
-                auto NextControlKeepalive = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+                auto NextControlKeepalive = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
                 auto PingSentAt = std::chrono::steady_clock::now();
                 bool PingPending = false;
                 auto StatsWindowStart = std::chrono::steady_clock::now();
@@ -551,7 +551,8 @@ namespace lr::phone
                     }
                     if (ActiveRxSock != Sock && Now >= NextControlKeepalive)
                     {
-                        NextControlKeepalive = Now + std::chrono::seconds(4);
+                        // 1.5s 保活心跳低于 ColorOS OplusHansManager 5s 冻结阈值，彻底杜绝后台冻结与 Wi-Fi 降频！
+                        NextControlKeepalive = Now + std::chrono::milliseconds(1500);
                         if (!SendControlKeepalive())
                         {
                             break;
@@ -603,7 +604,7 @@ namespace lr::phone
                             ReadSeq = 0;
                             PingPending = false;
                             NextPing = std::chrono::steady_clock::now();
-                            NextControlKeepalive = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+                            NextControlKeepalive = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
                             continue;
                         }
                         // 兜底：若直连端口被路由器隔离，回退至 45865 通道启动流

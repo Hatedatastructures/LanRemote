@@ -153,10 +153,16 @@ final class DisplayBridge {
         return new IBinder[0];
     }
 
+    private static volatile String savedBrightnessNorm = "";
+
     static boolean setScreenPowerMode(boolean on) {
         IBinder[] tokens = getPhysicalDisplayTokens();
         if (tokens.length == 0) {
             return false;
+        }
+        if (!on && savedBrightnessNorm.isEmpty()) {
+            // Save current user brightness before turning panel off so ColorOS/HyperOS restores backlight reliably!
+            savedBrightnessNorm = readCurrentBrightnessNorm();
         }
         int mode = on ? POWER_MODE_NORMAL : POWER_MODE_OFF;
         boolean ok = false;
@@ -171,7 +177,49 @@ final class DisplayBridge {
             }
         } catch (Throwable ignored) {
         }
+        if (on && ok) {
+            // OnePlus ColorOS Android 14+ leaves hardware OLED backlight at 0 after SurfaceControl power-on
+            // until a wakeup keyevent + brightness nudge forces OplusDisplayPowerController to re-apply backlight!
+            try {
+                injectKey(KeyEvent.KEYCODE_WAKEUP, KeyEvent.ACTION_DOWN, 0);
+                injectKey(KeyEvent.KEYCODE_WAKEUP, KeyEvent.ACTION_UP, 0);
+            } catch (Throwable ignored) {
+            }
+            final String restoreVal = savedBrightnessNorm.isEmpty() ? "0.55" : savedBrightnessNorm;
+            savedBrightnessNorm = "";
+            Thread wake = new Thread(() -> {
+                try {
+                    Runtime.getRuntime().exec(new String[]{
+                            "sh", "-c", "cmd display set-brightness " + restoreVal + " 2>/dev/null"
+                    }).waitFor();
+                } catch (Throwable ignored) {
+                }
+            }, "LanRemoteBacklightWake");
+            wake.setDaemon(true);
+            wake.start();
+        }
         return ok;
+    }
+
+    private static String readCurrentBrightnessNorm() {
+        try {
+            java.lang.Process p = Runtime.getRuntime().exec(new String[]{
+                    "sh", "-c", "settings get system screen_brightness 2>/dev/null"
+            });
+            byte[] buf = new byte[64];
+            int n = p.getInputStream().read(buf);
+            p.waitFor();
+            if (n > 0) {
+                String raw = new String(buf, 0, n).trim();
+                double v = Double.parseDouble(raw);
+                // Android brightness ranges vary by OEM (255 on AOSP, 4095/8191 on OnePlus/Xiaomi)
+                double norm = v > 1024.0 ? (v / 8191.0) : (v > 255.0 ? (v / 1023.0) : (v / 255.0));
+                norm = Math.max(0.18, Math.min(0.95, norm));
+                return String.format(java.util.Locale.US, "%.2f", norm);
+            }
+        } catch (Throwable ignored) {
+        }
+        return "0.55";
     }
 
     static DisplayMetricsInfo getDisplayInfo() {
