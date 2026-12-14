@@ -39,11 +39,22 @@ namespace lr::phone::detail
     inline constexpr std::uint8_t MsgKeyframe = 0x08;
     inline constexpr std::uint8_t MsgPing = 0x09;
     inline constexpr std::uint8_t MsgText = 0x0A;
+    inline constexpr std::uint8_t MsgStartVirtualDisplay = 0x0D;
+    inline constexpr std::uint8_t MsgListApps = 0x0E;
+    inline constexpr std::uint8_t MsgLaunchApp = 0x0F;
 
     inline constexpr std::uint8_t MsgVideoFrame = 0x11;
     inline constexpr std::uint8_t MsgPong = 0x12;
     inline constexpr std::uint8_t MsgError = 0x13;
     inline constexpr std::uint8_t MsgDirectEndpoint = 0x14;
+    inline constexpr std::uint8_t MsgAppList = 0x15;
+
+    struct PhoneAppEntry
+    {
+        std::string Label;
+        std::string Package;
+        std::string Component;
+    };
 
     using Key32 = std::array<std::uint8_t, 32>;
     using EcPub65 = std::array<std::uint8_t, 65>;
@@ -124,6 +135,8 @@ namespace lr::phone::detail
         bool ScreenOff = false;
         bool CanScreenOff = false;
         bool UsbFastPath = false;
+        bool VirtualDisplayActive = false;
+        std::uint8_t VirtualPresetIndex = 0; // 0=1080p横屏, 1=2K横屏, 2=1080p竖屏
         std::uint16_t MaxDimSetting = 0; // 0 = 原画物理分辨率, 2160 = 2K, 1600 = 1080p
         std::uint8_t TargetFpsSetting = 144;
     };
@@ -136,6 +149,10 @@ namespace lr::phone::detail
         std::function<void(std::string Text)> OnPasteText;
         std::function<void(bool ScreenOn)> OnTogglePower;
         std::function<void(std::uint16_t MaxDim, std::uint8_t Fps, std::uint32_t BitrateKbps)> OnStreamConfig;
+        std::function<void(std::uint16_t Width, std::uint16_t Height, std::uint16_t Dpi,
+            std::uint8_t Fps, std::uint32_t BitrateKbps)> OnVirtualDisplay;
+        std::function<void()> OnRequestApps;
+        std::function<void(std::string Component)> OnLaunchApp;
         std::function<void()> OnRequestKeyframe;
         std::function<void()> OnExpose;
         std::function<void()> OnClosed;
@@ -146,5 +163,14 @@ namespace lr::phone::detail
         -> std::shared_ptr<PhoneWindow>;
     [[nodiscard]] auto PhoneWindowRenderHwnd(const std::shared_ptr<PhoneWindow>& Win) -> void*;
     auto UpdatePhoneWindowState(const std::shared_ptr<PhoneWindow>& Win, PhoneTelemetry Telemetry) -> void;
+    auto UpdatePhoneAppList(const std::shared_ptr<PhoneWindow>& Win, std::vector<PhoneAppEntry> Apps) -> void;
     auto ClosePhoneWindow(const std::shared_ptr<PhoneWindow>& Win) -> void;
+
+    class PhoneAppDrawer;
+    [[nodiscard]] auto CreatePhoneAppDrawer(void* OwnerHwnd, bool DarkTheme,
+        std::function<void(std::string Component)> OnSelect) -> std::shared_ptr<PhoneAppDrawer>;
+    auto ShowPhoneAppDrawer(PhoneAppDrawer* Drawer, int ScreenX, int ScreenY, unsigned Dpi) -> void;
+    auto SetPhoneAppDrawerItems(PhoneAppDrawer* Drawer, const std::vector<PhoneAppEntry>& Apps) -> void;
+    auto HidePhoneAppDrawer(PhoneAppDrawer* Drawer) -> void;
+    auto IsPhoneAppDrawerVisible(const PhoneAppDrawer* Drawer) -> bool;
 } // namespace lr::phone::detail

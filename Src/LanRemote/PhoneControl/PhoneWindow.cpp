@@ -17,6 +17,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -33,6 +34,7 @@ namespace lr::phone::detail
         constexpr int BaseDockH = 46;
         constexpr UINT MsgSyncState = WM_APP + 10;
         constexpr UINT MsgForceClose = WM_APP + 11;
+        constexpr UINT MsgSyncApps = WM_APP + 12;
 
         constexpr std::uint16_t AndroidKeyHome = 3;
         constexpr std::uint16_t AndroidKeyBack = 4;
@@ -47,6 +49,8 @@ namespace lr::phone::detail
         enum class PillId
         {
             None = 0,
+            VirtualToggle,
+            AppLauncher,
             QualityMode,
             FpsMode,
             PowerToggle,
@@ -250,6 +254,19 @@ namespace lr::phone::detail
             }
         }
 
+        auto UpdateApps(std::vector<PhoneAppEntry> Apps)
+            -> void
+        {
+            {
+                std::scoped_lock Lock(StateMtx_);
+                PendingApps_ = std::move(Apps);
+            }
+            if (HWND W = Window_.load(std::memory_order_acquire))
+            {
+                PostMessageW(W, MsgSyncApps, 0, 0);
+            }
+        }
+
         auto Close()
             -> void
         {
@@ -315,6 +332,10 @@ namespace lr::phone::detail
             if (Wnd)
             {
                 ApplyWin11Chrome(Wnd);
+                AppDrawer_ = CreatePhoneAppDrawer(Wnd, DarkTheme_, [this](std::string Comp)
+                {
+                    if (Callbacks_.OnLaunchApp) Callbacks_.OnLaunchApp(std::move(Comp));
+                });
                 Window_.store(Wnd, std::memory_order_release);
                 ShowWindow(Wnd, SW_SHOWNORMAL);
                 UpdateWindow(Wnd);
@@ -331,6 +352,7 @@ namespace lr::phone::detail
                 TranslateMessage(&Msg);
                 DispatchMessageW(&Msg);
             }
+            AppDrawer_.reset();
             ReleaseD2d();
             DwriteFactory_.Reset();
             D2dFactory_.Reset();
@@ -493,18 +515,36 @@ namespace lr::phone::detail
                 RightX = Left - 7.0f;
             };
 
-            const std::wstring PowerLabel = Telemetry_.ScreenOff ? L"点亮手机" : L"息屏控制";
-            AddTopRight(PillId::PowerToggle, PowerLabel, 82.0f,
-                !Telemetry_.ScreenOff, Telemetry_.ScreenOff, Telemetry_.Connected && Telemetry_.CanScreenOff);
-
-            const std::wstring FpsLabel = std::to_wstring(Telemetry_.TargetFpsSetting) + L" Hz";
-            AddTopRight(PillId::FpsMode, FpsLabel, 60.0f, false, false, Telemetry_.Connected);
-
-            if (DipW >= 460.0f)
+            if (Telemetry_.VirtualDisplayActive)
             {
-                const bool HighFpsScale = Telemetry_.MaxDimSetting >= 720;
-                AddTopRight(PillId::QualityMode, HighFpsScale ? L"2K高帧" : L"原画",
-                    HighFpsScale ? 62.0f : 50.0f, HighFpsScale, false, Telemetry_.Connected);
+                AddTopRight(PillId::VirtualToggle, L"回主屏", 64.0f, false, true, Telemetry_.Connected);
+
+                const std::wstring FpsLabel = std::to_wstring(Telemetry_.TargetFpsSetting) + L" Hz";
+                AddTopRight(PillId::FpsMode, FpsLabel, 58.0f, false, false, Telemetry_.Connected);
+
+                const wchar_t* PresetName = VirtualPreset_ == 1 ? L"2K横"
+                    : (VirtualPreset_ == 2 ? L"竖屏" : L"1080p横");
+                AddTopRight(PillId::QualityMode, PresetName, 64.0f, false, false, Telemetry_.Connected);
+
+                AddTopRight(PillId::AppLauncher, L"应用", 52.0f, true, false, Telemetry_.Connected);
+            }
+            else
+            {
+                const std::wstring PowerLabel = Telemetry_.ScreenOff ? L"点亮手机" : L"息屏控制";
+                AddTopRight(PillId::PowerToggle, PowerLabel, 82.0f,
+                    !Telemetry_.ScreenOff, Telemetry_.ScreenOff, Telemetry_.Connected && Telemetry_.CanScreenOff);
+
+                const std::wstring FpsLabel = std::to_wstring(Telemetry_.TargetFpsSetting) + L" Hz";
+                AddTopRight(PillId::FpsMode, FpsLabel, 58.0f, false, false, Telemetry_.Connected);
+
+                if (DipW >= 500.0f)
+                {
+                    const bool HighFpsScale = Telemetry_.MaxDimSetting >= 720;
+                    AddTopRight(PillId::QualityMode, HighFpsScale ? L"2K高帧" : L"原画",
+                        HighFpsScale ? 60.0f : 48.0f, HighFpsScale, false, Telemetry_.Connected);
+                }
+
+                AddTopRight(PillId::VirtualToggle, L"虚拟屏", 62.0f, false, false, Telemetry_.Connected);
             }
             TopStatusRightLimit_ = RightX - 6.0f;
 
@@ -568,7 +608,9 @@ namespace lr::phone::detail
             const float DotX = 18.0f;
             const float DotY = BaseTopBarH * 0.5f;
             const auto DotCol = !Telemetry_.Connected ? Pal.DotAmber
-                : (Telemetry_.ScreenOff ? Pal.DotEmerald : Pal.DotSky);
+                : (Telemetry_.VirtualDisplayActive
+                    ? D2D1::ColorF(0.51f, 0.55f, 0.97f, 1.0f)
+                    : (Telemetry_.ScreenOff ? Pal.DotEmerald : Pal.DotSky));
             Brush_->SetColor(D2D1::ColorF(DotCol.r, DotCol.g, DotCol.b, 0.24f));
             RenderTarget_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(DotX, DotY), 7.5f, 7.5f), Brush_.Get());
             Brush_->SetColor(DotCol);
@@ -578,12 +620,15 @@ namespace lr::phone::detail
             const float TextRight = std::max(TextLeft + 40.0f, TopStatusRightLimit_);
             if (Telemetry_.Connected && Telemetry_.VideoWidth >= 64)
             {
-                std::wstring MainText = Telemetry_.ScreenOff ? L"真息屏" : L"亮屏中";
+                std::wstring MainText = Telemetry_.VirtualDisplayActive
+                    ? L"独立虚拟屏"
+                    : (Telemetry_.ScreenOff ? L"真息屏" : L"亮屏中");
                 std::wstring Meta;
                 const float AvailW = TextRight - TextLeft;
                 if (AvailW >= 340.0f)
                 {
-                    Meta = L" · 原生 " + std::to_wstring(Telemetry_.VideoWidth) + L"×" +
+                    Meta = (Telemetry_.VirtualDisplayActive ? L" · " : L" · 原生 ")
+                        + std::to_wstring(Telemetry_.VideoWidth) + L"×" +
                         std::to_wstring(Telemetry_.VideoHeight);
                 }
                 if (Telemetry_.Fps >= 0.5)
@@ -696,16 +741,79 @@ namespace lr::phone::detail
             return PillId::None;
         }
 
+        auto CurrentVirtualPresetSpec() const
+            -> std::tuple<std::uint16_t, std::uint16_t, std::uint16_t>
+        {
+            if (VirtualPreset_ == 1) return {2160u, 1344u, 320u}; // 2K 横屏 (16:10 120fps)
+            if (VirtualPreset_ == 2) return {1080u, 2160u, 380u}; // 1080p 竖屏
+            return {1920u, 1080u, 280u};                          // 1080p 桌面横屏 (16:9 120fps)
+        }
+
+        auto ToggleAppDrawer(HWND Hwnd)
+            -> void
+        {
+            if (!AppDrawer_) return;
+            if (IsPhoneAppDrawerVisible(AppDrawer_.get()))
+            {
+                HidePhoneAppDrawer(AppDrawer_.get());
+                return;
+            }
+            if (Callbacks_.OnRequestApps)
+            {
+                Callbacks_.OnRequestApps();
+            }
+            POINT Anchor{ScalePx(360), ScalePx(BaseTopBarH)};
+            for (const auto& P : Pills_)
+            {
+                if (P.Id == PillId::AppLauncher)
+                {
+                    Anchor.x = ScalePx(static_cast<int>(P.Rect.right));
+                    Anchor.y = ScalePx(static_cast<int>(P.Rect.bottom));
+                    break;
+                }
+            }
+            ClientToScreen(Hwnd, &Anchor);
+            ShowPhoneAppDrawer(AppDrawer_.get(), Anchor.x, Anchor.y, Dpi_);
+        }
+
         auto TriggerPill(HWND Hwnd, PillId Id)
             -> void
         {
             switch (Id)
             {
+            case PillId::VirtualToggle:
+                HidePhoneAppDrawer(AppDrawer_.get());
+                if (Callbacks_.OnVirtualDisplay)
+                {
+                    if (Telemetry_.VirtualDisplayActive)
+                    {
+                        Callbacks_.OnVirtualDisplay(0u, 0u, 0u, Telemetry_.TargetFpsSetting, 36000u);
+                    }
+                    else
+                    {
+                        const auto [W, H, Dpi] = CurrentVirtualPresetSpec();
+                        Callbacks_.OnVirtualDisplay(W, H, Dpi, Telemetry_.TargetFpsSetting, 36000u);
+                    }
+                }
+                break;
+            case PillId::AppLauncher:
+                ToggleAppDrawer(Hwnd);
+                break;
             case PillId::PowerToggle:
                 if (Callbacks_.OnTogglePower) Callbacks_.OnTogglePower(Telemetry_.ScreenOff);
                 break;
             case PillId::QualityMode:
-                if (Callbacks_.OnStreamConfig)
+                if (Telemetry_.VirtualDisplayActive)
+                {
+                    if (Callbacks_.OnVirtualDisplay)
+                    {
+                        VirtualPreset_ = static_cast<std::uint8_t>((VirtualPreset_ + 1u) % 3u);
+                        const auto [W, H, Dpi] = CurrentVirtualPresetSpec();
+                        Callbacks_.OnVirtualDisplay(W, H, Dpi, Telemetry_.TargetFpsSetting, 36000u);
+                        InvalidateRect(Hwnd, nullptr, FALSE);
+                    }
+                }
+                else if (Callbacks_.OnStreamConfig)
                 {
                     const std::uint16_t NextMaxDim = (Telemetry_.MaxDimSetting >= 720) ? 0u : 2160u;
                     Telemetry_.MaxDimSetting = NextMaxDim;
@@ -714,23 +822,38 @@ namespace lr::phone::detail
                 }
                 break;
             case PillId::FpsMode:
-                if (Callbacks_.OnStreamConfig)
+            {
+                std::uint8_t NextFps = 144;
+                if (Telemetry_.TargetFpsSetting >= 144) NextFps = 120;
+                else if (Telemetry_.TargetFpsSetting >= 120) NextFps = 90;
+                else if (Telemetry_.TargetFpsSetting >= 90) NextFps = 60;
+                else NextFps = 144;
+                Telemetry_.TargetFpsSetting = NextFps;
+                if (Telemetry_.VirtualDisplayActive && Callbacks_.OnVirtualDisplay)
                 {
-                    std::uint8_t NextFps = 144;
-                    if (Telemetry_.TargetFpsSetting >= 144) NextFps = 120;
-                    else if (Telemetry_.TargetFpsSetting >= 120) NextFps = 90;
-                    else if (Telemetry_.TargetFpsSetting >= 90) NextFps = 60;
-                    else NextFps = 144;
-                    Telemetry_.TargetFpsSetting = NextFps;
-                    Callbacks_.OnStreamConfig(Telemetry_.MaxDimSetting, NextFps, 36000u);
-                    InvalidateRect(Hwnd, nullptr, FALSE);
+                    const auto [W, H, Dpi] = CurrentVirtualPresetSpec();
+                    Callbacks_.OnVirtualDisplay(W, H, Dpi, NextFps, 36000u);
                 }
+                else if (Callbacks_.OnStreamConfig)
+                {
+                    Callbacks_.OnStreamConfig(Telemetry_.MaxDimSetting, NextFps, 36000u);
+                }
+                InvalidateRect(Hwnd, nullptr, FALSE);
                 break;
+            }
             case PillId::NavBack:
                 if (Callbacks_.OnKey) Callbacks_.OnKey(AndroidKeyBack, 2, 0);
                 break;
             case PillId::NavHome:
-                if (Callbacks_.OnKey) Callbacks_.OnKey(AndroidKeyHome, 2, 0);
+                if (Telemetry_.VirtualDisplayActive)
+                {
+                    // 独立虚拟屏下按「主页」直接弹出应用启动器，避免无副屏桌面的黑屏困惑
+                    ToggleAppDrawer(Hwnd);
+                }
+                else if (Callbacks_.OnKey)
+                {
+                    Callbacks_.OnKey(AndroidKeyHome, 2, 0);
+                }
                 break;
             case PillId::NavRecents:
                 if (Callbacks_.OnKey) Callbacks_.OnKey(AndroidKeyAppSwitch, 2, 0);
@@ -1106,6 +1229,16 @@ namespace lr::phone::detail
                 InvalidateRect(Hwnd, nullptr, FALSE);
                 return 0;
             }
+            case MsgSyncApps:
+            {
+                std::vector<PhoneAppEntry> Apps;
+                {
+                    std::scoped_lock Lock(Self->StateMtx_);
+                    Apps = std::move(Self->PendingApps_);
+                }
+                SetPhoneAppDrawerItems(Self->AppDrawer_.get(), Apps);
+                return 0;
+            }
             case MsgForceClose:
                 DestroyWindow(Hwnd);
                 return 0;
@@ -1164,6 +1297,9 @@ namespace lr::phone::detail
         std::mutex StateMtx_;
         PhoneTelemetry PendingTelemetry_;
         PhoneTelemetry Telemetry_;
+        std::vector<PhoneAppEntry> PendingApps_;
+        std::shared_ptr<PhoneAppDrawer> AppDrawer_;
+        std::uint8_t VirtualPreset_ = 0;
         std::vector<PillItem> Pills_;
         float TopStatusRightLimit_ = 200.0f;
         PillId HoveredPill_ = PillId::None;
@@ -1194,6 +1330,15 @@ namespace lr::phone::detail
         if (Win)
         {
             Win->UpdateState(std::move(Telemetry));
+        }
+    }
+
+    auto UpdatePhoneAppList(const std::shared_ptr<PhoneWindow>& Win, std::vector<PhoneAppEntry> Apps)
+        -> void
+    {
+        if (Win)
+        {
+            Win->UpdateApps(std::move(Apps));
         }
     }
 

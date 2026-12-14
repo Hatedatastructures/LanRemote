@@ -7,6 +7,7 @@ import android.media.MediaFormat;
 import android.os.Bundle;
 import android.os.Process;
 import android.os.SystemClock;
+import android.view.Display;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.Surface;
@@ -42,16 +43,23 @@ public final class PhoneDaemonMain {
     private static final int CMD_TEXT = 0x0A;
     private static final int CMD_BIND_DIRECT = 0x0B;
     private static final int CMD_UNBIND_DIRECT = 0x0C;
+    private static final int CMD_START_VIRTUAL = 0x0D;
+    private static final int CMD_LIST_APPS = 0x0E;
+    private static final int CMD_LAUNCH_APP = 0x0F;
 
     private static final int PKT_HELLO = 0x10;
     private static final int PKT_VIDEO_FRAME = 0x11;
     private static final int PKT_PONG = 0x12;
     private static final int PKT_ERROR = 0x13;
     private static final int PKT_DIRECT_READY = 0x14;
+    private static final int PKT_APP_LIST = 0x15;
 
     private static final Object WRITE_LOCK = new Object();
     private static volatile boolean screenOffActive = false;
     private static volatile boolean streaming = false;
+    private static volatile boolean virtualDisplayMode = false;
+    private static volatile int activeDisplayId = Display.DEFAULT_DISPLAY;
+    private static volatile String lastVirtualApp = "";
     private static volatile int activeDisplayW = 1080;
     private static volatile int activeDisplayH = 2400;
     private static volatile int activeRotation = 0;
@@ -207,7 +215,43 @@ public final class PhoneDaemonMain {
                 int bitrateKbps = ((body[3] & 0xFF) << 16) | ((body[4] & 0xFF) << 8) | (body[5] & 0xFF);
                 boolean preferHevc = (body[6] & 0xFF) != 0;
                 boolean startScreenOff = (body[7] & 0xFF) != 0;
-                startStream(maxDim, fps, bitrateKbps, preferHevc, startScreenOff, out);
+                startStream(false, 0, 0, 0, maxDim, fps, bitrateKbps, preferHevc, startScreenOff, out);
+                break;
+            }
+            case CMD_START_VIRTUAL: {
+                if (body.length < 11) {
+                    return;
+                }
+                int vw = ((body[0] & 0xFF) << 8) | (body[1] & 0xFF);
+                int vh = ((body[2] & 0xFF) << 8) | (body[3] & 0xFF);
+                int vdpi = ((body[4] & 0xFF) << 8) | (body[5] & 0xFF);
+                int vfps = Math.max(30, Math.min(144, body[6] & 0xFF));
+                int vkbps = ((body[7] & 0xFF) << 16) | ((body[8] & 0xFF) << 8) | (body[9] & 0xFF);
+                boolean preferHevc = (body[10] & 0xFF) != 0;
+                if (vw < 320 || vh < 320) {
+                    // Width/Height == 0 -> switch back to Mirror Display 0 cleanly!
+                    startStream(false, 0, 0, 0, 0, vfps, vkbps, preferHevc, false, out);
+                } else {
+                    startStream(true, vw, vh, vdpi, 0, vfps, vkbps, preferHevc, false, out);
+                }
+                break;
+            }
+            case CMD_LIST_APPS: {
+                sendAppListAsync(out);
+                break;
+            }
+            case CMD_LAUNCH_APP: {
+                final String target = new String(body, StandardCharsets.UTF_8).trim();
+                final int targetDisplay = activeDisplayId;
+                Thread launcher = new Thread(() -> {
+                    if (VirtualDisplayBridge.launchAppOnDisplay(targetDisplay, target) && targetDisplay != Display.DEFAULT_DISPLAY) {
+                        if (!"__CURRENT__".equals(target) && !target.isEmpty()) {
+                            lastVirtualApp = target;
+                        }
+                    }
+                }, "LanRemoteAppLauncher");
+                launcher.setDaemon(true);
+                launcher.start();
                 break;
             }
             case CMD_STOP_STREAM:
@@ -261,9 +305,10 @@ public final class PhoneDaemonMain {
                 if (action == MotionEvent.ACTION_DOWN) {
                     touchDownTime = SystemClock.uptimeMillis();
                 }
-                DisplayBridge.injectTouch(action, pointerId, x, y, touchDownTime);
-                // Only nudge PowerManager while screen is ON and AFTER injectTouch so ACTION_DOWN has 0ms extra IPC latency
-                if (!screenOffActive && action == MotionEvent.ACTION_DOWN) {
+                int targetDid = activeDisplayId;
+                DisplayBridge.injectTouch(action, pointerId, x, y, touchDownTime, targetDid);
+                // Only nudge PowerManager while mirroring physical screen ON so ACTION_DOWN has 0ms extra IPC latency
+                if (!virtualDisplayMode && !screenOffActive && action == MotionEvent.ACTION_DOWN) {
                     DisplayBridge.pokeUserActivity(false);
                 }
                 break;
@@ -275,11 +320,12 @@ public final class PhoneDaemonMain {
                 int keyCode = ((body[0] & 0xFF) << 8) | (body[1] & 0xFF);
                 int action = body[2] & 0xFF;
                 int meta = body[3] & 0xFF;
+                int targetDid = activeDisplayId;
                 if (action == 2) {
-                    DisplayBridge.injectKey(keyCode, KeyEvent.ACTION_DOWN, meta);
-                    DisplayBridge.injectKey(keyCode, KeyEvent.ACTION_UP, meta);
+                    DisplayBridge.injectKey(keyCode, KeyEvent.ACTION_DOWN, meta, targetDid);
+                    DisplayBridge.injectKey(keyCode, KeyEvent.ACTION_UP, meta, targetDid);
                 } else {
-                    DisplayBridge.injectKey(keyCode, action, meta);
+                    DisplayBridge.injectKey(keyCode, action, meta, targetDid);
                 }
                 break;
             }
@@ -292,7 +338,7 @@ public final class PhoneDaemonMain {
                 short deltaY = (short) (((body[4] & 0xFF) << 8) | (body[5] & 0xFF));
                 float x = (normX / 65535.0f) * activeDisplayW;
                 float y = (normY / 65535.0f) * activeDisplayH;
-                DisplayBridge.injectScroll(x, y, deltaY / 120.0f);
+                DisplayBridge.injectScroll(x, y, deltaY / 120.0f, activeDisplayId);
                 break;
             }
             case CMD_CLIPBOARD: {
@@ -303,8 +349,9 @@ public final class PhoneDaemonMain {
             case CMD_TEXT: {
                 String text = new String(body, StandardCharsets.UTF_8);
                 DisplayBridge.setClipboardText(text);
-                DisplayBridge.injectKey(KeyEvent.KEYCODE_V, KeyEvent.ACTION_DOWN, KeyEvent.META_CTRL_ON);
-                DisplayBridge.injectKey(KeyEvent.KEYCODE_V, KeyEvent.ACTION_UP, KeyEvent.META_CTRL_ON);
+                int targetDid = activeDisplayId;
+                DisplayBridge.injectKey(KeyEvent.KEYCODE_V, KeyEvent.ACTION_DOWN, KeyEvent.META_CTRL_ON, targetDid);
+                DisplayBridge.injectKey(KeyEvent.KEYCODE_V, KeyEvent.ACTION_UP, KeyEvent.META_CTRL_ON, targetDid);
                 break;
             }
             case CMD_KEYFRAME:
@@ -330,41 +377,63 @@ public final class PhoneDaemonMain {
         }
     }
 
+    private static void sendAppListAsync(final DataOutputStream out) {
+        Thread t = new Thread(() -> {
+            try {
+                byte[] bytes = VirtualDisplayBridge.listLaunchableAppsPayload().getBytes(StandardCharsets.UTF_8);
+                sendOutbound(out, PKT_APP_LIST, bytes, bytes.length);
+            } catch (Throwable ignored) {
+            }
+        }, "LanRemoteAppList");
+        t.setDaemon(true);
+        t.start();
+    }
+
     private static synchronized void startStream(
+            boolean isVirtual, int reqW, int reqH, int reqDpi,
             int maxDim, int fps, int bitrateKbps, boolean preferHevc, boolean startScreenOff,
             DataOutputStream out) {
         stopStreamOnly();
         streaming = true;
-        Thread worker = new Thread(() -> runEncoderLoop(maxDim, fps, bitrateKbps, preferHevc, startScreenOff, out),
-                "LanRemotePhoneEncoder");
+        Thread worker = new Thread(
+                () -> runEncoderLoop(isVirtual, reqW, reqH, reqDpi, maxDim, fps, bitrateKbps, preferHevc, startScreenOff, out),
+                isVirtual ? "LanRemoteVirtEncoder" : "LanRemotePhoneEncoder");
         encoderThread = worker;
         worker.start();
     }
 
     private static void runEncoderLoop(
+            boolean isVirtual, int reqW, int reqH, int reqDpi,
             int maxDim, int fps, int bitrateKbps, boolean preferHevc, boolean startScreenOff,
             DataOutputStream out) {
         try { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY); } catch (Throwable ignored) {}
         boolean firstStart = true;
         while (streaming) {
             DisplayBridge.DisplayMetricsInfo info = DisplayBridge.getDisplayInfo();
-            activeDisplayW = info.width;
-            activeDisplayH = info.height;
-            activeRotation = info.rotation;
-
             int targetFps = fps > 0 ? Math.min(fps, Math.max(60, info.refreshRate)) : Math.max(60, Math.min(144, info.refreshRate));
-            // Active session performance boost: fixed CPU/GPU clocks + lock min_refresh_rate so LTPO never drops to 60Hz!
             DirectTransport.boostPerformanceMode(targetFps);
-            // maxDim == 0 -> true 1:1 native physical resolution; maxDim > 0 -> exact aspect-locked high-FPS mode
-            // (e.g. 2160x1352 on 2880x1800 Snapdragon 8+ Gen 1 unlocks 118.5fps / 5.3ms frame interval!).
-            int encW = Math.max(320, info.width & ~7);
-            int encH = Math.max(320, info.height & ~7);
-            if (maxDim >= 720) {
-                int longest = Math.max(info.width, info.height);
-                if (longest > maxDim) {
-                    double scale = (double) maxDim / (double) longest;
-                    encW = Math.max(320, ((int) Math.round(info.width * scale)) & ~7);
-                    encH = Math.max(320, ((int) Math.round(info.height * scale)) & ~7);
+
+            int encW;
+            int encH;
+            if (isVirtual) {
+                encW = Math.max(320, Math.min(2880, reqW) & ~7);
+                encH = Math.max(320, Math.min(2880, reqH) & ~7);
+                activeDisplayW = encW;
+                activeDisplayH = encH;
+                activeRotation = 0;
+            } else {
+                activeDisplayW = info.width;
+                activeDisplayH = info.height;
+                activeRotation = info.rotation;
+                encW = Math.max(320, info.width & ~7);
+                encH = Math.max(320, info.height & ~7);
+                if (maxDim >= 720) {
+                    int longest = Math.max(info.width, info.height);
+                    if (longest > maxDim) {
+                        double scale = (double) maxDim / (double) longest;
+                        encW = Math.max(320, ((int) Math.round(info.width * scale)) & ~7);
+                        encH = Math.max(320, ((int) Math.round(info.height * scale)) & ~7);
+                    }
                 }
             }
             activeEncW = encW;
@@ -410,40 +479,62 @@ public final class PhoneDaemonMain {
                 Surface inputSurface = codec.createInputSurface();
                 // scrcpy v3.x order: bind VirtualDisplay to inputSurface BEFORE codec.start() so the very first
                 // SurfaceFlinger frame lands cleanly with zero startup race!
-                capture = DisplayBridge.createCaptureDisplay(info.width, info.height, encW, encH, info.densityDpi, inputSurface);
+                if (isVirtual) {
+                    capture = VirtualDisplayBridge.createIndependentDisplay(encW, encH, reqDpi, targetFps, inputSurface);
+                    activeDisplayId = capture.displayId;
+                    virtualDisplayMode = true;
+                } else {
+                    capture = DisplayBridge.createCaptureDisplay(info.width, info.height, encW, encH, info.densityDpi, inputSurface);
+                    activeDisplayId = Display.DEFAULT_DISPLAY;
+                    virtualDisplayMode = false;
+                }
                 activeCapture = capture;
                 codec.start();
                 activeCodec = codec;
 
-                if (firstStart && startScreenOff) {
+                if (isVirtual) {
+                    final int vdId = capture.displayId;
+                    final String initialApp = lastVirtualApp.isEmpty() ? "__CURRENT__" : lastVirtualApp;
+                    Thread bootApp = new Thread(() -> {
+                        try { Thread.sleep(150); } catch (InterruptedException ignored) {}
+                        if (!streaming || activeDisplayId != vdId) return;
+                        VirtualDisplayBridge.launchAppOnDisplay(vdId, initialApp);
+                    }, "LanRemoteVdInitApp");
+                    bootApp.setDaemon(true);
+                    bootApp.start();
+                    sendAppListAsync(out);
+                } else if (firstStart && startScreenOff) {
                     firstStart = false;
                     if (DisplayBridge.setScreenPowerMode(false)) {
                         screenOffActive = true;
                     }
                 }
 
-                // Background orientation watcher so DisplayManager IPC never stalls encoder frame dequeue
+                // Background orientation watcher (only for physical Display 0 mirroring)
                 final AtomicBoolean orientationChanged = new AtomicBoolean(false);
                 final int watchRot = activeRotation;
                 final int watchW = activeDisplayW;
                 final int watchH = activeDisplayH;
-                Thread rotWatcher = new Thread(() -> {
-                    while (streaming && !orientationChanged.get()) {
-                        try {
-                            Thread.sleep(600);
-                        } catch (InterruptedException ie) {
-                            break;
+                Thread rotWatcher = null;
+                if (!isVirtual) {
+                    rotWatcher = new Thread(() -> {
+                        while (streaming && !orientationChanged.get()) {
+                            try {
+                                Thread.sleep(600);
+                            } catch (InterruptedException ie) {
+                                break;
+                            }
+                            if (!streaming) break;
+                            DisplayBridge.DisplayMetricsInfo cur = DisplayBridge.getDisplayInfo();
+                            if (cur.rotation != watchRot || cur.width != watchW || cur.height != watchH) {
+                                orientationChanged.set(true);
+                                break;
+                            }
                         }
-                        if (!streaming) break;
-                        DisplayBridge.DisplayMetricsInfo cur = DisplayBridge.getDisplayInfo();
-                        if (cur.rotation != watchRot || cur.width != watchW || cur.height != watchH) {
-                            orientationChanged.set(true);
-                            break;
-                        }
-                    }
-                }, "LanRemotePhoneRotWatch");
-                rotWatcher.setDaemon(true);
-                rotWatcher.start();
+                    }, "LanRemotePhoneRotWatch");
+                    rotWatcher.setDaemon(true);
+                    rotWatcher.start();
+                }
 
                 MediaCodec.BufferInfo bi = new MediaCodec.BufferInfo();
                 byte[] reusableFrame = new byte[256 * 1024];
@@ -468,6 +559,7 @@ public final class PhoneDaemonMain {
                                 if (isKey) flags |= 2;
                                 if (codecId == 2) flags |= 4;
                                 if (screenOffActive) flags |= 8;
+                                if (isVirtual) flags |= 16;
                                 if (DirectTransport.isConnected()) {
                                     // Direct zero-copy enqueue into async TX thread so MediaCodec buffer releases in <0.05ms!
                                     boolean needIdr = DirectTransport.enqueueVideoFrame(
@@ -507,7 +599,9 @@ public final class PhoneDaemonMain {
                         }
                     }
                 }
-                rotWatcher.interrupt();
+                if (rotWatcher != null) {
+                    rotWatcher.interrupt();
+                }
             } catch (Throwable err) {
                 try {
                     String msg = err.getMessage() != null ? err.getMessage() : err.getClass().getSimpleName();
@@ -518,6 +612,10 @@ public final class PhoneDaemonMain {
             } finally {
                 activeCodec = null;
                 activeCapture = null;
+                if (isVirtual) {
+                    activeDisplayId = Display.DEFAULT_DISPLAY;
+                    virtualDisplayMode = false;
+                }
                 if (capture != null) {
                     capture.close();
                 }
@@ -636,6 +734,8 @@ public final class PhoneDaemonMain {
             } catch (InterruptedException ignored) {
             }
         }
+        virtualDisplayMode = false;
+        activeDisplayId = Display.DEFAULT_DISPLAY;
     }
 
     private static synchronized void stopStreamAndRestorePower() {

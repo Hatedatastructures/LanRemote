@@ -244,6 +244,34 @@ namespace lr::phone
                 };
                 Self->EnqueueControl(detail::MsgStartStream, std::move(Cfg));
             };
+            Cb.OnVirtualDisplay = [Self](std::uint16_t W, std::uint16_t H, std::uint16_t Dpi,
+                std::uint8_t Fps, std::uint32_t BitrateKbps)
+            {
+                Self->TargetFpsSetting_ = Fps;
+                std::vector<std::uint8_t> Cfg{
+                    static_cast<std::uint8_t>((W >> 8) & 0xFFu),
+                    static_cast<std::uint8_t>(W & 0xFFu),
+                    static_cast<std::uint8_t>((H >> 8) & 0xFFu),
+                    static_cast<std::uint8_t>(H & 0xFFu),
+                    static_cast<std::uint8_t>((Dpi >> 8) & 0xFFu),
+                    static_cast<std::uint8_t>(Dpi & 0xFFu),
+                    Fps,
+                    static_cast<std::uint8_t>((BitrateKbps >> 16) & 0xFFu),
+                    static_cast<std::uint8_t>((BitrateKbps >> 8) & 0xFFu),
+                    static_cast<std::uint8_t>(BitrateKbps & 0xFFu),
+                    1u, // HEVC preferred
+                };
+                Self->EnqueueControl(detail::MsgStartVirtualDisplay, std::move(Cfg));
+            };
+            Cb.OnRequestApps = [Self]
+            {
+                Self->EnqueueControl(detail::MsgListApps, {});
+            };
+            Cb.OnLaunchApp = [Self](std::string Component)
+            {
+                std::vector<std::uint8_t> Payload(Component.begin(), Component.end());
+                Self->EnqueueControl(detail::MsgLaunchApp, std::move(Payload));
+            };
             Cb.OnRequestKeyframe = [Self]
             {
                 Self->EnqueueControl(detail::MsgKeyframe, {});
@@ -401,6 +429,7 @@ namespace lr::phone
             T.ScreenOff = ScreenOff_;
             T.CanScreenOff = CanScreenOff_;
             T.UsbFastPath = UsbFastPath_;
+            T.VirtualDisplayActive = VirtualDisplayActive_;
             T.MaxDimSetting = MaxDimSetting_;
             T.TargetFpsSetting = TargetFpsSetting_;
             detail::UpdatePhoneWindowState(Window_, std::move(T));
@@ -651,6 +680,7 @@ namespace lr::phone
                         const bool IsConfig = (Flags & 1u) != 0;
                         const bool IsHevc = (Flags & 4u) != 0;
                         const bool ScreenOffNow = (Flags & 8u) != 0;
+                        const bool VirtualNow = (Flags & 16u) != 0;
                         const unsigned Fw = (static_cast<unsigned>(Body[1]) << 8) | Body[2];
                         const unsigned Fh = (static_cast<unsigned>(Body[3]) << 8) | Body[4];
                         std::uint64_t PtsUs = 0;
@@ -659,11 +689,13 @@ namespace lr::phone
                             PtsUs = (PtsUs << 8) | Body[6 + i];
                         }
                         const bool StateChanged = Fw != VideoW_ || Fh != VideoH_ ||
-                            ScreenOffNow != ScreenOff_ || IsHevc != IsHevc_;
+                            ScreenOffNow != ScreenOff_ || IsHevc != IsHevc_ ||
+                            VirtualNow != VirtualDisplayActive_;
                         VideoW_ = Fw;
                         VideoH_ = Fh;
                         ScreenOff_ = ScreenOffNow;
                         IsHevc_ = IsHevc;
+                        VirtualDisplayActive_ = VirtualNow;
                         detail::PushPhoneDecoderFrame(Decoder_, detail::PhoneWindowRenderHwnd(Window_),
                             IsHevc, IsConfig, Fw, Fh, PtsUs,
                             std::span<const std::uint8_t>(Body.data() + 14, Body.size() - 14));
@@ -682,16 +714,40 @@ namespace lr::phone
                                 LiveMbps_ = (BytesInWindow * 8.0) / (static_cast<double>(ElapsedMs) * 1000.0);
                                 if (LogStats)
                                 {
-                                    std::fprintf(stderr, "[PHONE-STATS] fps=%.1f mbps=%.1f rtt=%dms path=%s codec=%s\n",
+                                    std::fprintf(stderr, "[PHONE-STATS] fps=%.1f mbps=%.1f rtt=%dms path=%s codec=%s mode=%s %ux%u\n",
                                         LiveFps_, LiveMbps_, LastRttMs_, UsbFastPath_ ? "USB" : "WiFi",
-                                        IsHevc_ ? "HEVC" : "H264");
+                                        IsHevc_ ? "HEVC" : "H264", VirtualDisplayActive_ ? "VIRTUAL" : "MIRROR",
+                                        VideoW_, VideoH_);
                                 }
                                 FramesInWindow = 0;
                                 BytesInWindow = 0;
                                 StatsWindowStart = std::chrono::steady_clock::now();
                             }
-                            PushUiState(ScreenOff_ ? L"真息屏中" : L"亮屏中");
+                            PushUiState(VirtualDisplayActive_ ? L"独立虚拟屏" : (ScreenOff_ ? L"真息屏中" : L"亮屏中"));
                         }
+                    }
+                    else if (Type == detail::MsgAppList)
+                    {
+                        std::vector<detail::PhoneAppEntry> Apps;
+                        std::string_view Sv(reinterpret_cast<const char*>(Body.data()), Body.size());
+                        std::size_t Pos = 0;
+                        while (Pos < Sv.size())
+                        {
+                            const std::size_t End = Sv.find('\n', Pos);
+                            const std::string_view Line = End == std::string_view::npos
+                                ? Sv.substr(Pos) : Sv.substr(Pos, End - Pos);
+                            Pos = End == std::string_view::npos ? Sv.size() : End + 1;
+                            const std::size_t T1 = Line.find('\t');
+                            if (T1 == std::string_view::npos) continue;
+                            const std::size_t T2 = Line.find('\t', T1 + 1);
+                            if (T2 == std::string_view::npos) continue;
+                            Apps.push_back({
+                                std::string(Line.substr(0, T1)),
+                                std::string(Line.substr(T1 + 1, T2 - T1 - 1)),
+                                std::string(Line.substr(T2 + 1))
+                            });
+                        }
+                        detail::UpdatePhoneAppList(Window_, std::move(Apps));
                     }
                     else if (Type == detail::MsgPong && !Body.empty())
                     {
@@ -778,6 +834,7 @@ namespace lr::phone
         bool ScreenOff_ = false;
         bool CanScreenOff_ = false;
         bool UsbFastPath_ = false;
+        bool VirtualDisplayActive_ = false;
         detail::UsbForwardTunnel UsbTunnel_;
         std::uint16_t MaxDimSetting_ = 0;
         std::uint8_t TargetFpsSetting_ = 144;

@@ -442,6 +442,9 @@ class PhoneHostService : Service() {
                     PhoneHostCrypto.MSG_DIRECT_ENDPOINT -> {
                         // Daemon bound direct port 45867; handled inline during session setup
                     }
+                    PhoneHostCrypto.MSG_APP_LIST -> {
+                        enqueueClientFrameSlice(type, rxScratch, len)
+                    }
                 }
             }
         } catch (_: Throwable) {

@@ -29,7 +29,7 @@ try {
     $ClassesDir = Join-Path $TempDir 'classes'
     New-Item -ItemType Directory -Force -Path $ClassesDir | Out-Null
     $JavaFiles = Get-ChildItem $SrcDir -Recurse -Filter '*.java' | ForEach-Object { $_.FullName }
-    & $Javac --release 11 -cp $PlatformJar -d $ClassesDir @JavaFiles
+    & $Javac -encoding UTF-8 --release 11 -cp $PlatformJar -d $ClassesDir @JavaFiles
     if ($LASTEXITCODE -ne 0) { throw "javac failed ($LASTEXITCODE)" }
 
     $ClassFiles = Get-ChildItem $ClassesDir -Recurse -Filter '*.class' | ForEach-Object { $_.FullName }

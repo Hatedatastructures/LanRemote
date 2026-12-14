@@ -46,10 +46,16 @@ final class DisplayBridge {
     static final class CaptureDisplay implements AutoCloseable {
         private final VirtualDisplay virtualDisplay;
         private final IBinder surfaceControlToken;
+        final int displayId;
 
         CaptureDisplay(VirtualDisplay virtualDisplay, IBinder surfaceControlToken) {
+            this(virtualDisplay, surfaceControlToken, Display.DEFAULT_DISPLAY);
+        }
+
+        CaptureDisplay(VirtualDisplay virtualDisplay, IBinder surfaceControlToken, int displayId) {
             this.virtualDisplay = virtualDisplay;
             this.surfaceControlToken = surfaceControlToken;
+            this.displayId = displayId;
         }
 
         @Override
@@ -408,6 +414,10 @@ final class DisplayBridge {
     };
 
     static synchronized void injectTouch(int action, int pointerId, float x, float y, long downTime) {
+        injectTouch(action, pointerId, x, y, downTime, Display.DEFAULT_DISPLAY);
+    }
+
+    static synchronized void injectTouch(int action, int pointerId, float x, float y, long downTime, int displayId) {
         long now = SystemClock.uptimeMillis();
         TOUCH_PROPS[0].clear();
         TOUCH_PROPS[0].id = pointerId;
@@ -423,6 +433,7 @@ final class DisplayBridge {
                 downTime, now, action, 1, TOUCH_PROPS, TOUCH_COORDS,
                 0, 0, 1.0f, 1.0f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
         try {
+            VirtualDisplayBridge.setInputDisplayId(ev, displayId);
             injectEvent(ev);
         } finally {
             ev.recycle();
@@ -430,6 +441,10 @@ final class DisplayBridge {
     }
 
     static void injectScroll(float x, float y, float vScroll) {
+        injectScroll(x, y, vScroll, Display.DEFAULT_DISPLAY);
+    }
+
+    static void injectScroll(float x, float y, float vScroll, int displayId) {
         long now = SystemClock.uptimeMillis();
         MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[1];
         props[0] = new MotionEvent.PointerProperties();
@@ -446,6 +461,7 @@ final class DisplayBridge {
                 now, now, MotionEvent.ACTION_SCROLL, 1, props, coords,
                 0, 0, 1.0f, 1.0f, 0, 0, InputDevice.SOURCE_MOUSE, 0);
         try {
+            VirtualDisplayBridge.setInputDisplayId(ev, displayId);
             injectEvent(ev);
         } finally {
             ev.recycle();
@@ -453,10 +469,15 @@ final class DisplayBridge {
     }
 
     static void injectKey(int keyCode, int action, int metaState) {
+        injectKey(keyCode, action, metaState, Display.DEFAULT_DISPLAY);
+    }
+
+    static void injectKey(int keyCode, int action, int metaState, int displayId) {
         long now = SystemClock.uptimeMillis();
         KeyEvent ev = new KeyEvent(
                 now, now, action, keyCode, 0, metaState,
                 KeyCharacterMap.VIRTUAL_KEYBOARD, 0, KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_KEYBOARD);
+        VirtualDisplayBridge.setInputDisplayId(ev, displayId);
         injectEvent(ev);
     }
 
