@@ -68,7 +68,7 @@ internal class MobileStore(ContextValue: Context) : MethodChannel.MethodCallHand
 
     private companion object {
         val Keys = setOf("identity", "devices", "terminals", "relay", "projects", "directory",
-            "lock", "recent", "viewports", "games", "tasks", "transfers", "team", "preferences", "account",
-            "wallpapers_v2", "host_specs")
+            "lock", "recent", "viewports", "games", "tasks", "transfers", "preferences", "account",
+            "appearance", "wallpapers_v2", "host_specs")
     }
 }

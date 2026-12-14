@@ -5,8 +5,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lanremote_workspace/mobile/coloros_style.dart';
 import 'package:lanremote_workspace/mobile/dev_preview_page.dart';
-import 'package:lanremote_workspace/mobile/device_directory.dart';
-import 'package:lanremote_workspace/mobile/device_identity.dart';
 import 'package:lanremote_workspace/mobile/game_overlay.dart';
 import 'package:lanremote_workspace/mobile/lan_link.dart';
 import 'package:lanremote_workspace/mobile/live_island.dart';
@@ -15,11 +13,7 @@ import 'package:lanremote_workspace/mobile/mobile_pairing.dart';
 import 'package:lanremote_workspace/mobile/native_bridges.dart';
 import 'package:lanremote_workspace/mobile/qr_scanner_page.dart';
 import 'package:lanremote_workspace/mobile/relay.dart';
-import 'package:lanremote_workspace/mobile/screen_wall.dart';
-import 'package:lanremote_workspace/mobile/session_pool.dart';
 import 'package:lanremote_workspace/mobile/task_center.dart';
-import 'package:lanremote_workspace/mobile/team_console.dart';
-import 'package:lanremote_workspace/mobile/temp_assistance.dart';
 import 'package:lanremote_workspace/mobile/terminal_client.dart';
 import 'package:lanremote_workspace/mobile/transfer_queue.dart';
 import 'package:lanremote_workspace/mobile/udp_lan_discovery.dart';
@@ -204,30 +198,6 @@ void main() {
     expect(Tasks.AllTasks, isEmpty);
   });
 
-  test('BatchJobRecord.RetryFailedOnly never re-runs succeeded hosts (W04)', () {
-    final Job = BatchJobRecord(
-      JobId: 'batch-1',
-      Actor: 'Admin',
-      TemplateName: '健康巡检',
-      Concurrency: 3,
-      Receipts: [
-        for (var I = 1; I <= 6; ++I)
-          BatchReceiptItem(
-            DeviceFingerprint: 'ok-$I',
-            DeviceName: 'OK-$I',
-            State: BatchDeviceState.Succeeded,
-          ),
-        BatchReceiptItem(DeviceFingerprint: 'off-1', DeviceName: 'OFF-1', State: BatchDeviceState.Offline),
-        BatchReceiptItem(DeviceFingerprint: 'off-2', DeviceName: 'OFF-2', State: BatchDeviceState.Offline),
-        BatchReceiptItem(DeviceFingerprint: 'dec-1', DeviceName: 'DEC-1', State: BatchDeviceState.Declined),
-        BatchReceiptItem(DeviceFingerprint: 'fail-1', DeviceName: 'FAIL-1', State: BatchDeviceState.Failed),
-      ],
-    );
-    expect(Job.RetryFailedOnly(), 4);
-    expect(Job.Receipts.where((R) => R.State == BatchDeviceState.Succeeded).length, 6);
-    expect(Job.Receipts.where((R) => R.State == BatchDeviceState.Pending).length, 4);
-  });
-
   testWidgets('MobileHome adapts between Phone 3-tab bar, Portrait Tablet compact bar & Landscape Tablet rail (C01/M04)', (Tester) async {
     // Phone viewport (412x915)
     Tester.view.physicalSize = const Size(412, 915);
@@ -259,57 +229,6 @@ void main() {
     await Tester.pumpAndSettle(const Duration(milliseconds: 100));
     expect(find.byType(ColorOsTabletRail), findsOneWidget);
     expect(find.byType(LiquidGlassTabBar), findsNothing);
-  });
-
-  testWidgets('TeamConsole, TempAssistance, ScreenWall & SessionPool render cleanly (O07/W02-W06)', (Tester) async {
-    final Tasks = TaskCenterController();
-    final PeerA = PairedDevice('Studio-A', '192.168.3.10', 45861, 'a' * 64);
-    final PeerB = PairedDevice('Studio-B', '192.168.3.11', 45861, 'b' * 64);
-
-    await Tester.pumpWidget(
-      MaterialApp(
-        home: TeamConsolePage(
-          Devices: [PeerA, PeerB],
-          Tasks: Tasks,
-          OnMemberRevoked: (_) {},
-        ),
-      ),
-    );
-    expect(find.text('团队权限与批量维护'), findsOneWidget);
-    expect(find.text('成员与审计'), findsOneWidget);
-    expect(find.text('批量维护作业'), findsOneWidget);
-
-    await Tester.pumpWidget(
-      MaterialApp(
-        home: TempAssistancePage(OnJoin: (_, __, ___) {}),
-      ),
-    );
-    expect(find.text('默认以“只看模式”进入'), findsOneWidget);
-
-    final Identity = await DeviceIdentity.Load(MobileStore());
-    await Tester.pumpWidget(
-      MaterialApp(
-        home: ScreenWallPage(
-          Devices: [PeerA, PeerB],
-          Directory: DeviceDirectory(),
-          Identity: Identity,
-          OnTakeover: (_) {},
-          AutoStartPolling: false,
-        ),
-      ),
-    );
-    expect(find.textContaining('多机只读屏幕墙'), findsOneWidget);
-
-    await Tester.pumpWidget(
-      MaterialApp(
-        home: SessionPoolPage(
-          AvailableDevices: [PeerA, PeerB],
-          Identity: Identity,
-          InitialDevices: const [],
-        ),
-      ),
-    );
-    expect(find.textContaining('多机会话池'), findsOneWidget);
   });
 
   test('QrScannerPage corner mapping fits small/large QR codes accurately within viewport', () {

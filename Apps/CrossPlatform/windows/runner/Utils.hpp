@@ -1,5 +1,4 @@
-#ifndef RUNNER_UTILS_H_
-#define RUNNER_UTILS_H_
+#pragma once
 
 #include <filesystem>
 #include <string>
@@ -19,5 +18,3 @@ std::string Utf8FromUtf16(const wchar_t* Utf16String);
 // Gets the command line arguments passed in as a std::vector<std::string>,
 // encoded in UTF-8. Returns an empty std::vector<std::string> on failure.
 std::vector<std::string> GetCommandLineArguments();
-
-#endif // RUNNER_UTILS_H_

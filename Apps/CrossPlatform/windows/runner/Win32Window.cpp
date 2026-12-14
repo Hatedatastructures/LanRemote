@@ -183,29 +183,6 @@ bool Win32Window::Show()
     return ShowWindow(WindowHandle, SW_SHOWNORMAL);
 }
 
-bool Win32Window::CreateChild(const std::wstring& Title, HWND Parent, const Size& Size, int Id)
-{
-    Destroy();
-    WorkspaceSize_ = {};
-    RECT Client{};
-    if (!GetClientRect(Parent, &Client) || Client.right < 1 || Client.bottom < 1)
-        return false;
-    const auto ParentDpi = GetDpiForWindow(Parent);
-    const auto Dpi = ParentDpi ? ParentDpi : 96;
-    const auto Width = std::min<LONG>(MulDiv(Size.Width, Dpi, 96), Client.right);
-    const auto Height = std::min<LONG>(MulDiv(Size.Height, Dpi, 96), Client.bottom);
-    const auto Hwnd =
-        CreateWindowExW(WS_EX_CONTROLPARENT, WindowClassRegistrar::GetInstance()->GetWindowClass(),
-            Title.c_str(), WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, Width, Height, Parent,
-            reinterpret_cast<HMENU>(static_cast<INT_PTR>(Id)), GetModuleHandleW(nullptr), this);
-    if (!Hwnd)
-        return false;
-    if (OnCreate())
-        return true;
-    Destroy();
-    return false;
-}
-
 bool Win32Window::CreatePopup(const std::wstring& Title, HWND Owner, const Size& Size)
 {
     Destroy();

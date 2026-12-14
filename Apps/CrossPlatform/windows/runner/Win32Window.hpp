@@ -1,5 +1,4 @@
-#ifndef RUNNER_WIN32_WINDOW_H_
-#define RUNNER_WIN32_WINDOW_H_
+#pragma once
 
 #include <windows.h>
 
@@ -31,7 +30,6 @@ public:
     /// @return 原生窗口和内容是否均已创建。
     [[nodiscard]] auto CreateWorkspace(const std::wstring& Title)
         -> bool;
-    bool CreateChild(const std::wstring& Title, HWND Parent, const Size& Size, int Id);
     bool CreatePopup(const std::wstring& Title, HWND Owner, const Size& Size);
 
     // Show the current window. Returns true if the window was successfully shown.
@@ -95,5 +93,3 @@ private:
     // window handle for hosted content.
     HWND ChildContent = nullptr;
 };
-
-#endif // RUNNER_WIN32_WINDOW_H_

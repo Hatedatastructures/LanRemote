@@ -154,6 +154,7 @@ Socket.onmessage = ({data}) => {
         ]);
         unawaited(Chrome.stdout.drain<void>());
         unawaited(Chrome.stderr.drain<void>());
+        // ignore: close_sinks
         final Client = await Control.future.timeout(
           const Duration(seconds: 15),
         );
@@ -395,6 +396,7 @@ Socket.onmessage = ({data}) => {
           '--user-data-dir=${Root.path}/chrome',
           'http://127.0.0.1:${Socket.port}/',
         ]);
+        // ignore: close_sinks
         final Page = await Control.future.timeout(const Duration(seconds: 25));
 
         final Profiles = [

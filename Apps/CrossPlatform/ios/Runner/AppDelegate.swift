@@ -105,7 +105,7 @@ import Network
   private func HandleStore(_ Call: FlutterMethodCall, result: @escaping FlutterResult) {
     guard let Args = Call.arguments as? [String: Any], let Key = Args["key"] as? String,
           ["identity", "devices", "terminals", "relay", "projects", "directory", "lock", "recent", "viewports", "games",
-           "tasks", "transfers", "team", "preferences", "account"].contains(Key) else {
+           "tasks", "transfers", "preferences", "account", "appearance", "wallpapers_v2", "host_specs"].contains(Key) else {
       result(FlutterError(code: "key", message: "无效的存储项。", details: nil))
       return
     }

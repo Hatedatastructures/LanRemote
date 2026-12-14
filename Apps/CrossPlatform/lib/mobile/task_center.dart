@@ -1,10 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart';
 
-import 'coloros_icons.dart';
-import 'coloros_style.dart';
 import 'device_identity.dart';
 import 'live_island.dart';
 import 'native_bridges.dart';
@@ -96,9 +94,6 @@ class TaskCenterController extends ChangeNotifier {
       ..sort((A, B) => B.UpdatedAtMs.compareTo(A.UpdatedAtMs));
     return List;
   }
-
-  List<TaskItem> get ActiveTasks => AllTasks.where((T) => T.Active).toList();
-  List<TaskItem> get FinishedTasks => AllTasks.where((T) => !T.Active).toList();
 
   Future<void> Load() async {
     try {
@@ -205,15 +200,11 @@ class TaskCenterController extends ChangeNotifier {
     }
   }
 
-  Future<void> ClearFinished() async {
-    _Items.removeWhere((_, Item) => !Item.Active);
-    notifyListeners();
-    await _Persist();
-  }
-
   Future<void> _Persist() async {
     try {
-      final Payload = jsonEncode(AllTasks.take(60).map((T) => T.ToJson()).toList());
+      final Payload = jsonEncode(
+        AllTasks.take(60).map((T) => T.ToJson()).toList(),
+      );
       await _Store.Write('tasks', Payload);
     } catch (_) {}
   }
@@ -226,185 +217,4 @@ class TaskCenterController extends ChangeNotifier {
     TaskStatus.Failed => '执行失败',
     TaskStatus.Cancelled => '已取消',
   };
-}
-
-/// 移动端“任务”页：集中展示传输队列、终端保留倒计时与任务完成提醒。
-class TaskCenterView extends StatelessWidget {
-  const TaskCenterView({
-    super.key,
-    required this.Controller,
-    required this.OnOpenTask,
-  });
-
-  final TaskCenterController Controller;
-  final void Function(TaskItem Item) OnOpenTask;
-
-  @override
-  Widget build(BuildContext Context) => ListenableBuilder(
-    listenable: Controller,
-    builder: (Context, _) {
-      final Active = Controller.ActiveTasks;
-      final Finished = Controller.FinishedTasks;
-      final Dark = Theme.of(Context).brightness == Brightness.dark;
-      final Accent = ColorOsPalette.Accent(Dark);
-      return ColorOsBackdrop(
-        Child: Scaffold(
-          backgroundColor: Colors.transparent,
-          appBar: AppBar(
-            leading: Padding(
-              padding: const EdgeInsets.all(8),
-              child: GlassCircleAction(
-                Glyph: ColorOsGlyph.Back,
-                TooltipText: '返回',
-                OnPressed: () => Navigator.maybePop(Context),
-              ),
-            ),
-            title: const Text('任务中心'),
-            actions: [
-              if (!Controller.NotificationsEnabled)
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: FilledButton.tonalIcon(
-                    onPressed: () => unawaited(Controller.EnableNotifications()),
-                    icon: ColorOsIcon(ColorOsGlyph.Bell, ColorValue: Accent, Size: 16),
-                    label: const Text('开启提醒'),
-                  ),
-                ),
-              if (Finished.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(right: 12),
-                  child: GlassCircleAction(
-                    Glyph: ColorOsGlyph.Clean,
-                    TooltipText: '清理已完成记录',
-                    OnPressed: () => unawaited(Controller.ClearFinished()),
-                  ),
-                ),
-            ],
-          ),
-          body: SafeArea(
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-              children: [
-                if (Active.isEmpty && Finished.isEmpty)
-                  LuminousGlassCard(
-                    Padding: const EdgeInsets.all(20),
-                    Child: Row(
-                      children: [
-                        LuminousIconBadge(
-                          Glyph: ColorOsGlyph.Tasks,
-                          Tone: ColorOsPalette.AccentMint(Dark),
-                          Size: 48,
-                        ),
-                        const SizedBox(width: 14),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text('当前没有后台任务', style: Theme.of(Context).textTheme.titleMedium),
-                              const SizedBox(height: 4),
-                              Text(
-                                '发起文件传输、后台保留终端或批量维护任务后，进度和一键续接入口会实时聚合在这里。',
-                                style: Theme.of(Context).textTheme.bodySmall,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                if (Active.isNotEmpty) ...[
-                  ColorOsSectionTitle('进行中与可续接 (${Active.length})'),
-                  for (final Item in Active) _TaskCard(Context, Item, Accent, Dark),
-                ],
-                if (Finished.isNotEmpty) ...[
-                  ColorOsSectionTitle('最近完成与记录 (${Finished.length})'),
-                  for (final Item in Finished) _TaskCard(Context, Item, Accent, Dark),
-                ],
-              ],
-            ),
-          ),
-        ),
-      );
-    },
-  );
-
-  Widget _TaskCard(BuildContext Context, TaskItem Item, Color Accent, bool Dark) {
-    final ColorOsGlyph Glyph = switch (Item.Kind) {
-      TaskKind.Transfer => ColorOsGlyph.Files,
-      TaskKind.Terminal => ColorOsGlyph.Terminal,
-      TaskKind.Batch => ColorOsGlyph.TeamShield,
-      TaskKind.Session => ColorOsGlyph.Desktop,
-    };
-    final Tone = switch (Item.Status) {
-      TaskStatus.Completed => ColorOsPalette.AccentMint(Dark),
-      TaskStatus.Failed => Colors.redAccent,
-      TaskStatus.Paused || TaskStatus.Detached => ColorOsPalette.AccentAmber(Dark),
-      _ => Accent,
-    };
-    final RemainingMin = Item.ExpiresAtMs > 0
-        ? ((Item.ExpiresAtMs - DateTime.now().millisecondsSinceEpoch) / 60000).ceil()
-        : 0;
-    final Extra = Item.Status == TaskStatus.Detached && RemainingMin > 0
-        ? ' · 剩余约 $RemainingMin 分钟'
-        : '';
-    return LuminousGlassCard(
-      OnTap: () => OnOpenTask(Item),
-      Padding: const EdgeInsets.all(15),
-      Child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              LuminousIconBadge(Glyph: Glyph, Tone: Tone, Size: 42),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            Item.Title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(Context).textTheme.titleMedium,
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        ColorOsStatusPill(
-                          Label: TaskCenterController.StatusText(Item.Status),
-                          Tone: Tone,
-                          Glowing: Item.Status == TaskStatus.Running,
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      '${Item.DeviceName}$Extra · ${Item.Detail}',
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(Context).textTheme.bodySmall,
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 6),
-              ColorOsIcon(ColorOsGlyph.ChevronRight, ColorValue: ColorOsPalette.Muted(Dark), Size: 18),
-            ],
-          ),
-          if (Item.Status == TaskStatus.Running) ...[
-            const SizedBox(height: 10),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(99),
-              child: LinearProgressIndicator(
-                minHeight: 6,
-                value: Item.Progress > 0 ? Item.Progress : null,
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
 }

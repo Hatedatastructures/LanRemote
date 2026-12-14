@@ -1,5 +1,4 @@
-#ifndef RUNNER_WINDOW_CHROME_H_
-#define RUNNER_WINDOW_CHROME_H_
+#pragma once
 
 #include <flutter/encodable_value.h>
 #include <flutter/method_channel.h>
@@ -15,7 +14,6 @@ public:
 
     void Enable();
     void ApplyBackdrop();
-    bool TransparencyEnabled() const { return TransparencyEnabled_; }
     std::optional<LRESULT> HandleMessage(UINT Message, WPARAM Wparam, LPARAM Lparam);
 
 private:
@@ -42,5 +40,3 @@ private:
     LRESULT Pressed = HTNOWHERE;
     bool TrackingNcMouse_ = false;
 };
-
-#endif

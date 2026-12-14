@@ -4,10 +4,6 @@ import Flutter
 import GameController
 import UIKit
 
-#if canImport(ActivityKit)
-import ActivityKit
-#endif
-
 /// iOS 扩展桥接：管理 Live Activity 任务进展、外接手柄连接与音频打断静音治理。
 final class LanRemoteNativeBridges: NSObject {
   private var AudioChannel: FlutterMethodChannel?
