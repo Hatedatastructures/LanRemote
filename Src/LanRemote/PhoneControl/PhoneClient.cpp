@@ -193,7 +193,9 @@ namespace lr::phone
             Active_.store(true, std::memory_order_release);
             MaxDimSetting_ = 0; // 默认真原生物理分辨率
             TargetFpsSetting_ = 144; // 默认按设备最高刷新率（小米平板 144Hz / 一加 120Hz）
+            AudioEnabled_ = true;
             Decoder_ = detail::CreatePhoneDecoder();
+            AudioPlayer_ = detail::CreatePhoneAudioPlayer();
 
             auto Self = shared_from_this();
             detail::PhoneWindowCallbacks Cb;
@@ -262,6 +264,26 @@ namespace lr::phone
                     1u, // HEVC preferred
                 };
                 Self->EnqueueControl(detail::MsgStartVirtualDisplay, std::move(Cfg));
+            };
+            Cb.OnResizeVirtualDisplay = [Self](std::uint16_t W, std::uint16_t H, std::uint16_t Dpi)
+            {
+                std::vector<std::uint8_t> Payload{
+                    static_cast<std::uint8_t>((W >> 8) & 0xFFu),
+                    static_cast<std::uint8_t>(W & 0xFFu),
+                    static_cast<std::uint8_t>((H >> 8) & 0xFFu),
+                    static_cast<std::uint8_t>(H & 0xFFu),
+                    static_cast<std::uint8_t>((Dpi >> 8) & 0xFFu),
+                    static_cast<std::uint8_t>(Dpi & 0xFFu),
+                };
+                Self->EnqueueControl(detail::MsgResizeVirtualDisplay, std::move(Payload));
+            };
+            Cb.OnToggleAudio = [Self](bool Enable)
+            {
+                Self->AudioEnabled_ = Enable;
+                detail::SetPhoneAudioMuted(Self->AudioPlayer_, !Enable);
+                Self->EnqueueControl(detail::MsgSetAudio, {static_cast<std::uint8_t>(Enable ? 1u : 0u)});
+                Self->PushUiState(Self->VirtualDisplayActive_ ? L"独立虚拟屏"
+                    : (Self->ScreenOff_ ? L"真息屏中" : L"亮屏中"));
             };
             Cb.OnRequestApps = [Self]
             {
@@ -407,6 +429,8 @@ namespace lr::phone
                 InputQueue_.clear();
                 HasPendingMove_ = false;
             }
+            detail::StopPhoneAudioPlayer(AudioPlayer_);
+            AudioPlayer_.reset();
             detail::StopPhoneDecoder(Decoder_);
             Decoder_.reset();
             detail::ClosePhoneWindow(Window_);
@@ -430,6 +454,7 @@ namespace lr::phone
             T.CanScreenOff = CanScreenOff_;
             T.UsbFastPath = UsbFastPath_;
             T.VirtualDisplayActive = VirtualDisplayActive_;
+            T.AudioEnabled = AudioEnabled_;
             T.MaxDimSetting = MaxDimSetting_;
             T.TargetFpsSetting = TargetFpsSetting_;
             detail::UpdatePhoneWindowState(Window_, std::move(T));
@@ -585,6 +610,7 @@ namespace lr::phone
                 bool PingPending = false;
                 auto StatsWindowStart = std::chrono::steady_clock::now();
                 unsigned FramesInWindow = 0;
+                unsigned AudioPktsInWindow = 0;
                 std::uint64_t BytesInWindow = 0;
                 std::vector<std::uint8_t> Cipher;
                 Cipher.reserve(256 * 1024);
@@ -714,17 +740,28 @@ namespace lr::phone
                                 LiveMbps_ = (BytesInWindow * 8.0) / (static_cast<double>(ElapsedMs) * 1000.0);
                                 if (LogStats)
                                 {
-                                    std::fprintf(stderr, "[PHONE-STATS] fps=%.1f mbps=%.1f rtt=%dms path=%s codec=%s mode=%s %ux%u\n",
+                                    std::fprintf(stderr, "[PHONE-STATS] fps=%.1f mbps=%.1f rtt=%dms path=%s codec=%s mode=%s audioPkts=%u %ux%u\n",
                                         LiveFps_, LiveMbps_, LastRttMs_, UsbFastPath_ ? "USB" : "WiFi",
                                         IsHevc_ ? "HEVC" : "H264", VirtualDisplayActive_ ? "VIRTUAL" : "MIRROR",
-                                        VideoW_, VideoH_);
+                                        AudioPktsInWindow, VideoW_, VideoH_);
                                 }
                                 FramesInWindow = 0;
+                                AudioPktsInWindow = 0;
                                 BytesInWindow = 0;
                                 StatsWindowStart = std::chrono::steady_clock::now();
                             }
                             PushUiState(VirtualDisplayActive_ ? L"独立虚拟屏" : (ScreenOff_ ? L"真息屏中" : L"亮屏中"));
                         }
+                    }
+                    else if (Type == detail::MsgAudioFrame && Body.size() > 3)
+                    {
+                        const auto SampleRate = static_cast<std::uint16_t>(
+                            (static_cast<unsigned>(Body[0]) << 8) | Body[1]);
+                        const auto Channels = Body[2];
+                        detail::PushPhoneAudioPcm(AudioPlayer_, SampleRate, Channels,
+                            std::span<const std::uint8_t>(Body.data() + 3, Body.size() - 3));
+                        ++AudioPktsInWindow;
+                        BytesInWindow += Body.size();
                     }
                     else if (Type == detail::MsgAppList)
                     {
@@ -797,12 +834,14 @@ namespace lr::phone
             detail::RemoveUsbDirectForward(UsbTunnel_);
             UsbTunnel_ = {};
             UsbFastPath_ = false;
+            detail::StopPhoneAudioPlayer(AudioPlayer_);
             detail::StopPhoneDecoder(Decoder_);
             Active_.store(false, std::memory_order_release);
         }
 
         PhoneConnectOptions Options_;
         std::shared_ptr<detail::PhoneVideoDecoder> Decoder_;
+        std::shared_ptr<detail::PhoneAudioPlayer> AudioPlayer_;
         std::shared_ptr<detail::PhoneWindow> Window_;
         std::thread NetThread_;
         std::thread InputThread_;
@@ -835,6 +874,7 @@ namespace lr::phone
         bool CanScreenOff_ = false;
         bool UsbFastPath_ = false;
         bool VirtualDisplayActive_ = false;
+        bool AudioEnabled_ = true;
         detail::UsbForwardTunnel UsbTunnel_;
         std::uint16_t MaxDimSetting_ = 0;
         std::uint8_t TargetFpsSetting_ = 144;

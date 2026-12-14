@@ -79,6 +79,10 @@ final class VirtualDisplayBridge {
     private static Method setDisplayIdMethod;
     private static boolean setDisplayIdResolved;
 
+    static synchronized Context getShellContext() throws Exception {
+        return ensureShellContext();
+    }
+
     private static synchronized Context ensureShellContext() throws Exception {
         if (shellContext != null) {
             return shellContext;
@@ -193,6 +197,37 @@ final class VirtualDisplayBridge {
             }
         }
         throw new IllegalStateException("Failed to create independent VirtualDisplay: " + lastErr);
+    }
+
+    /**
+     * scrcpy v4/v5.1 --flex-display in-place VirtualDisplay resize: resizes & rebinds the Surface
+     * WITHOUT destroying the VirtualDisplay or restarting the running app!
+     * Returns true if the OEM ROM applied the new size in-place; false if a recreate is required.
+     */
+    static boolean resizeDisplayInPlace(
+            DisplayBridge.CaptureDisplay capture, int width, int height, int dpi, Surface newSurface) {
+        if (capture == null || capture.virtualDisplay == null) {
+            return false;
+        }
+        int safeDpi = Math.max(160, Math.min(560, dpi > 0 ? dpi : 300));
+        try {
+            capture.virtualDisplay.resize(width, height, safeDpi);
+            capture.virtualDisplay.setSurface(newSurface);
+            Thread.sleep(45);
+            Display d = capture.virtualDisplay.getDisplay();
+            if (d != null) {
+                android.graphics.Point pt = new android.graphics.Point();
+                d.getRealSize(pt);
+                boolean matched = Math.abs(pt.x - width) <= 16 && Math.abs(pt.y - height) <= 16;
+                System.out.println("LanRemote FlexResize id=" + capture.displayId
+                        + " req=" + width + "x" + height + " actual=" + pt.x + "x" + pt.y
+                        + " inPlace=" + matched);
+                return matched;
+            }
+        } catch (Throwable err) {
+            System.err.println("FlexResize fallback needed: " + err);
+        }
+        return false;
     }
 
     private static void configureLocalImePolicyAsync(final int displayId) {

@@ -66,6 +66,9 @@ object PhoneHostCrypto {
     const val MSG_ERROR = 0x13
     const val MSG_DIRECT_ENDPOINT = 0x14
     const val MSG_APP_LIST = 0x15
+    const val MSG_RESIZE_VIRTUAL = 0x16
+    const val MSG_SET_AUDIO = 0x17
+    const val MSG_AUDIO_FRAME = 0x18
 
     private val random = SecureRandom()
 

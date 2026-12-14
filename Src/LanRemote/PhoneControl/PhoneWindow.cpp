@@ -35,6 +35,8 @@ namespace lr::phone::detail
         constexpr UINT MsgSyncState = WM_APP + 10;
         constexpr UINT MsgForceClose = WM_APP + 11;
         constexpr UINT MsgSyncApps = WM_APP + 12;
+        constexpr UINT_PTR TimerInputPassThrough = 1;
+        constexpr UINT_PTR TimerFlexResize = 2;
 
         constexpr std::uint16_t AndroidKeyHome = 3;
         constexpr std::uint16_t AndroidKeyBack = 4;
@@ -53,6 +55,7 @@ namespace lr::phone::detail
             AppLauncher,
             QualityMode,
             FpsMode,
+            AudioToggle,
             PowerToggle,
             NavBack,
             NavHome,
@@ -71,6 +74,7 @@ namespace lr::phone::detail
             bool Accent = false;
             bool Emerald = false;
             bool Enabled = true;
+            bool Muted = false;
         };
 
         struct ThemePalette
@@ -507,23 +511,31 @@ namespace lr::phone::detail
             float RightX = DipW - 12.0f;
 
             // Top-right pills (right to left)
-            const auto AddTopRight = [&](PillId Id, std::wstring Label, float Width, bool Accent, bool Emerald, bool Enabled)
+            const auto AddTopRight = [&](PillId Id, std::wstring Label, float Width, bool Accent, bool Emerald,
+                bool Enabled, bool Muted = false)
             {
                 const float Left = RightX - Width;
                 Pills_.push_back({Id, D2D1::RectF(Left, TopY, RightX, TopY + PillH),
-                    std::move(Label), Accent, Emerald, Enabled});
+                    std::move(Label), Accent, Emerald, Enabled, Muted});
                 RightX = Left - 7.0f;
             };
+
+            const std::wstring AudioLabel = Telemetry_.AudioEnabled ? L"声音" : L"静音";
+            const float AudioWidth = DipW < 410.0f ? 42.0f : 48.0f;
 
             if (Telemetry_.VirtualDisplayActive)
             {
                 AddTopRight(PillId::VirtualToggle, L"回主屏", 64.0f, false, true, Telemetry_.Connected);
 
+                AddTopRight(PillId::AudioToggle, AudioLabel, AudioWidth, false, false,
+                    Telemetry_.Connected, !Telemetry_.AudioEnabled);
+
                 const std::wstring FpsLabel = std::to_wstring(Telemetry_.TargetFpsSetting) + L" Hz";
                 AddTopRight(PillId::FpsMode, FpsLabel, 58.0f, false, false, Telemetry_.Connected);
 
-                const wchar_t* PresetName = VirtualPreset_ == 1 ? L"2K横"
-                    : (VirtualPreset_ == 2 ? L"竖屏" : L"1080p横");
+                const wchar_t* PresetName = FlexCustomSize_ ? L"自适应"
+                    : (VirtualPreset_ == 1 ? L"2K横"
+                        : (VirtualPreset_ == 2 ? L"竖屏" : L"1080p横"));
                 AddTopRight(PillId::QualityMode, PresetName, 64.0f, false, false, Telemetry_.Connected);
 
                 AddTopRight(PillId::AppLauncher, L"应用", 52.0f, true, false, Telemetry_.Connected);
@@ -534,10 +546,13 @@ namespace lr::phone::detail
                 AddTopRight(PillId::PowerToggle, PowerLabel, 82.0f,
                     !Telemetry_.ScreenOff, Telemetry_.ScreenOff, Telemetry_.Connected && Telemetry_.CanScreenOff);
 
+                AddTopRight(PillId::AudioToggle, AudioLabel, AudioWidth, false, false,
+                    Telemetry_.Connected, !Telemetry_.AudioEnabled);
+
                 const std::wstring FpsLabel = std::to_wstring(Telemetry_.TargetFpsSetting) + L" Hz";
                 AddTopRight(PillId::FpsMode, FpsLabel, 58.0f, false, false, Telemetry_.Connected);
 
-                if (DipW >= 500.0f)
+                if (DipW >= 540.0f)
                 {
                     const bool HighFpsScale = Telemetry_.MaxDimSetting >= 720;
                     AddTopRight(PillId::QualityMode, HighFpsScale ? L"2K高帧" : L"原画",
@@ -695,7 +710,7 @@ namespace lr::phone::detail
                 else
                 {
                     Fill = Pressed ? Pal.PillPress : (Hovered ? Pal.PillHover : Pal.PillBg);
-                    TextCol = Pill.Enabled ? Pal.TextPrimary : Pal.TextSecondary;
+                    TextCol = (Pill.Enabled && !Pill.Muted) ? Pal.TextPrimary : Pal.TextSecondary;
                 }
                 if (!Pill.Enabled)
                 {
@@ -783,6 +798,9 @@ namespace lr::phone::detail
             {
             case PillId::VirtualToggle:
                 HidePhoneAppDrawer(AppDrawer_.get());
+                FlexCustomSize_ = false;
+                LastDispatchedFlexW_ = 0;
+                LastDispatchedFlexH_ = 0;
                 if (Callbacks_.OnVirtualDisplay)
                 {
                     if (Telemetry_.VirtualDisplayActive)
@@ -802,12 +820,22 @@ namespace lr::phone::detail
             case PillId::PowerToggle:
                 if (Callbacks_.OnTogglePower) Callbacks_.OnTogglePower(Telemetry_.ScreenOff);
                 break;
+            case PillId::AudioToggle:
+                Telemetry_.AudioEnabled = !Telemetry_.AudioEnabled;
+                if (Callbacks_.OnToggleAudio) Callbacks_.OnToggleAudio(Telemetry_.AudioEnabled);
+                InvalidateRect(Hwnd, nullptr, FALSE);
+                break;
             case PillId::QualityMode:
                 if (Telemetry_.VirtualDisplayActive)
                 {
                     if (Callbacks_.OnVirtualDisplay)
                     {
                         VirtualPreset_ = static_cast<std::uint8_t>((VirtualPreset_ + 1u) % 3u);
+                        FlexCustomSize_ = false;
+                        LastDispatchedFlexW_ = 0;
+                        LastDispatchedFlexH_ = 0;
+                        AllowVirtualAutoFit_ = true;
+                        FittedOnce_ = false;
                         const auto [W, H, Dpi] = CurrentVirtualPresetSpec();
                         Callbacks_.OnVirtualDisplay(W, H, Dpi, Telemetry_.TargetFpsSetting, 36000u);
                         InvalidateRect(Hwnd, nullptr, FALSE);
@@ -831,7 +859,21 @@ namespace lr::phone::detail
                 Telemetry_.TargetFpsSetting = NextFps;
                 if (Telemetry_.VirtualDisplayActive && Callbacks_.OnVirtualDisplay)
                 {
-                    const auto [W, H, Dpi] = CurrentVirtualPresetSpec();
+                    std::uint16_t W = 1920u;
+                    std::uint16_t H = 1080u;
+                    std::uint16_t Dpi = 280u;
+                    if (Telemetry_.VideoWidth >= 480 && Telemetry_.VideoHeight >= 480)
+                    {
+                        W = static_cast<std::uint16_t>(std::clamp<unsigned>(Telemetry_.VideoWidth, 480u, 2880u) & ~7u);
+                        H = static_cast<std::uint16_t>(std::clamp<unsigned>(Telemetry_.VideoHeight, 480u, 2880u) & ~7u);
+                        const int ShortSide = std::min<int>(W, H);
+                        Dpi = static_cast<std::uint16_t>(
+                            std::clamp(static_cast<int>(std::lround(ShortSide * 0.27)), 220, 420));
+                    }
+                    else
+                    {
+                        std::tie(W, H, Dpi) = CurrentVirtualPresetSpec();
+                    }
                     Callbacks_.OnVirtualDisplay(W, H, Dpi, NextFps, 36000u);
                 }
                 else if (Callbacks_.OnStreamConfig)
@@ -896,14 +938,64 @@ namespace lr::phone::detail
             return {NcW, NcH + ScalePx(BaseTopBarH) + ScalePx(BaseDockH)};
         }
 
+        auto DispatchFlexResize(HWND Hwnd)
+            -> void
+        {
+            if (!Stage_ || !Telemetry_.VirtualDisplayActive || !Telemetry_.Connected ||
+                !Callbacks_.OnResizeVirtualDisplay || IsIconic(Hwnd))
+            {
+                return;
+            }
+            RECT Rc{};
+            GetClientRect(Stage_, &Rc);
+            const int RawW = static_cast<int>(Rc.right - Rc.left);
+            const int RawH = static_cast<int>(Rc.bottom - Rc.top);
+            if (RawW < 240 || RawH < 240) return;
+
+            const auto Align8 = [](int Val) -> std::uint16_t
+            {
+                const int Clamped = std::clamp(Val, 480, 2880);
+                return static_cast<std::uint16_t>((Clamped + 4) & ~7);
+            };
+            const std::uint16_t TargetW = Align8(RawW);
+            const std::uint16_t TargetH = Align8(RawH);
+            if ((std::abs(static_cast<int>(TargetW) - static_cast<int>(Telemetry_.VideoWidth)) < 16 &&
+                 std::abs(static_cast<int>(TargetH) - static_cast<int>(Telemetry_.VideoHeight)) < 16) ||
+                (TargetW == LastDispatchedFlexW_ && TargetH == LastDispatchedFlexH_))
+            {
+                return;
+            }
+            LastDispatchedFlexW_ = TargetW;
+            LastDispatchedFlexH_ = TargetH;
+            FlexCustomSize_ = true;
+            const int ShortSide = std::min<int>(TargetW, TargetH);
+            const auto TargetDpi = static_cast<std::uint16_t>(
+                std::clamp(static_cast<int>(std::lround(ShortSide * 0.27)), 220, 420));
+            AllowVirtualAutoFit_ = false;
+            Callbacks_.OnResizeVirtualDisplay(TargetW, TargetH, TargetDpi);
+            InvalidateRect(Hwnd, nullptr, FALSE);
+        }
+
         auto FitAspectForVideo(HWND Parent, unsigned VideoW, unsigned VideoH)
             -> void
         {
             if (VideoW < 64 || VideoH < 64 || IsZoomed(Parent) || IsIconic(Parent)) return;
+            if (Telemetry_.VirtualDisplayActive != LastFittedVirtual_)
+            {
+                LastFittedVirtual_ = Telemetry_.VirtualDisplayActive;
+                FittedOnce_ = false;
+                AllowVirtualAutoFit_ = true;
+            }
+            // flex-display (scrcpy v4/v5.1): 虚拟屏下窗口尺寸完全归用户掌控，除首次进入或点击预设外绝不反弹回固定比例！
+            if (Telemetry_.VirtualDisplayActive && !AllowVirtualAutoFit_)
+            {
+                return;
+            }
             const double Aspect = static_cast<double>(VideoW) / static_cast<double>(VideoH);
             if (FittedOnce_ && std::abs(Aspect - LastFittedAspect_) < 0.015) return;
             FittedOnce_ = true;
             LastFittedAspect_ = Aspect;
+            AllowVirtualAutoFit_ = false;
 
             MONITORINFO Mi{sizeof(Mi)};
             RECT Work{};
@@ -955,7 +1047,9 @@ namespace lr::phone::detail
             int NewY = CenterY - NewH / 2;
             NewX = std::clamp(NewX, static_cast<int>(Work.left), std::max<int>(Work.left, Work.right - NewW));
             NewY = std::clamp(NewY, static_cast<int>(Work.top), std::max<int>(Work.top, Work.bottom - NewH));
+            SuppressFlexResize_ = true;
             SetWindowPos(Parent, nullptr, NewX, NewY, NewW, NewH, SWP_NOZORDER | SWP_NOACTIVATE);
+            SuppressFlexResize_ = false;
         }
 
         auto SnapSizingRect(HWND Parent, WPARAM Edge, RECT* Rc) const
@@ -1125,7 +1219,7 @@ namespace lr::phone::detail
             {
             case WM_CREATE:
                 Self->CreateStage(Hwnd);
-                SetTimer(Hwnd, 1, 250, nullptr);
+                SetTimer(Hwnd, TimerInputPassThrough, 250, nullptr);
                 return 0;
             case WM_DPICHANGED:
             {
@@ -1133,19 +1227,42 @@ namespace lr::phone::detail
                 Self->ReleaseD2d();
                 if (const auto* Suggested = reinterpret_cast<const RECT*>(LParam))
                 {
+                    Self->SuppressFlexResize_ = true;
                     SetWindowPos(Hwnd, nullptr, Suggested->left, Suggested->top,
                         Suggested->right - Suggested->left, Suggested->bottom - Suggested->top,
                         SWP_NOZORDER | SWP_NOACTIVATE);
+                    Self->SuppressFlexResize_ = false;
                 }
                 Self->Layout(Hwnd);
                 return 0;
             }
             case WM_TIMER:
-                if (WParam == 1) Self->PassThroughRendererInput();
+                if (WParam == TimerInputPassThrough) Self->PassThroughRendererInput();
+                else if (WParam == TimerFlexResize)
+                {
+                    KillTimer(Hwnd, TimerFlexResize);
+                    Self->DispatchFlexResize(Hwnd);
+                }
+                return 0;
+            case WM_ENTERSIZEMOVE:
+                Self->InSizeMove_ = true;
+                KillTimer(Hwnd, TimerFlexResize);
+                return 0;
+            case WM_EXITSIZEMOVE:
+                Self->InSizeMove_ = false;
+                KillTimer(Hwnd, TimerFlexResize);
+                if (Self->Telemetry_.VirtualDisplayActive && Self->Telemetry_.Connected)
+                {
+                    Self->DispatchFlexResize(Hwnd);
+                }
                 return 0;
             case WM_SIZING:
-                Self->SnapSizingRect(Hwnd, WParam, reinterpret_cast<RECT*>(LParam));
-                return TRUE;
+                if (!Self->Telemetry_.VirtualDisplayActive)
+                {
+                    Self->SnapSizingRect(Hwnd, WParam, reinterpret_cast<RECT*>(LParam));
+                    return TRUE;
+                }
+                return DefWindowProcW(Hwnd, Msg, WParam, LParam);
             case WM_GETMINMAXINFO:
             {
                 if (auto* Mmi = reinterpret_cast<MINMAXINFO*>(LParam))
@@ -1157,6 +1274,11 @@ namespace lr::phone::detail
             }
             case WM_SIZE:
                 Self->Layout(Hwnd);
+                if (WParam != SIZE_MINIMIZED && !Self->InSizeMove_ && !Self->SuppressFlexResize_ &&
+                    Self->Telemetry_.VirtualDisplayActive && Self->Telemetry_.Connected)
+                {
+                    SetTimer(Hwnd, TimerFlexResize, 220, nullptr);
+                }
                 return 0;
             case WM_ERASEBKGND:
                 return 1;
@@ -1267,7 +1389,8 @@ namespace lr::phone::detail
                 DestroyWindow(Hwnd);
                 return 0;
             case WM_DESTROY:
-                KillTimer(Hwnd, 1);
+                KillTimer(Hwnd, TimerInputPassThrough);
+                KillTimer(Hwnd, TimerFlexResize);
                 PostQuitMessage(0);
                 return 0;
             default:
@@ -1308,6 +1431,13 @@ namespace lr::phone::detail
         bool PointerDown_ = false;
         bool FittedOnce_ = false;
         double LastFittedAspect_ = 0.0;
+        bool LastFittedVirtual_ = false;
+        bool AllowVirtualAutoFit_ = false;
+        bool FlexCustomSize_ = false;
+        std::uint16_t LastDispatchedFlexW_ = 0;
+        std::uint16_t LastDispatchedFlexH_ = 0;
+        bool InSizeMove_ = false;
+        bool SuppressFlexResize_ = false;
     };
 
     auto CreatePhoneWindow(std::wstring Title, bool DarkTheme, PhoneWindowCallbacks Callbacks)

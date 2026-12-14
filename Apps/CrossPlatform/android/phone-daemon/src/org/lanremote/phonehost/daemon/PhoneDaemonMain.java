@@ -53,11 +53,19 @@ public final class PhoneDaemonMain {
     private static final int PKT_ERROR = 0x13;
     private static final int PKT_DIRECT_READY = 0x14;
     private static final int PKT_APP_LIST = 0x15;
+    private static final int CMD_RESIZE_VIRTUAL = 0x16;
+    private static final int CMD_SET_AUDIO = 0x17;
 
     private static final Object WRITE_LOCK = new Object();
     private static volatile boolean screenOffActive = false;
     private static volatile boolean streaming = false;
     private static volatile boolean virtualDisplayMode = false;
+    private static volatile boolean audioEnabled = true;
+    private static final AtomicBoolean flexResizeRequested = new AtomicBoolean(false);
+    private static volatile int pendingFlexW = 0;
+    private static volatile int pendingFlexH = 0;
+    private static volatile int pendingFlexDpi = 300;
+    private static volatile int pendingFlexFps = 0;
     private static volatile int activeDisplayId = Display.DEFAULT_DISPLAY;
     private static volatile String lastVirtualApp = "";
     private static volatile int activeDisplayW = 1080;
@@ -231,8 +239,41 @@ public final class PhoneDaemonMain {
                 if (vw < 320 || vh < 320) {
                     // Width/Height == 0 -> switch back to Mirror Display 0 cleanly!
                     startStream(false, 0, 0, 0, 0, vfps, vkbps, preferHevc, false, out);
+                } else if (virtualDisplayMode && streaming) {
+                    // Already in VirtualDisplay -> trigger zero-restart flex-display in-place resize / FPS update!
+                    pendingFlexW = vw;
+                    pendingFlexH = vh;
+                    pendingFlexDpi = vdpi;
+                    pendingFlexFps = vfps;
+                    flexResizeRequested.set(true);
                 } else {
                     startStream(true, vw, vh, vdpi, 0, vfps, vkbps, preferHevc, false, out);
+                }
+                break;
+            }
+            case CMD_RESIZE_VIRTUAL: {
+                if (body.length < 6 || !virtualDisplayMode || !streaming) {
+                    return;
+                }
+                int rw = ((body[0] & 0xFF) << 8) | (body[1] & 0xFF);
+                int rh = ((body[2] & 0xFF) << 8) | (body[3] & 0xFF);
+                int rdpi = ((body[4] & 0xFF) << 8) | (body[5] & 0xFF);
+                if (rw >= 320 && rh >= 320) {
+                    pendingFlexW = rw;
+                    pendingFlexH = rh;
+                    pendingFlexDpi = rdpi;
+                    pendingFlexFps = 0;
+                    flexResizeRequested.set(true);
+                }
+                break;
+            }
+            case CMD_SET_AUDIO: {
+                boolean enable = body.length > 0 && body[0] != 0;
+                audioEnabled = enable;
+                if (enable && DirectTransport.isConnected()) {
+                    AudioBridge.start();
+                } else {
+                    AudioBridge.stop();
                 }
                 break;
             }
@@ -408,16 +449,36 @@ public final class PhoneDaemonMain {
             DataOutputStream out) {
         try { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY); } catch (Throwable ignored) {}
         boolean firstStart = true;
+        int curReqW = reqW;
+        int curReqH = reqH;
+        int curReqDpi = reqDpi;
+        int curFps = fps;
+        flexResizeRequested.set(false);
+        DisplayBridge.CaptureDisplay persistedVirt = null;
+        if (audioEnabled && DirectTransport.isConnected()) {
+            AudioBridge.start();
+        }
+        try {
         while (streaming) {
+            if (isVirtual && flexResizeRequested.compareAndSet(true, false)) {
+                if (pendingFlexW >= 320 && pendingFlexH >= 320) {
+                    curReqW = pendingFlexW;
+                    curReqH = pendingFlexH;
+                    curReqDpi = pendingFlexDpi;
+                }
+                if (pendingFlexFps > 0) {
+                    curFps = pendingFlexFps;
+                }
+            }
             DisplayBridge.DisplayMetricsInfo info = DisplayBridge.getDisplayInfo();
-            int targetFps = fps > 0 ? Math.min(fps, Math.max(60, info.refreshRate)) : Math.max(60, Math.min(144, info.refreshRate));
+            int targetFps = curFps > 0 ? Math.min(curFps, Math.max(60, info.refreshRate)) : Math.max(60, Math.min(144, info.refreshRate));
             DirectTransport.boostPerformanceMode(targetFps);
 
             int encW;
             int encH;
             if (isVirtual) {
-                encW = Math.max(320, Math.min(2880, reqW) & ~7);
-                encH = Math.max(320, Math.min(2880, reqH) & ~7);
+                encW = Math.max(320, Math.min(2880, curReqW) & ~7);
+                encH = Math.max(320, Math.min(2880, curReqH) & ~7);
                 activeDisplayW = encW;
                 activeDisplayH = encH;
                 activeRotation = 0;
@@ -477,10 +538,26 @@ public final class PhoneDaemonMain {
                     }
                 }
                 Surface inputSurface = codec.createInputSurface();
-                // scrcpy v3.x order: bind VirtualDisplay to inputSurface BEFORE codec.start() so the very first
-                // SurfaceFlinger frame lands cleanly with zero startup race!
+                // scrcpy v4/v5.1 order: bind/resize VirtualDisplay BEFORE codec.start()!
+                boolean newlyCreatedVirt = false;
                 if (isVirtual) {
-                    capture = VirtualDisplayBridge.createIndependentDisplay(encW, encH, reqDpi, targetFps, inputSurface);
+                    if (persistedVirt != null) {
+                        boolean inPlaceOk = VirtualDisplayBridge.resizeDisplayInPlace(
+                                persistedVirt, encW, encH, curReqDpi, inputSurface);
+                        if (inPlaceOk) {
+                            capture = persistedVirt;
+                        } else {
+                            persistedVirt.close();
+                            persistedVirt = null;
+                            capture = VirtualDisplayBridge.createIndependentDisplay(encW, encH, curReqDpi, targetFps, inputSurface);
+                            persistedVirt = capture;
+                            newlyCreatedVirt = true;
+                        }
+                    } else {
+                        capture = VirtualDisplayBridge.createIndependentDisplay(encW, encH, curReqDpi, targetFps, inputSurface);
+                        persistedVirt = capture;
+                        newlyCreatedVirt = true;
+                    }
                     activeDisplayId = capture.displayId;
                     virtualDisplayMode = true;
                 } else {
@@ -492,7 +569,7 @@ public final class PhoneDaemonMain {
                 codec.start();
                 activeCodec = codec;
 
-                if (isVirtual) {
+                if (isVirtual && newlyCreatedVirt) {
                     final int vdId = capture.displayId;
                     final String initialApp = lastVirtualApp.isEmpty() ? "__CURRENT__" : lastVirtualApp;
                     Thread bootApp = new Thread(() -> {
@@ -503,7 +580,7 @@ public final class PhoneDaemonMain {
                     bootApp.setDaemon(true);
                     bootApp.start();
                     sendAppListAsync(out);
-                } else if (firstStart && startScreenOff) {
+                } else if (!isVirtual && firstStart && startScreenOff) {
                     firstStart = false;
                     if (DisplayBridge.setScreenPowerMode(false)) {
                         screenOffActive = true;
@@ -518,7 +595,7 @@ public final class PhoneDaemonMain {
                 Thread rotWatcher = null;
                 if (!isVirtual) {
                     rotWatcher = new Thread(() -> {
-                        while (streaming && !orientationChanged.get()) {
+                        while (streaming && !orientationChanged.get() && !flexResizeRequested.get()) {
                             try {
                                 Thread.sleep(600);
                             } catch (InterruptedException ie) {
@@ -539,7 +616,7 @@ public final class PhoneDaemonMain {
                 MediaCodec.BufferInfo bi = new MediaCodec.BufferInfo();
                 byte[] reusableFrame = new byte[256 * 1024];
                 boolean waitingForIdr = false;
-                while (streaming && !orientationChanged.get()) {
+                while (streaming && !orientationChanged.get() && !flexResizeRequested.get()) {
                     int idx = codec.dequeueOutputBuffer(bi, 8000);
                     if (idx >= 0) {
                         try {
@@ -612,12 +689,18 @@ public final class PhoneDaemonMain {
             } finally {
                 activeCodec = null;
                 activeCapture = null;
-                if (isVirtual) {
-                    activeDisplayId = Display.DEFAULT_DISPLAY;
-                    virtualDisplayMode = false;
-                }
-                if (capture != null) {
-                    capture.close();
+                boolean keepVirtForFlex = isVirtual && streaming && flexResizeRequested.get() && persistedVirt != null;
+                if (!keepVirtForFlex) {
+                    if (isVirtual) {
+                        activeDisplayId = Display.DEFAULT_DISPLAY;
+                        virtualDisplayMode = false;
+                    }
+                    if (capture != null) {
+                        capture.close();
+                        if (capture == persistedVirt) {
+                            persistedVirt = null;
+                        }
+                    }
                 }
                 if (codec != null) {
                     try {
@@ -629,6 +712,16 @@ public final class PhoneDaemonMain {
                     } catch (Throwable ignored) {
                     }
                 }
+            }
+        }
+        } finally {
+            if (persistedVirt != null) {
+                persistedVirt.close();
+                persistedVirt = null;
+            }
+            if (isVirtual) {
+                activeDisplayId = Display.DEFAULT_DISPLAY;
+                virtualDisplayMode = false;
             }
         }
     }
@@ -739,6 +832,8 @@ public final class PhoneDaemonMain {
     }
 
     private static synchronized void stopStreamAndRestorePower() {
+        AudioBridge.stop();
+        audioEnabled = true;
         stopStreamOnly();
         if (screenOffActive) {
             DisplayBridge.setScreenPowerMode(true);

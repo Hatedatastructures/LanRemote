@@ -29,6 +29,7 @@ import javax.crypto.spec.SecretKeySpec;
 final class DirectTransport {
     static final int DIRECT_MEDIA_PORT = 45867;
     private static final int PKT_VIDEO_FRAME = 0x11;
+    private static final int PKT_AUDIO_FRAME = 0x18;
 
     interface CommandListener {
         void onDirectConnected(byte[] initialStartCfg);
@@ -60,11 +61,20 @@ final class DirectTransport {
     private static int ringReadIdx = 0;
     private static int ringWriteIdx = 0;
 
-    // Priority non-blocking control reply slot (PKT_PONG / PKT_ERROR) so input thread NEVER blocks on TX_LOCK!
+    // Priority non-blocking control reply slot (PKT_PONG / PKT_ERROR / PKT_APP_LIST)
     private static boolean ctrlReady = false;
     private static int ctrlType = 0;
     private static byte[] ctrlPayload = new byte[256];
     private static int ctrlLen = 0;
+
+    // 4-slot low-latency audio ring (40ms max cap; drops oldest if Wi-Fi stalls so audio never lags video!)
+    private static final int AUDIO_CAP = 4;
+    private static final int AUDIO_MASK = AUDIO_CAP - 1;
+    private static final byte[][] AUDIO_BUFS = new byte[AUDIO_CAP][4096];
+    private static final int[] AUDIO_LENS = new int[AUDIO_CAP];
+    private static final boolean[] AUDIO_READY = new boolean[AUDIO_CAP];
+    private static int audioReadIdx = 0;
+    private static int audioWriteIdx = 0;
 
     private static volatile byte[] armedToken;
     private static volatile byte[] armedKeyC2S;
@@ -141,6 +151,27 @@ final class DirectTransport {
             ctrlType = type;
             ctrlLen = length;
             ctrlReady = true;
+            RING_LOCK.notifyAll();
+        }
+    }
+
+    /**
+     * Non-blocking 10ms PCM audio enqueue (drops oldest audio packet if >40ms queued so audio stays
+     * razor-synced with video and NEVER blocks AudioRecord or video TX).
+     */
+    static void enqueueAudioFrame(byte[] payload, int length) {
+        if (!isConnected() || length <= 0) return;
+        synchronized (RING_LOCK) {
+            if (AUDIO_READY[audioWriteIdx]) {
+                audioReadIdx = (audioReadIdx + 1) & AUDIO_MASK;
+            }
+            if (AUDIO_BUFS[audioWriteIdx].length < length) {
+                AUDIO_BUFS[audioWriteIdx] = new byte[Math.max(length, 4096)];
+            }
+            System.arraycopy(payload, 0, AUDIO_BUFS[audioWriteIdx], 0, length);
+            AUDIO_LENS[audioWriteIdx] = length;
+            AUDIO_READY[audioWriteIdx] = true;
+            audioWriteIdx = (audioWriteIdx + 1) & AUDIO_MASK;
             RING_LOCK.notifyAll();
         }
     }
@@ -252,6 +283,11 @@ final class DirectTransport {
             ringReadIdx = 0;
             ringWriteIdx = 0;
             ctrlReady = false;
+            for (int i = 0; i < AUDIO_CAP; i++) {
+                AUDIO_READY[i] = false;
+            }
+            audioReadIdx = 0;
+            audioWriteIdx = 0;
             RING_LOCK.notifyAll();
         }
     }
@@ -266,7 +302,7 @@ final class DirectTransport {
             int type;
             int len;
             synchronized (RING_LOCK) {
-                while (!ctrlReady && !VIDEO_SLOTS[ringReadIdx].ready) {
+                while (!ctrlReady && !AUDIO_READY[audioReadIdx] && !VIDEO_SLOTS[ringReadIdx].ready) {
                     if (activeSocket != ownerSock || ownerSock.isClosed()) {
                         return;
                     }
@@ -286,6 +322,15 @@ final class DirectTransport {
                         System.arraycopy(ctrlPayload, 0, localCopy, 0, len);
                     }
                     ctrlReady = false;
+                } else if (AUDIO_READY[audioReadIdx]) {
+                    type = PKT_AUDIO_FRAME;
+                    len = AUDIO_LENS[audioReadIdx];
+                    if (localCopy.length < len) {
+                        localCopy = new byte[Math.max(len, localCopy.length * 2)];
+                    }
+                    System.arraycopy(AUDIO_BUFS[audioReadIdx], 0, localCopy, 0, len);
+                    AUDIO_READY[audioReadIdx] = false;
+                    audioReadIdx = (audioReadIdx + 1) & AUDIO_MASK;
                 } else {
                     TxSlot slot = VIDEO_SLOTS[ringReadIdx];
                     type = slot.type;
@@ -336,6 +381,8 @@ final class DirectTransport {
             cmd.append("; cmd appops set ").append(pkg).append(" RUN_ANY_IN_BACKGROUND allow 2>/dev/null");
             cmd.append("; cmd appops set ").append(pkg).append(" WAKE_LOCK allow 2>/dev/null");
             cmd.append("; cmd appops set ").append(pkg).append(" START_FOREGROUND allow 2>/dev/null");
+            cmd.append("; cmd appops set ").append(pkg).append(" 10008 allow 2>/dev/null");
+            cmd.append("; cmd appops set ").append(pkg).append(" 10021 allow 2>/dev/null");
         }
         return cmd.toString();
     }

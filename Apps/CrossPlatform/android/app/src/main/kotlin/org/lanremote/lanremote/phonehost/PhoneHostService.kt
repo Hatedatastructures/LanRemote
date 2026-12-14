@@ -442,7 +442,8 @@ class PhoneHostService : Service() {
                     PhoneHostCrypto.MSG_DIRECT_ENDPOINT -> {
                         // Daemon bound direct port 45867; handled inline during session setup
                     }
-                    PhoneHostCrypto.MSG_APP_LIST -> {
+                    PhoneHostCrypto.MSG_APP_LIST,
+                    PhoneHostCrypto.MSG_AUDIO_FRAME -> {
                         enqueueClientFrameSlice(type, rxScratch, len)
                     }
                 }
@@ -516,14 +517,20 @@ class PhoneHostService : Service() {
 
     private fun startTcpServer() {
         tcpAcceptThread = Thread({
+            var server: ServerSocket? = null
             try {
-                val server = ServerSocket(PhoneHostCrypto.PHONE_CONTROL_PORT).apply { reuseAddress = true }
+                server = ServerSocket(PhoneHostCrypto.PHONE_CONTROL_PORT).apply { reuseAddress = true }
                 tcpServer = server
                 while (running.get()) {
-                    val client = server.accept()
-                    Thread({ handlePcClient(client) }, "LanRemotePhoneSession").apply {
-                        isDaemon = true
-                        start()
+                    try {
+                        val client = server.accept()
+                        Thread({ handlePcClient(client) }, "LanRemotePhoneSession").apply {
+                            isDaemon = true
+                            start()
+                        }
+                    } catch (e: Throwable) {
+                        if (!running.get() || server.isClosed) break
+                        runCatching { Thread.sleep(100) }
                     }
                 }
             } catch (e: Throwable) {
@@ -531,6 +538,8 @@ class PhoneHostService : Service() {
                     lastError = "端口 ${PhoneHostCrypto.PHONE_CONTROL_PORT} 监听失败: ${e.message}"
                     publishState()
                 }
+            } finally {
+                runCatching { server?.close() }
             }
         }, "LanRemotePhoneTcpAccept").apply { isDaemon = true; start() }
     }

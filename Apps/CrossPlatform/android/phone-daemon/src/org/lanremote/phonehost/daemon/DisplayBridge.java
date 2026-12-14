@@ -44,7 +44,7 @@ final class DisplayBridge {
     }
 
     static final class CaptureDisplay implements AutoCloseable {
-        private final VirtualDisplay virtualDisplay;
+        final VirtualDisplay virtualDisplay;
         private final IBinder surfaceControlToken;
         final int displayId;
 

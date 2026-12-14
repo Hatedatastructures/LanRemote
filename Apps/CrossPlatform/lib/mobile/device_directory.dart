@@ -290,7 +290,9 @@ class DeviceDirectory {
 
   /// 极速局域网 TCP 端口探活（在线或进程关闭时通常 3-10ms 返回，断电/休眠最长 900ms 超时）。
   Future<bool> QuickPingLan(PairedDevice Peer) async {
-    if (!Peer.HasLan || Peer.Address.isEmpty || Peer.Port <= 0) return false;
+    if (!Peer.HasLan || Peer.Address.isEmpty || Peer.Port <= 0 || Peer.Port == 45865) {
+      return false;
+    }
     Socket? Sock;
     try {
       Sock = await Socket.connect(
@@ -307,6 +309,7 @@ class DeviceDirectory {
   }
 
   Future<bool> Probe(PairedDevice Peer, DeviceIdentity Identity) async {
+    if (Peer.Port == 45865) return false;
     final Id = Peer.Fingerprint;
     Capabilities.remove(Id);
     LanLink? Link;

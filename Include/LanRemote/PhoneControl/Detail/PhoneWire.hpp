@@ -48,6 +48,9 @@ namespace lr::phone::detail
     inline constexpr std::uint8_t MsgError = 0x13;
     inline constexpr std::uint8_t MsgDirectEndpoint = 0x14;
     inline constexpr std::uint8_t MsgAppList = 0x15;
+    inline constexpr std::uint8_t MsgResizeVirtualDisplay = 0x16;
+    inline constexpr std::uint8_t MsgSetAudio = 0x17;
+    inline constexpr std::uint8_t MsgAudioFrame = 0x18;
 
     struct PhoneAppEntry
     {
@@ -136,6 +139,7 @@ namespace lr::phone::detail
         bool CanScreenOff = false;
         bool UsbFastPath = false;
         bool VirtualDisplayActive = false;
+        bool AudioEnabled = true;
         std::uint8_t VirtualPresetIndex = 0; // 0=1080p横屏, 1=2K横屏, 2=1080p竖屏
         std::uint16_t MaxDimSetting = 0; // 0 = 原画物理分辨率, 2160 = 2K, 1600 = 1080p
         std::uint8_t TargetFpsSetting = 144;
@@ -151,12 +155,21 @@ namespace lr::phone::detail
         std::function<void(std::uint16_t MaxDim, std::uint8_t Fps, std::uint32_t BitrateKbps)> OnStreamConfig;
         std::function<void(std::uint16_t Width, std::uint16_t Height, std::uint16_t Dpi,
             std::uint8_t Fps, std::uint32_t BitrateKbps)> OnVirtualDisplay;
+        std::function<void(std::uint16_t Width, std::uint16_t Height, std::uint16_t Dpi)> OnResizeVirtualDisplay;
+        std::function<void(bool Enable)> OnToggleAudio;
         std::function<void()> OnRequestApps;
         std::function<void(std::string Component)> OnLaunchApp;
         std::function<void()> OnRequestKeyframe;
         std::function<void()> OnExpose;
         std::function<void()> OnClosed;
     };
+
+    class PhoneAudioPlayer;
+    [[nodiscard]] auto CreatePhoneAudioPlayer() -> std::shared_ptr<PhoneAudioPlayer>;
+    auto PushPhoneAudioPcm(const std::shared_ptr<PhoneAudioPlayer>& Player, std::uint16_t SampleRate,
+        std::uint8_t Channels, std::span<const std::uint8_t> Pcm16) -> void;
+    auto SetPhoneAudioMuted(const std::shared_ptr<PhoneAudioPlayer>& Player, bool Muted) -> void;
+    auto StopPhoneAudioPlayer(const std::shared_ptr<PhoneAudioPlayer>& Player) -> void;
 
     class PhoneWindow;
     [[nodiscard]] auto CreatePhoneWindow(std::wstring Title, bool DarkTheme, PhoneWindowCallbacks Callbacks)
