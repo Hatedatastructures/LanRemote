@@ -369,14 +369,12 @@ namespace lr::media::detail
         {
             const unsigned VbvKbits = ComputeNvencVbvKbits(
                 Config.Video.Kbps, Config.Video.Fps, Config.PeerPorts == LanPorts::SystemAssigned);
-            const bool LanDesktop = Config.PeerPorts != LanPorts::SystemAssigned;
             // 极限低开销零延迟硬编：gop-size=600（后由属性覆盖为 -1 无限 GOP），按需 force_key_unit 瞬时补帧；
-            // 局域网桌面限制 qp-max-i=34 qp-max-p=36，兼顾拖拽清晰度与严格码率封顶，避免超额爆包引发排队延迟。
+            // 不硬锁 qp-max，让 NVENC 原生 VBR 在静止复推帧保持 <1Mbps 极省流、动态拖拽按需分配且绝不超额爆包引发排队延迟。
             Plan.Chain += std::string(Plan.Factory) +
                 " name=encoder preset=p1 tune=ultra-low-latency rc-mode=vbr multi-pass=disabled "
                 "spatial-aq=false temporal-aq=false strict-gop=true zerolatency=true gop-size=600" +
                 (Av1 ? "" : " repeat-sequence-header=true aud=false") +
-                (!Av1 && LanDesktop ? " qp-max-i=34 qp-max-p=36" : "") +
                 " bitrate=" + std::to_string(Config.Video.Kbps) +
                 " max-bitrate=" + std::to_string(Config.Video.Kbps) +
                 " vbv-buffer-size=" + std::to_string(VbvKbits);

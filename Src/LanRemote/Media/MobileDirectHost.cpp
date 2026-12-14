@@ -39,13 +39,13 @@ namespace lr::media
             bool)
             -> std::string
         {
-            // 限顶低延迟 VBR（rc-mode=vbr + qp-max-i=34/qp-max-p=36）：静止省流且拖拽清晰、绝不靠 CBR 填充撑爆无线队列。
+            // 限顶低延迟 VBR：不硬锁 qp-max，静止/复推帧极低码率（<1Mbps）且动态场景不爆包、零无线排队延迟。
             const unsigned VbvKbits = ComputeNvencVbvKbits(Kbps, Fps);
             return std::string(ElementName) +
                 " name=encoder preset=p1 tune=ultra-low-latency rc-mode=vbr "
                 "multi-pass=disabled spatial-aq=false temporal-aq=false strict-gop=true "
                 "zerolatency=true bframes=0 gop-size=-1 repeat-sequence-header=true aud=false "
-                "qp-max-i=34 qp-max-p=36 bitrate=" +
+                "bitrate=" +
                 std::to_string(Kbps) + " max-bitrate=" + std::to_string(Kbps) +
                 " vbv-buffer-size=" + std::to_string(VbvKbits);
         }

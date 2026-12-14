@@ -204,8 +204,9 @@ namespace lr::media
                         DXGI_FEATURE_PRESENT_ALLOW_TEARING, &AllowTearing, sizeof(AllowTearing));
                 }
                 TearingSupported = AllowTearing != FALSE;
-                SwapFlags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT |
-                    (TearingSupported ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u);
+                // 不启用 FRAME_LATENCY_WAITABLE_OBJECT 避免 WaitForSingleObjectEx 在窗口模式下按 VBlank
+                // 阻塞解码线程 4ms/帧；纯 FLIP_DISCARD + ALLOW_TEARING + Present(0) 实现 0ms 无阻塞零积压直显。
+                SwapFlags = TearingSupported ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
 
                 DXGI_SWAP_CHAIN_DESC1 Desc{};
                 Desc.Width = ClientW;
@@ -223,9 +224,9 @@ namespace lr::media
                 if (FAILED(Factory2->CreateSwapChainForHwnd(
                         Device.Get(), Window, &Desc, nullptr, nullptr, SwapChain.ReleaseAndGetAddressOf())))
                 {
-                    // 部分虚拟显卡/远程会话环境不支持 ALLOW_TEARING，自动降级至纯 Waitable Flip-Discard。
+                    // 部分虚拟显卡/远程会话环境不支持 ALLOW_TEARING，自动降级至纯 Flip-Discard。
                     TearingSupported = false;
-                    SwapFlags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+                    SwapFlags = 0u;
                     Desc.Flags = SwapFlags;
                     if (FAILED(Factory2->CreateSwapChainForHwnd(
                             Device.Get(), Window, &Desc, nullptr, nullptr, SwapChain.ReleaseAndGetAddressOf())))
@@ -234,12 +235,6 @@ namespace lr::media
                     }
                 }
                 (void)Factory2->MakeWindowAssociation(Window, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES);
-                ComPtr<IDXGISwapChain2> Swap2;
-                if (SUCCEEDED(SwapChain.As(&Swap2)))
-                {
-                    (void)Swap2->SetMaximumFrameLatency(1);
-                    LatencyWaitable = Swap2->GetFrameLatencyWaitableObject();
-                }
                 SwapW = ClientW;
                 SwapH = ClientH;
             }
@@ -317,11 +312,6 @@ namespace lr::media
             if (!D3dMem->device)
             {
                 return;
-            }
-            if (LatencyWaitable)
-            {
-                // 最长等待 4ms 让上一帧翻转完成，防止多帧在 DXGI 队列中堆积产生 2~3 帧延迟。
-                (void)WaitForSingleObjectEx(LatencyWaitable, 4, FALSE);
             }
 
             ScopedD3d11Lock DevLock(D3dMem->device);
@@ -450,6 +440,17 @@ namespace lr::media
             if (!Sample)
             {
                 return GST_FLOW_OK;
+            }
+            // 若解码器连续输出多帧，立刻跳旧取最新一帧呈现，杜绝任何呈现队列滞留延迟。
+            while (!Self.Stopped.load(std::memory_order_acquire))
+            {
+                GstSample* Newer = gst_app_sink_try_pull_sample(Sink, 0);
+                if (!Newer)
+                {
+                    break;
+                }
+                gst_sample_unref(Sample);
+                Sample = Newer;
             }
             std::scoped_lock Lock(Self.Mutex);
             if (!Self.Stopped.load(std::memory_order_acquire))

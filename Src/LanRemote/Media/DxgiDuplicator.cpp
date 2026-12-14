@@ -412,6 +412,7 @@ namespace lr::media
         std::vector<std::uint8_t> MetaBuf;
         MetaBuf.reserve(64 * 1024);
         auto FirstFrameWaitSince = Clock::now();
+        Clock::time_point NextReplay{};
 
         while (!Stop.stop_requested() && !Stopped)
         {
@@ -480,7 +481,8 @@ namespace lr::media
 
             DXGI_OUTDUPL_FRAME_INFO FrameInfo{};
             ComPtr<IDXGIResource> Resource;
-            const UINT WaitMs = CanvasInitialized ? 2u : 20u;
+            const bool ConstantActive = ConstantFps.load(std::memory_order_relaxed);
+            const UINT WaitMs = CanvasInitialized ? (ConstantActive ? 1u : 2u) : 20u;
             const HRESULT AcquireHr = DxgiDupl->AcquireNextFrame(WaitMs, &FrameInfo,
                 Resource.GetAddressOf());
             if (AcquireHr == DXGI_ERROR_WAIT_TIMEOUT)
@@ -508,21 +510,24 @@ namespace lr::media
                 const unsigned CurThrottle = ThrottleFps.load(std::memory_order_relaxed);
                 const unsigned TargetFps = std::clamp(CurThrottle ? CurThrottle : Config.Fps, 1u, 240u);
                 const auto FramePeriod = std::chrono::nanoseconds(1000000000 / TargetFps);
-                const bool ConstantDue = CanvasInitialized &&
-                    ConstantFps.load(std::memory_order_relaxed) && (Next == Clock::time_point{} || NowPush >= Next);
+                // 独立维护 NextReplay 节拍，绝不改写实帧限频 Next，彻底杜绝静态复推帧误杀随后到达的真实鼠标/拖拽帧！
+                const bool ConstantDue = CanvasInitialized && ConstantActive &&
+                    (NextReplay == Clock::time_point{} || NowPush >= NextReplay);
                 if (NeedForcePush || ConstantDue)
                 {
                     GstBuffer* Replay = nullptr;
                     {
                         std::scoped_lock Guard(Mutex);
                         Replay = TakeReplayFrameLocked();
-                        if (Replay && ConstantDue)
-                        {
-                            Next = NowPush + FramePeriod;
-                        }
                     }
                     if (Replay)
                     {
+                        if (ConstantDue)
+                        {
+                            NextReplay = NextReplay == Clock::time_point{}
+                                ? (NowPush + FramePeriod)
+                                : std::max(NextReplay + FramePeriod, NowPush);
+                        }
                         PushBufferSerialized(Replay);
                     }
                 }
@@ -736,6 +741,7 @@ namespace lr::media
             }
             if (ToPush)
             {
+                NextReplay = Clock::now() + GatePeriod;
                 PushBufferSerialized(ToPush);
             }
         }
