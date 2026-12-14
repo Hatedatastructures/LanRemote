@@ -5,7 +5,7 @@ find_path(HUB_BOOST_INCLUDE_DIR boost/asio.hpp HINTS ${BOOST_ROOT} ${Boost_ROOT}
 find_package(OpenSSL 3.0 REQUIRED COMPONENTS SSL Crypto)
 find_package(Threads REQUIRED)
 
-add_executable(lanremote-hub Main.cpp Config.cpp Security.cpp Hub.cpp Accounts.cpp Password.cpp)
+add_executable(lanremote-hub Main.cpp Config.cpp Security.cpp Hub.cpp PeerRelay.cpp ProtocolV1.cpp ProtocolV2.cpp Accounts.cpp Password.cpp)
 target_compile_features(lanremote-hub PRIVATE cxx_std_20)
 set_target_properties(lanremote-hub PROPERTIES CXX_EXTENSIONS OFF)
 target_include_directories(lanremote-hub SYSTEM PRIVATE "${HUB_BOOST_INCLUDE_DIR}")

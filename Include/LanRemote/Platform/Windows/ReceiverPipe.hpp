@@ -4,8 +4,7 @@
  * @brief 机器级接收代理的本机控制通道。
  */
 
-#include <windows.h>
-
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <string>
@@ -28,11 +27,11 @@ namespace lr::windows
 
     /**
      * @brief 在当前线程处理本机命名管道请求，直到停止事件触发。
-     * @param Stop 调用方拥有的手动复位停止事件。
+     * @param Stop 调用方拥有的手动复位停止事件（Win32 HANDLE）。
      * @param Dispatch 请求处理函数，调用期间服务端已恢复自身令牌。
      * @return 正常停止时为 ERROR_SUCCESS，监听失败时为 Win32 错误码。
      */
-    [[nodiscard]] auto ServeReceiverPipe(HANDLE Stop, const ReceiverRequest& Dispatch) -> DWORD;
+    [[nodiscard]] auto ServeReceiverPipe(void* Stop, const ReceiverRequest& Dispatch) -> std::uint32_t;
 
     /**
      * @brief 向系统账户持有的接收代理发送一条命令。

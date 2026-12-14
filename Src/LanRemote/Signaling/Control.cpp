@@ -14,14 +14,14 @@ namespace lr
 
     ControlChannel::Deadline::Deadline(ControlChannel& Channel, Duration Timeout) : Channel(Channel)
     {
-        const auto Operation = ++Channel.Operation;
+        const auto CurrentOp = ++Channel.Operation;
         Channel.Timer.expires_after(Timeout);
         Channel.Timer.async_wait(
-            [Weak = Channel.weak_from_this(), Operation](boost::system::error_code Error)
+            [Weak = Channel.weak_from_this(), CurrentOp](boost::system::error_code Error)
             {
                 if (Error)
                     return;
-                if (auto Self = Weak.lock(); Self && Self->Operation == Operation)
+                if (auto Self = Weak.lock(); Self && Self->Operation == CurrentOp)
                     Self->Close();
             });
     }

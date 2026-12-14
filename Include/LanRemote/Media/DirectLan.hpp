@@ -123,14 +123,6 @@ namespace lr::media
         [[nodiscard]] auto SendFastInput(const FastInputDatagram& Datagram)
             -> bool;
 
-        /**
-         * @brief 立即加密发送主机硬件光标形状变更消息。
-         * @param Shape 光标形状数据。
-         * @return 发送成功返回真。
-         */
-        [[nodiscard]] auto SendCursorShape(const CursorShapeMessage& Shape)
-            -> bool;
-
         /** @brief 非阻塞轮询结果。 */
         struct PollResult
         {
@@ -183,20 +175,6 @@ namespace lr::media
         [[nodiscard]] auto UpdateNetworkTelemetry(const NetworkTelemetry& Telemetry,
             Clock::time_point Now = Clock::now())
             -> ProfileTuning;
-
-        /**
-         * @brief 使用当前自适应决策的 FEC 比例（公网/弱网自动开启 Pacing 与突发抗丢包）发送视频帧。
-         * @param FrameId 帧编号。
-         * @param Payload 编码帧载荷。
-         * @param Keyframe 是否为关键帧。
-         * @param TimestampUs 发送时间戳（微秒）。
-         * @param Fps 当前帧率（用于计算公网微突发 Pacing 预算）。
-         * @return 实际发出的分片数量。
-         */
-        [[nodiscard]] auto SendVideoFrameAdaptive(std::uint32_t FrameId,
-            std::span<const std::uint8_t> Payload, bool Keyframe, std::uint32_t TimestampUs,
-            unsigned Fps = 60)
-            -> std::size_t;
 
         /** @brief 回收突发大关键帧后残留的多余堆内存，压低常驻内存水位。 */
         auto TrimMemory()
@@ -287,34 +265,6 @@ namespace lr::media
     private:
         struct CaptureState;
         std::unique_ptr<CaptureState> State_;
-    };
-
-    /** @brief DXGI 1.5 DirectFlip + AllowTearing + WaitableSwapChain 极致低延迟呈现器。 */
-    class DirectLowLatencyPresenter
-    {
-    public:
-        /**
-         * @brief 为目标窗口创建最大帧延迟为 1 的 Flip-Discard 交换链。
-         * @param Hwnd 目标 Win32 窗口句柄。
-         * @param Width 交换链宽度。
-         * @param Height 交换链高度。
-         */
-        DirectLowLatencyPresenter(void* Hwnd, unsigned Width, unsigned Height);
-        ~DirectLowLatencyPresenter();
-        DirectLowLatencyPresenter(const DirectLowLatencyPresenter&) = delete;
-        DirectLowLatencyPresenter& operator=(const DirectLowLatencyPresenter&) = delete;
-
-        /** @brief 返回是否启用了无垂直同步撕裂直显（DXGI_PRESENT_ALLOW_TEARING）。 */
-        [[nodiscard]] auto TearingEnabled() const noexcept
-            -> bool;
-
-        /** @brief 立即无阻塞提交当前后台缓冲到显示扫描链，最小化呈现延迟。 */
-        [[nodiscard]] auto PresentImmediate() noexcept
-            -> bool;
-
-    private:
-        struct PresenterState;
-        std::unique_ptr<PresenterState> State_;
     };
 
     /** @brief 查询当前系统与 GPU 是否支持 DXGI 1.5 无垂直同步撕裂直显（Allow Tearing / DirectFlip）。 */

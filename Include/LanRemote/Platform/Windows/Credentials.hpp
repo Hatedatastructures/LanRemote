@@ -14,11 +14,6 @@ namespace lr
         /** @brief 读取设备身份，文件缺失时才创建。已有文件读写或解析失败时抛出异常。 */
         Identity LoadOrCreate(std::string_view DeviceName);
 
-        [[nodiscard]] const Identity& CurrentIdentity() const
-        {
-            return DeviceIdentity;
-        }
-
     private:
         std::filesystem::path Directory;
         Identity DeviceIdentity;

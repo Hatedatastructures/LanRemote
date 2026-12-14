@@ -2,7 +2,6 @@
 #include <LanRemote/Platform/Windows/System.hpp>
 
 #include <windows.h>
-#include <objbase.h>
 
 #include <algorithm>
 #include <limits>
@@ -13,12 +12,11 @@ namespace lr::windows
     namespace
     {
 
-        using namespace std::chrono_literals;
         using DiskFile = asio::windows::random_access_handle;
         constexpr std::size_t ChunkBytes = 32 * 1024;
-        constexpr auto CommandWait = 5s;
-        constexpr auto RecipientWait = 75s;
-        constexpr auto FileKeepalive = 20s;
+        constexpr auto CommandWait = std::chrono::seconds{5};
+        constexpr auto RecipientWait = std::chrono::seconds{75};
+        constexpr auto FileKeepalive = std::chrono::seconds{20};
 
         bool Busy(FilePhase Phase)
         {
@@ -140,8 +138,6 @@ namespace lr::windows
             {
                 boost::system::error_code Error;
                 Handle.close(Error);
-                if (DeleteOnAbort && !Path.empty())
-                    DeleteFileW(Path.c_str());
             }
 
             void Commit(const std::filesystem::path& Destination)
@@ -158,7 +154,6 @@ namespace lr::windows
             DiskFile Handle;
             std::filesystem::path Path;
             std::uint64_t ExistingOffset = 0;
-            bool DeleteOnAbort = false;
         };
 
     } // namespace
@@ -222,7 +217,8 @@ namespace lr::windows
         {
             Progress.Transferred += Count;
             const auto Now = Clock::now();
-            if (Now - RateSince >= 1s || (!Progress.Kbps && Progress.Transferred == Progress.Total))
+            if (Now - RateSince >= std::chrono::seconds{1} ||
+                (!Progress.Kbps && Progress.Transferred == Progress.Total))
             {
                 const auto Seconds = std::chrono::duration<double>(Now - RateSince).count();
                 if (Seconds > 0)
@@ -233,7 +229,7 @@ namespace lr::windows
             }
             if (Now >= UpdateAfter)
             {
-                UpdateAfter = Now + 200ms;
+                UpdateAfter = Now + std::chrono::milliseconds{200};
                 Changed();
             }
         }
@@ -260,7 +256,7 @@ namespace lr::windows
             RequireDesktop();
             Phase(FilePhase::AwaitingPeer);
             co_await Wire->Write(Kind::FileOffer, OfferBody(Progress), CommandWait);
-            const auto Reply = co_await Wire->Read(RecipientWait + 2s);
+            const auto Reply = co_await Wire->Read(RecipientWait + std::chrono::seconds{2});
             if (Reply.Kind != Kind::FileDecision ||
                 (Reply.Body.size() != 1 && Reply.Body.size() != 9) || Reply.Body[0] > 1)
                 throw ProtocolError("invalid file decision");
@@ -305,9 +301,9 @@ namespace lr::windows
                     const auto Now = Clock::now();
                     if (Rate != PreviousRate)
                         Due = Now;
-                    Due = std::max(Due, Now - 2ms) +
+                    Due = std::max(Due, Now - std::chrono::milliseconds{2}) +
                         std::chrono::microseconds((Count * 8000ull + Rate - 1) / Rate);
-                    if (Due >= Now + 1ms || Count == Progress.Total - Progress.Transferred)
+                    if (Due >= Now + std::chrono::milliseconds{1} || Count == Progress.Total - Progress.Transferred)
                     {
                         PaceTimer->expires_at(Due);
                         co_await PaceTimer->async_wait(asio::as_tuple(asio::use_awaitable));
@@ -363,7 +359,7 @@ namespace lr::windows
             Progress = {true, FilePhase::Incoming, Progress.Id + 1, std::move(Name), Size, ResumeOffset};
             ConsentTimer.emplace(Executor, RecipientWait);
             Changed();
-            using namespace asio::experimental::awaitable_operators;
+            using asio::experimental::awaitable_operators::operator||;
             // During consent the peer is waiting for our answer. A readable socket here means it left or sent unexpected data.
             const auto Event = co_await (ConsentTimer->async_wait(asio::as_tuple(asio::use_awaitable)) ||
                 Wire->Socket().async_wait(Tcp::socket::wait_read, asio::as_tuple(asio::use_awaitable)));

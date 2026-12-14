@@ -17,7 +17,7 @@
 
 namespace
 {
-    using namespace lr::windows;
+    namespace Win = lr::windows;
     using Handle = std::unique_ptr<void, decltype(&CloseHandle)>;
 
     SERVICE_STATUS_HANDLE ServiceHandle = nullptr;
@@ -90,7 +90,7 @@ namespace
             return GetLastError();
         }
         const std::unique_ptr<SC_HANDLE__, decltype(&CloseServiceHandle)> Service(
-            OpenServiceW(Manager.get(), ReceiverServiceName, SERVICE_CHANGE_CONFIG | SERVICE_START),
+            OpenServiceW(Manager.get(), Win::ReceiverServiceName, SERVICE_CHANGE_CONFIG | SERVICE_START),
             CloseServiceHandle);
         if (!Service)
         {
@@ -191,7 +191,7 @@ namespace
     {
         wchar_t Existing[192]{};
         DWORD Size = sizeof(Existing);
-        const auto Read = RegGetValueW(HKEY_LOCAL_MACHINE, ReceiverRegistryKey, ReceiverOwnerValue,
+        const auto Read = RegGetValueW(HKEY_LOCAL_MACHINE, Win::ReceiverRegistryKey, Win::ReceiverOwnerValue,
             RRF_RT_REG_SZ, nullptr, Existing, &Size);
         if (Read != ERROR_FILE_NOT_FOUND && Read != ERROR_PATH_NOT_FOUND)
         {
@@ -199,7 +199,7 @@ namespace
         }
         DWORD Provision = 0;
         Size = sizeof(Provision);
-        if (RegGetValueW(HKEY_LOCAL_MACHINE, ReceiverRegistryKey, ReceiverProvisionValue, RRF_RT_REG_DWORD,
+        if (RegGetValueW(HKEY_LOCAL_MACHINE, Win::ReceiverRegistryKey, Win::ReceiverProvisionValue, RRF_RT_REG_DWORD,
                 nullptr, &Provision, &Size) != ERROR_SUCCESS || Provision != 1)
         {
             return true;
@@ -223,7 +223,7 @@ namespace
         }
         const std::unique_ptr<wchar_t, decltype(&LocalFree)> Owner(RawOwner, LocalFree);
         Size = static_cast<DWORD>((wcslen(Owner.get()) + 1) * sizeof(wchar_t));
-        return RegSetKeyValueW(HKEY_LOCAL_MACHINE, ReceiverRegistryKey, ReceiverOwnerValue,
+        return RegSetKeyValueW(HKEY_LOCAL_MACHINE, Win::ReceiverRegistryKey, Win::ReceiverOwnerValue,
             REG_SZ, Owner.get(), Size) == ERROR_SUCCESS;
     }
 
@@ -300,7 +300,7 @@ namespace
             throw std::runtime_error("receiver temporary directory unavailable");
         if (!NormalDirectory(Temp))
             throw std::runtime_error("invalid receiver temporary directory");
-        const auto ProgramFiles = ReceiverInstallDirectory().parent_path();
+        const auto ProgramFiles = Win::ReceiverInstallDirectory().parent_path();
         std::vector<std::wstring> Entries{L"APPDATA=" + Profile.native(), L"LOCALAPPDATA=" + Profile.native(),
             L"PATH=" + (Windows / L"System32").native(), L"ProgramFiles=" + ProgramFiles.native(),
             L"SystemDrive=" + Windows.root_name().native(), L"SystemRoot=" + Windows.native(),
@@ -356,7 +356,7 @@ namespace
             if (FAILED(CoCreateGuid(&Id)) ||
                 !StringFromGUID2(Id, IdText, static_cast<int>(std::size(IdText))))
                 return false;
-            const auto EventName = std::wstring(ReceiverStopPrefix) + IdText;
+            const auto EventName = std::wstring(Win::ReceiverStopPrefix) + IdText;
             PSECURITY_DESCRIPTOR Raw = nullptr;
             if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;GA;;;SY)(A;;GA;;;BA)",
                     SDDL_REVISION_1, &Raw, nullptr))
@@ -366,13 +366,13 @@ namespace
             Handle Event(CreateEventW(&SecurityAttributes, TRUE, FALSE, EventName.c_str()), CloseHandle);
             if (!Event || GetLastError() == ERROR_ALREADY_EXISTS)
                 return false;
-            const auto ChangedName = EventName + ReceiverNetworkSuffix;
+            const auto ChangedName = EventName + Win::ReceiverNetworkSuffix;
             Handle Changed(CreateEventW(&SecurityAttributes, FALSE, FALSE, ChangedName.c_str()), CloseHandle);
             if (!Changed || GetLastError() == ERROR_ALREADY_EXISTS)
             {
                 return false;
             }
-            const auto SasName = EventName + ReceiverSasSuffix;
+            const auto SasName = EventName + Win::ReceiverSasSuffix;
             Handle SasEvent(CreateEventW(&SecurityAttributes, FALSE, FALSE, SasName.c_str()), CloseHandle);
             if (!SasEvent || GetLastError() == ERROR_ALREADY_EXISTS)
             {
@@ -416,13 +416,13 @@ namespace
     void WINAPI ServiceMain(DWORD, PWSTR*)
     {
         Notifications Signals;
-        ServiceHandle = RegisterServiceCtrlHandlerExW(ReceiverServiceName, Control, &Signals);
+        ServiceHandle = RegisterServiceCtrlHandlerExW(Win::ReceiverServiceName, Control, &Signals);
         if (!ServiceHandle)
             return;
         Report(SERVICE_START_PENDING);
-        const auto Directory = ReceiverInstallDirectory();
+        const auto Directory = Win::ReceiverInstallDirectory();
         if (!Signals.Stop || !Signals.Session || !Signals.Network || Directory.empty() ||
-            !IsLocalSystem() || !EnableSessionPrivilege())
+            !Win::IsLocalSystem() || !EnableSessionPrivilege())
         {
             Report(SERVICE_STOPPED, ERROR_SERVICE_NOT_ACTIVE);
             return;
@@ -494,7 +494,7 @@ namespace
 
 int wmain()
 {
-    const SERVICE_TABLE_ENTRYW Table[]{{const_cast<PWSTR>(ReceiverServiceName), ServiceMain},
+    const SERVICE_TABLE_ENTRYW Table[]{{const_cast<PWSTR>(Win::ReceiverServiceName), ServiceMain},
         {nullptr, nullptr}};
     if (StartServiceCtrlDispatcherW(Table))
         return 0;

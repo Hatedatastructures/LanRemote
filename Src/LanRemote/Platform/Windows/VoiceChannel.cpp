@@ -1,4 +1,5 @@
 #include <LanRemote/Platform/Windows/VoiceChannel.hpp>
+#include <LanRemote/Core/Detail/ImaAdpcm.hpp>
 #include <LanRemote/Platform/Windows/System.hpp>
 
 #include <windows.h>
@@ -32,112 +33,6 @@ namespace lr::windows
 
         constexpr unsigned VoiceSampleRate = 48000u;
         constexpr std::size_t VoiceChunkSamples = 480u; // 10ms @ 48kHz mono -> 3B header + 240B = 243B
-
-        constexpr std::array<int, 16> ImaIndexTable{-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8};
-        constexpr std::array<int, 89> ImaStepTable{
-            7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66,
-            73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449,
-            494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272,
-            2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442,
-            11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767};
-
-        struct ImaMonoState
-        {
-            int Predictor = 0;
-            int Index = 0;
-
-            auto Encode(int Sample) noexcept -> std::uint8_t
-            {
-                const int Step = ImaStepTable[static_cast<std::size_t>(Index)];
-                int Diff = Sample - Predictor;
-                std::uint8_t Code = 0;
-                if (Diff < 0)
-                {
-                    Code = 8;
-                    Diff = -Diff;
-                }
-                int Delta = Step >> 3;
-                if (Diff >= Step)
-                {
-                    Code |= 4;
-                    Diff -= Step;
-                    Delta += Step;
-                }
-                if (Diff >= (Step >> 1))
-                {
-                    Code |= 2;
-                    Diff -= (Step >> 1);
-                    Delta += (Step >> 1);
-                }
-                if (Diff >= (Step >> 2))
-                {
-                    Code |= 1;
-                    Delta += (Step >> 2);
-                }
-                Predictor = std::clamp(Predictor + ((Code & 8) ? -Delta : Delta), -32768, 32767);
-                Index = std::clamp(Index + ImaIndexTable[Code], 0, 88);
-                return Code;
-            }
-
-            auto Decode(std::uint8_t Code) noexcept -> std::int16_t
-            {
-                const int Step = ImaStepTable[static_cast<std::size_t>(Index)];
-                int Delta = Step >> 3;
-                if (Code & 4)
-                    Delta += Step;
-                if (Code & 2)
-                    Delta += Step >> 1;
-                if (Code & 1)
-                    Delta += Step >> 2;
-                Predictor = std::clamp(Predictor + ((Code & 8) ? -Delta : Delta), -32768, 32767);
-                Index = std::clamp(Index + ImaIndexTable[Code & 0x0Fu], 0, 88);
-                return static_cast<std::int16_t>(Predictor);
-            }
-        };
-
-        auto EncodeMonoImaBlock(const std::int16_t* Samples, std::size_t Count, ImaMonoState& State)
-            -> std::vector<std::uint8_t>
-        {
-            if (Count == 0)
-                return {};
-            const std::size_t Rem = Count - 1;
-            std::vector<std::uint8_t> Out(3 + (Rem + 1) / 2, 0);
-            State.Predictor = Samples[0];
-            Out[0] = static_cast<std::uint8_t>(State.Predictor & 0xFF);
-            Out[1] = static_cast<std::uint8_t>((State.Predictor >> 8) & 0xFF);
-            Out[2] = static_cast<std::uint8_t>(State.Index);
-            for (std::size_t I = 0; I < Rem; ++I)
-            {
-                const std::uint8_t Nib = State.Encode(Samples[1 + I]);
-                if ((I & 1u) == 0)
-                    Out[3 + I / 2] = static_cast<std::uint8_t>(Nib & 0x0Fu);
-                else
-                    Out[3 + I / 2] |= static_cast<std::uint8_t>((Nib & 0x0Fu) << 4);
-            }
-            return Out;
-        }
-
-        auto DecodeMonoImaBlock(std::span<const std::uint8_t> In, std::vector<std::int16_t>& Out) -> bool
-        {
-            if (In.size() < 4 || In.size() > 2048)
-                return false;
-            ImaMonoState State{};
-            State.Predictor = static_cast<std::int16_t>(std::uint16_t{In[0]} | (std::uint16_t{In[1]} << 8));
-            State.Index = std::clamp<int>(In[2], 0, 88);
-            const std::size_t ByteCount = In.size() - 3;
-            Out.clear();
-            Out.reserve(1 + ByteCount * 2);
-            Out.push_back(static_cast<std::int16_t>(State.Predictor));
-            for (std::size_t I = 0; I < ByteCount; ++I)
-            {
-                const std::uint8_t Packed = In[3 + I];
-                Out.push_back(State.Decode(static_cast<std::uint8_t>(Packed & 0x0Fu)));
-                Out.push_back(State.Decode(static_cast<std::uint8_t>((Packed >> 4) & 0x0Fu)));
-            }
-            if (Out.size() > VoiceChunkSamples)
-                Out.resize(VoiceChunkSamples);
-            return true;
-        }
 
         auto IsFloatFormat(const WAVEFORMATEX* Format) noexcept -> bool
         {
@@ -279,7 +174,7 @@ namespace lr::windows
 
             std::vector<std::int16_t> MonoBuf;
             MonoBuf.reserve(VoiceChunkSamples * 4);
-            ImaMonoState Ima{};
+            lr::detail::ImaAdpcmChannel Ima{};
 
             while (!Stopping_.load(std::memory_order_acquire))
             {
@@ -404,7 +299,8 @@ namespace lr::windows
                             }
                             if (Energy > VoiceChunkSamples * 100ull * 100ull && OnFrame_)
                             {
-                                auto Encoded = EncodeMonoImaBlock(MonoBuf.data() + Consumed, VoiceChunkSamples, Ima);
+                                auto Encoded = lr::detail::EncodeMonoImaBlock(
+                                    MonoBuf.data() + Consumed, VoiceChunkSamples, Ima);
                                 OnFrame_(std::move(Encoded));
                             }
                             Consumed += VoiceChunkSamples;
@@ -438,17 +334,6 @@ namespace lr::windows
 
     VoiceMicSender::~VoiceMicSender() = default;
 
-    void VoiceMicSender::SetMuted(bool Muted) noexcept
-    {
-        if (State_)
-            State_->Muted_.store(Muted, std::memory_order_relaxed);
-    }
-
-    auto VoiceMicSender::IsMuted() const noexcept -> bool
-    {
-        return State_ ? State_->Muted_.load(std::memory_order_relaxed) : true;
-    }
-
     void VoiceMicSender::Close()
     {
         if (State_)
@@ -470,7 +355,7 @@ namespace lr::windows
         void Push(std::span<const std::uint8_t> AdpcmFrame)
         {
             std::vector<std::int16_t> Decoded;
-            if (!DecodeMonoImaBlock(AdpcmFrame, Decoded) || Decoded.empty())
+            if (!lr::detail::DecodeMonoImaBlock(AdpcmFrame, Decoded, VoiceChunkSamples) || Decoded.empty())
                 return;
             {
                 std::scoped_lock Guard(QueueMutex_);

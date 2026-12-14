@@ -1,6 +1,8 @@
 #include <LanRemote/Media/FastInputChannel.hpp>
+#include <LanRemote/Core/Detail/WireCodec.hpp>
 #include <LanRemote/Core/DirectTransport.hpp>
 #include <LanRemote/Signaling/P2pPunch.hpp>
+#include "WinThreadPolicy.hpp"
 
 #include <boost/asio/as_tuple.hpp>
 #include <boost/asio/co_spawn.hpp>
@@ -54,46 +56,7 @@ namespace lr::media
         constexpr std::uint8_t FastKindPong = 3;
         constexpr std::uint8_t FastVersion = 1;
 
-        void WriteBe16(std::uint8_t* P, std::uint16_t V) noexcept
-        {
-            P[0] = static_cast<std::uint8_t>(V >> 8);
-            P[1] = static_cast<std::uint8_t>(V & 0xFFu);
-        }
-
-        void WriteBe32(std::uint8_t* P, std::uint32_t V) noexcept
-        {
-            P[0] = static_cast<std::uint8_t>(V >> 24);
-            P[1] = static_cast<std::uint8_t>((V >> 16) & 0xFFu);
-            P[2] = static_cast<std::uint8_t>((V >> 8) & 0xFFu);
-            P[3] = static_cast<std::uint8_t>(V & 0xFFu);
-        }
-
-        void WriteBe64(std::uint8_t* P, std::uint64_t V) noexcept
-        {
-            for (std::size_t I = 0; I < 8; ++I)
-                P[I] = static_cast<std::uint8_t>((V >> (56 - I * 8)) & 0xFFu);
-        }
-
-        auto ReadBe16(const std::uint8_t* P) noexcept -> std::uint16_t
-        {
-            return static_cast<std::uint16_t>((std::uint16_t{P[0]} << 8) | P[1]);
-        }
-
-        auto ReadBe32(const std::uint8_t* P) noexcept -> std::uint32_t
-        {
-            return (std::uint32_t{P[0]} << 24) | (std::uint32_t{P[1]} << 16) |
-                (std::uint32_t{P[2]} << 8) | P[3];
-        }
-
-        auto ReadBe64(const std::uint8_t* P) noexcept -> std::uint64_t
-        {
-            std::uint64_t V = 0;
-            for (std::size_t I = 0; I < 8; ++I)
-                V = (V << 8) | P[I];
-            return V;
-        }
-
-        void ApplyLowLatencyUdpOptions(udp::socket& Socket) noexcept
+        auto ApplyLowLatencyUdpOptions(udp::socket& Socket) noexcept -> void
         {
             boost::system::error_code Ec;
             Socket.non_blocking(true, Ec);
@@ -135,13 +98,13 @@ namespace lr::media
             Buf[1] = FastMagic1;
             Buf[2] = Kind;
             Buf[3] = FastVersion;
-            WriteBe32(Buf.data() + 4, Seq);
-            WriteBe32(Buf.data() + 8, TimestampUs);
-            WriteBe16(Buf.data() + 12, DisplayId);
+            lr::detail::WriteBe32(Buf.data() + 4, Seq);
+            lr::detail::WriteBe32(Buf.data() + 8, TimestampUs);
+            lr::detail::WriteBe16(Buf.data() + 12, DisplayId);
             const std::size_t CopyLen = std::min<std::size_t>(Payload.size(), 10u);
             std::copy_n(Payload.begin(), CopyLen, Buf.begin() + 14);
             const std::uint64_t Mac = SipHash13(Key0, Key1, std::span<const std::uint8_t>(Buf.data(), 24));
-            WriteBe64(Buf.data() + 24, Mac);
+            lr::detail::WriteBe64(Buf.data() + 24, Mac);
             return Buf;
         }
 
@@ -154,7 +117,7 @@ namespace lr::media
                 return false;
             }
             const std::uint64_t Expected = SipHash13(Key0, Key1, Data.subspan(0, 24));
-            return Expected == ReadBe64(Data.data() + 24);
+            return Expected == lr::detail::ReadBe64(Data.data() + 24);
         }
 
     } // namespace
@@ -221,34 +184,10 @@ namespace lr::media
                 [this]()
                 {
 #ifdef _WIN32
-                    HANDLE Mmcss = nullptr;
-                    using SetMmFn = HANDLE(WINAPI*)(LPCWSTR, LPDWORD);
-                    using RevertMmFn = BOOL(WINAPI*)(HANDLE);
-                    const HMODULE Avrt = LoadLibraryW(L"avrt.dll");
-                    if (Avrt)
-                    {
-                        if (const auto SetMm = reinterpret_cast<SetMmFn>(
-                                GetProcAddress(Avrt, "AvSetMmThreadCharacteristicsW")))
-                        {
-                            DWORD Index = 0;
-                            Mmcss = SetMm(L"Games", &Index);
-                        }
-                    }
-                    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+                    const detail::ScopedMmcssPriority PriorityGuard(
+                        L"Games", nullptr, false, THREAD_PRIORITY_HIGHEST);
 #endif
                     PrivateIo_.run();
-#ifdef _WIN32
-                    if (Mmcss && Avrt)
-                    {
-                        if (const auto RevertMm = reinterpret_cast<RevertMmFn>(
-                                GetProcAddress(Avrt, "AvRevertMmThreadCharacteristics")))
-                        {
-                            RevertMm(Mmcss);
-                        }
-                    }
-                    if (Avrt)
-                        FreeLibrary(Avrt);
-#endif
                 });
         }
 
@@ -268,9 +207,9 @@ namespace lr::media
                     return;
                 }
                 const std::uint8_t Kind = Buf[2];
-                const std::uint32_t Seq = ReadBe32(Buf.data() + 4);
-                const std::uint32_t TsUs = ReadBe32(Buf.data() + 8);
-                const std::uint16_t DisplayId = ReadBe16(Buf.data() + 12);
+                const std::uint32_t Seq = lr::detail::ReadBe32(Buf.data() + 4);
+                const std::uint32_t TsUs = lr::detail::ReadBe32(Buf.data() + 8);
+                const std::uint16_t DisplayId = lr::detail::ReadBe16(Buf.data() + 12);
 
                 if (Kind == FastKindPing)
                 {
@@ -563,16 +502,14 @@ namespace lr::media
                     continue;
                 if (Buf[2] != FastKindPong)
                     continue;
-                const std::uint32_t SentUs = ReadBe32(Buf.data() + 8);
+                const std::uint32_t SentUs = lr::detail::ReadBe32(Buf.data() + 8);
                 if (SentUs != 0)
                 {
                     const std::uint32_t NowUs = NowLow32Us(Origin_);
                     const std::uint32_t DiffUs = NowUs - SentUs;
                     if (DiffUs < 5'000'000u)
                     {
-                        const double SampleMs = static_cast<double>(DiffUs) / 1000.0;
                         InputRttUs_.store(DiffUs, std::memory_order_relaxed);
-                        (void)SampleMs;
                     }
                 }
                 ActivePeer_ = Sender;

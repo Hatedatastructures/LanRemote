@@ -87,7 +87,8 @@ namespace hub
             const auto Value = Take(Name);
             if (Value.empty())
                 throw std::runtime_error(std::string("missing setting ") + Name);
-            return Path.parent_path() / std::filesystem::u8path(Value);
+            return Path.parent_path() /
+                std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(Value.data()), Value.size()));
         };
         auto Number = [&](const char* Name, unsigned Fallback, unsigned Max, unsigned Min = 1)
         {
@@ -118,8 +119,11 @@ namespace hub
         auto OptionalPath = [&](const char* Name) -> std::filesystem::path
         {
             auto Value = Take(Name);
-            return Value.empty() ? std::filesystem::path{}
-                                 : Path.parent_path() / std::filesystem::u8path(Value);
+            return Value.empty()
+                ? std::filesystem::path{}
+                : Path.parent_path() /
+                    std::filesystem::path(
+                        std::u8string_view(reinterpret_cast<const char8_t*>(Value.data()), Value.size()));
         };
         C.AccountDb = OptionalPath("account_db");
         C.TurnAdmissionFile = OptionalPath("turn_admission_file");

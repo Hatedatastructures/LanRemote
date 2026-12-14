@@ -104,17 +104,6 @@ namespace lr::windows
         return Removed;
     }
 
-    auto DevPreviewHost::ActiveLeases(std::chrono::steady_clock::time_point Now) const -> std::vector<DevPreviewLease>
-    {
-        std::vector<DevPreviewLease> Out;
-        for (const auto& [Id, Lease] : Leases_)
-        {
-            if (!Lease.Revoked && Now < Lease.ExpiresAt)
-                Out.push_back(Lease);
-        }
-        return Out;
-    }
-
     auto EncodeDevPreviewReply(const DevPreviewLease& Lease, std::chrono::steady_clock::time_point Now) -> Bytes
     {
         const auto Remaining = Now < Lease.ExpiresAt

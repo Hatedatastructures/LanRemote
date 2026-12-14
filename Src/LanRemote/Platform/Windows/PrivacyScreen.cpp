@@ -143,8 +143,7 @@ namespace lr::windows
     auto PrivacyController::State() const noexcept
         -> PrivacyState
     {
-        return {BlankRequested_.load(std::memory_order_acquire),
-            BlankActive_.load(std::memory_order_acquire),
+        return {BlankActive_.load(std::memory_order_acquire),
             LockOnDisconnect_.load(std::memory_order_acquire)};
     }
 

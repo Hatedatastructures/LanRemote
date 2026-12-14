@@ -16,8 +16,8 @@
 #include <algorithm>
 #include <cstddef>
 #include <exception>
-#include <functional>
 #include <memory>
+#include <optional>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -126,40 +126,6 @@ namespace lr
                                     {
                                         (*SharedHandler)(std::exception_ptr{}, std::move(*Value));
                                     }
-                                });
-                        });
-                },
-                boost::asio::use_awaitable);
-        }
-
-        /** @brief 无返回值特化：将 void 计算任务卸载到 ComputePool 执行并恢复到当前协程执行器。 */
-        template <class Fn>
-            requires std::is_void_v<std::invoke_result_t<std::decay_t<Fn>>>
-        static auto CoRunComputeVoid(boost::asio::thread_pool& Pool, Fn&& Work)
-            -> boost::asio::awaitable<void>
-        {
-            auto CallerExec = co_await boost::asio::this_coro::executor;
-            co_await boost::asio::async_initiate<decltype(boost::asio::use_awaitable),
-                void(std::exception_ptr)>(
-                [&Pool, CallerExec, Task = std::forward<Fn>(Work)](auto Handler) mutable
-                {
-                    auto SharedHandler = std::make_shared<std::decay_t<decltype(Handler)>>(std::move(Handler));
-                    boost::asio::post(Pool,
-                        [CallerExec, SharedHandler = std::move(SharedHandler), Task = std::move(Task)]() mutable
-                        {
-                            std::exception_ptr Failure;
-                            try
-                            {
-                                Task();
-                            }
-                            catch (...)
-                            {
-                                Failure = std::current_exception();
-                            }
-                            boost::asio::post(CallerExec,
-                                [SharedHandler = std::move(SharedHandler), Failure = std::move(Failure)]() mutable
-                                {
-                                    (*SharedHandler)(Failure);
                                 });
                         });
                 },

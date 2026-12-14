@@ -35,8 +35,6 @@ namespace lr::windows
         VoiceMicSender(const VoiceMicSender&) = delete;
         VoiceMicSender& operator=(const VoiceMicSender&) = delete;
 
-        void SetMuted(bool Muted) noexcept;
-        [[nodiscard]] auto IsMuted() const noexcept -> bool;
         void Close();
 
     private:

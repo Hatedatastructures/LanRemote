@@ -251,6 +251,8 @@ namespace lr::windows
                             Device.Fingerprint = Unhex(Utf8(Info->values[I]));
                         if (Key == L"acct")
                             Device.AccountTag = DecodeAccountTag(Utf8(Info->values[I]));
+                        if (Key == L"lan_open")
+                            Device.TrustedLanDirect = std::wstring_view(Info->values[I]) == L"1";
                     }
                 }
                 MergeDiscovered(Shared, std::move(Device), std::chrono::seconds(30), Lookup->Generation);

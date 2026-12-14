@@ -19,7 +19,17 @@ else()
     add_compile_options(-Wall -Wextra -Wpedantic)
 endif()
 
-add_library(lr_core STATIC Src/LanRemote/Core/Protocol.cpp Src/LanRemote/Core/Input.cpp Src/LanRemote/Core/Quality.cpp Src/LanRemote/Core/Authorization.cpp Src/LanRemote/Core/Fec.cpp Src/LanRemote/Core/DirectTransport.cpp Src/LanRemote/Core/NetworkProfile.cpp Src/LanRemote/Core/Team.cpp)
+add_library(lr_core STATIC
+    Src/LanRemote/Core/Protocol.cpp
+    Src/LanRemote/Core/Pairing.cpp
+    Src/LanRemote/Core/WireVideo.cpp
+    Src/LanRemote/Core/Input.cpp
+    Src/LanRemote/Core/Quality.cpp
+    Src/LanRemote/Core/Authorization.cpp
+    Src/LanRemote/Core/Fec.cpp
+    Src/LanRemote/Core/DirectTransport.cpp
+    Src/LanRemote/Core/NetworkProfile.cpp
+    Src/LanRemote/Core/Team.cpp)
 target_include_directories(lr_core PUBLIC Include)
 
 if(LR_WINDOWS AND (NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8))
@@ -36,7 +46,6 @@ if(LR_WINDOWS OR LR_SIGNALING OR LR_LINUX_VIEWER)
     add_library(lr_signaling STATIC Src/LanRemote/Signaling/Identity.cpp Src/LanRemote/Signaling/Tls.cpp
         Src/LanRemote/Signaling/Control.cpp Src/LanRemote/Signaling/Hub.cpp Src/LanRemote/Signaling/HubWorkspace.cpp
         Src/LanRemote/Signaling/TurnTls.cpp Src/LanRemote/Signaling/Proxy.cpp Src/LanRemote/Signaling/P2pPunch.cpp)
-    target_include_directories(lr_signaling PRIVATE Include/LanRemote/Signaling/Detail)
     target_include_directories(lr_signaling SYSTEM PUBLIC "${LR_BOOST_INCLUDE}")
     target_compile_definitions(lr_signaling PUBLIC BOOST_ALL_NO_LIB BOOST_ASIO_NO_DEPRECATED)
     target_link_libraries(lr_signaling PUBLIC lr_core OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
@@ -79,21 +88,59 @@ if(LR_WINDOWS)
     add_executable(LanRemoteReceiverService Src/LanRemote/Platform/Windows/ReceiverService.cpp)
     target_compile_definitions(LanRemoteReceiverService PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
     target_link_libraries(LanRemoteReceiverService PRIVATE lr_installed_receiver iphlpapi wtsapi32)
-    add_library(lr_windows STATIC Src/LanRemote/Platform/Windows/System.cpp Src/LanRemote/Platform/Windows/Discovery.cpp
+    add_library(lr_windows STATIC
+        Src/LanRemote/Platform/Windows/System.cpp
+        Src/LanRemote/Platform/Windows/Discovery.cpp
         Src/LanRemote/Platform/Windows/Credentials.cpp
-        Src/LanRemote/Platform/Windows/Network.cpp Src/LanRemote/Platform/Windows/Display.cpp Src/LanRemote/Platform/Windows/DevicePreferences.cpp
+        Src/LanRemote/Platform/Windows/Network.cpp
+        Src/LanRemote/Platform/Windows/Display/Topology.cpp
+        Src/LanRemote/Platform/Windows/Display/ScreenLease.cpp
+        Src/LanRemote/Platform/Windows/Display/VirtualDisplay.cpp
+        Src/LanRemote/Platform/Windows/DevicePreferences.cpp
         Src/LanRemote/Platform/Windows/Clipboard.cpp)
+    target_include_directories(lr_windows PRIVATE Include/LanRemote/Platform/Windows/Detail)
     target_compile_definitions(lr_windows PRIVATE UNICODE _UNICODE)
     target_link_libraries(lr_windows PUBLIC lr_signaling crypt32 iphlpapi dnsapi ole32 oleaut32 uuid user32 cfgmgr32 shell32 advapi32 windowscodecs)
-    add_library(lr_desktop STATIC Src/LanRemote/Platform/Windows/Desktop.cpp)
+    add_library(lr_desktop STATIC
+        Src/LanRemote/Platform/Windows/Desktop/InputInjector.cpp
+        Src/LanRemote/Platform/Windows/Desktop/InputWorker.cpp
+        Src/LanRemote/Platform/Windows/Desktop/InputEvents.cpp
+        Src/LanRemote/Platform/Windows/Desktop/SessionChrome.cpp
+        Src/LanRemote/Platform/Windows/Desktop/SessionLayout.cpp
+        Src/LanRemote/Platform/Windows/Desktop/SessionMenus.cpp
+        Src/LanRemote/Platform/Windows/Desktop/SessionPaint.cpp
+        Src/LanRemote/Platform/Windows/Desktop/SessionButtons.cpp
+        Src/LanRemote/Platform/Windows/Desktop/SessionInput.cpp
+        Src/LanRemote/Platform/Windows/Desktop/SessionCommands.cpp
+        Src/LanRemote/Platform/Windows/Desktop/SessionProcs.cpp
+        Src/LanRemote/Platform/Windows/Desktop/SessionWindow.cpp)
     target_include_directories(lr_desktop PRIVATE Include/LanRemote/Platform/Windows/Detail)
     target_compile_definitions(lr_desktop PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
-    target_link_libraries(lr_desktop PUBLIC lr_core advapi32 user32 gdi32 comctl32 dwmapi imm32)
+    target_link_libraries(lr_desktop PUBLIC lr_core lr_windows advapi32 user32 gdi32 comctl32 dwmapi imm32)
     if(LR_MEDIA)
         if(NOT LR_GST_ROOT)
             message(FATAL_ERROR "Set LR_GST_ROOT to the GStreamer MSVC x64 SDK")
         endif()
-        add_library(lr_media STATIC Src/LanRemote/Media/Endpoint.cpp Src/LanRemote/Media/HdrCapture.cpp Src/LanRemote/Media/DirectLan.cpp Src/LanRemote/Media/MobileDirectHost.cpp Src/LanRemote/Media/FastInputChannel.cpp)
+        add_library(lr_media STATIC
+            Src/LanRemote/Media/WinThreadPolicy.cpp
+            Src/LanRemote/Media/EncoderControl.cpp
+            Src/LanRemote/Media/IceSdp.cpp
+            Src/LanRemote/Media/MediaCaps.cpp
+            Src/LanRemote/Media/DirectVideoBridge.cpp
+            Src/LanRemote/Media/SessionRecorder.cpp
+            Src/LanRemote/Media/DataChannelInput.cpp
+            Src/LanRemote/Media/Endpoint.cpp
+            Src/LanRemote/Media/HdrCapture.cpp
+            Src/LanRemote/Media/HdrTonemap.cpp
+            Src/LanRemote/Media/DxgiDuplicator.cpp
+            Src/LanRemote/Media/DirectLan.cpp
+            Src/LanRemote/Media/DirectLanReceive.cpp
+            Src/LanRemote/Media/DirectLanCursor.cpp
+            Src/LanRemote/Media/MobileDirectHost.cpp
+            Src/LanRemote/Media/WasapiLoopback.cpp
+            Src/LanRemote/Media/MobileUdpFec.cpp
+            Src/LanRemote/Media/MobileTcpLink.cpp
+            Src/LanRemote/Media/FastInputChannel.cpp)
         target_include_directories(lr_media PRIVATE Include/LanRemote/Media/Detail)
         target_include_directories(lr_media SYSTEM PRIVATE
             "${LR_BOOST_INCLUDE}"
@@ -103,21 +150,49 @@ if(LR_WINDOWS)
         foreach(lib IN ITEMS gstreamer-1.0 gstbase-1.0 gstsdp-1.0 gstwebrtc-1.0
                 gstvideo-1.0 gstrtp-1.0 gstd3d11-1.0 gstapp-1.0 gobject-2.0 glib-2.0)
             find_library(LR_GST_${lib} NAMES ${lib} PATHS "${LR_GST_ROOT}/lib" NO_DEFAULT_PATH REQUIRED)
-            target_link_libraries(lr_media PUBLIC "${LR_GST_${lib}}")
+            target_link_libraries(lr_media PRIVATE "${LR_GST_${lib}}")
         endforeach()
         target_link_libraries(lr_media PUBLIC lr_signaling lr_core OpenSSL::Crypto ws2_32 d3d11 dxgi d3dcompiler runtimeobject ole32 uuid winmm)
         target_compile_definitions(lr_media PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-        add_library(lr_runtime STATIC Src/LanRemote/Platform/Windows/Runtime.cpp Src/LanRemote/Platform/Windows/FileTransfer.cpp
-            Src/LanRemote/Platform/Windows/RichClipboard.cpp Src/LanRemote/Platform/Windows/WorkspaceText.cpp
-            Src/LanRemote/Platform/Windows/PortMapping.cpp Src/LanRemote/Platform/Windows/WakeOnLan.cpp
-            Src/LanRemote/Platform/Windows/PrivacyScreen.cpp Src/LanRemote/Platform/Windows/GamepadHost.cpp
-            Src/LanRemote/Platform/Windows/PreviewSnapshot.cpp Src/LanRemote/Platform/Windows/DevPreviewHost.cpp
-            Src/LanRemote/Platform/Windows/GameLibrary.cpp Src/LanRemote/Platform/Windows/VoiceChannel.cpp)
+        add_library(lr_runtime STATIC
+            Src/LanRemote/Platform/Windows/Runtime/Account.cpp
+            Src/LanRemote/Platform/Windows/Runtime/ClipboardSync.cpp
+            Src/LanRemote/Platform/Windows/Runtime/Helpers.cpp
+            Src/LanRemote/Platform/Windows/Runtime/HostControl.cpp
+            Src/LanRemote/Platform/Windows/Runtime/HostDisplay.cpp
+            Src/LanRemote/Platform/Windows/Runtime/HostMedia.cpp
+            Src/LanRemote/Platform/Windows/Runtime/HostMobileDirect.cpp
+            Src/LanRemote/Platform/Windows/Runtime/HostSession.cpp
+            Src/LanRemote/Platform/Windows/Runtime/HostSpecs.cpp
+            Src/LanRemote/Platform/Windows/Runtime/HubSignaling.cpp
+            Src/LanRemote/Platform/Windows/Runtime/Inbound.cpp
+            Src/LanRemote/Platform/Windows/Runtime/InboundTools.cpp
+            Src/LanRemote/Platform/Windows/Runtime/InputPermit.cpp
+            Src/LanRemote/Platform/Windows/Runtime/MediaPolicy.cpp
+            Src/LanRemote/Platform/Windows/Runtime/Pairing.cpp
+            Src/LanRemote/Platform/Windows/Runtime/Service.cpp
+            Src/LanRemote/Platform/Windows/Runtime/ServiceControl.cpp
+            Src/LanRemote/Platform/Windows/Runtime/ServiceSession.cpp
+            Src/LanRemote/Platform/Windows/Runtime/ViewerControl.cpp
+            Src/LanRemote/Platform/Windows/Runtime/ViewerHandshake.cpp
+            Src/LanRemote/Platform/Windows/Runtime/ViewerQuality.cpp
+            Src/LanRemote/Platform/Windows/Runtime/ViewerSession.cpp
+            Src/LanRemote/Platform/Windows/Runtime/ViewerStreams.cpp
+            Src/LanRemote/Platform/Windows/Runtime/WorkspaceHub.cpp
+            Src/LanRemote/Platform/Windows/FileTransfer.cpp
+            Src/LanRemote/Platform/Windows/RichClipboard.cpp
+            Src/LanRemote/Platform/Windows/WorkspaceText.cpp
+            Src/LanRemote/Platform/Windows/PortMapping.cpp
+            Src/LanRemote/Platform/Windows/WakeOnLan.cpp
+            Src/LanRemote/Platform/Windows/PrivacyScreen.cpp
+            Src/LanRemote/Platform/Windows/GamepadHost.cpp
+            Src/LanRemote/Platform/Windows/PreviewSnapshot.cpp
+            Src/LanRemote/Platform/Windows/DevPreviewHost.cpp
+            Src/LanRemote/Platform/Windows/GameLibrary.cpp
+            Src/LanRemote/Platform/Windows/VoiceChannel.cpp)
         target_include_directories(lr_runtime PRIVATE
-            Include/LanRemote/Platform/Windows/Detail
-            Include/LanRemote/Signaling/Detail)
+            Include/LanRemote/Platform/Windows/Detail)
         target_link_libraries(lr_runtime PUBLIC lr_desktop lr_windows lr_media lr_terminal bcrypt)
-        target_link_libraries(lr_desktop PUBLIC lr_windows)
         add_executable(LanRemoteReceiverAgent Src/LanRemote/Platform/Windows/ReceiverAgent.cpp
             Src/LanRemote/Platform/Windows/ReceiverProfile.cpp)
         target_link_libraries(LanRemoteReceiverAgent PRIVATE lr_runtime lr_installed_receiver wtsapi32)
@@ -132,7 +207,15 @@ if(LR_LINUX_VIEWER)
     pkg_check_modules(LR_GST REQUIRED IMPORTED_TARGET
         gstreamer-1.0 gstreamer-base-1.0 gstreamer-app-1.0 gstreamer-video-1.0
         gstreamer-webrtc-1.0 gstreamer-sdp-1.0 gstreamer-rtp-1.0)
-    add_library(lr_media STATIC Src/LanRemote/Media/Endpoint.cpp)
+    add_library(lr_media STATIC
+        Src/LanRemote/Media/EncoderControl.cpp
+        Src/LanRemote/Media/IceSdp.cpp
+        Src/LanRemote/Media/MediaCaps.cpp
+        Src/LanRemote/Media/DirectVideoBridge.cpp
+        Src/LanRemote/Media/SessionRecorder.cpp
+        Src/LanRemote/Media/DataChannelInput.cpp
+        Src/LanRemote/Media/Endpoint.cpp)
+    target_include_directories(lr_media PRIVATE Include/LanRemote/Media/Detail)
     target_compile_definitions(lr_media PRIVATE GST_USE_UNSTABLE_API)
     target_link_libraries(lr_media PUBLIC lr_core PkgConfig::LR_GST)
     add_library(lr_portable_viewer STATIC Src/LanRemote/Controller/Viewer.cpp)

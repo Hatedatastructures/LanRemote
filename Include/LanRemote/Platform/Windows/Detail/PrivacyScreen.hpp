@@ -14,7 +14,6 @@ namespace lr::windows
     /** @brief 隐私屏与断线锁屏策略状态。 */
     struct PrivacyState
     {
-        bool BlankDisplayRequested = false;
         bool BlankDisplayActive = false;
         bool LockOnDisconnect = false;
     };

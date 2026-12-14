@@ -108,8 +108,8 @@ namespace lr
         // A peer's clock can lag when it receives a newly issued device identity.
         constexpr long ClockSkewSeconds = 60;
         FailIf(ASN1_INTEGER_set(X509_get_serialNumber(Certificate.Get()), 1) != 1 ||
-                X509_gmtime_adj(X509_get_notBefore(Certificate.Get()), -ClockSkewSeconds) == nullptr ||
-                X509_gmtime_adj(X509_get_notAfter(Certificate.Get()), 60L * 60L * 24L * 3650L) == nullptr ||
+                X509_gmtime_adj(X509_getm_notBefore(Certificate.Get()), -ClockSkewSeconds) == nullptr ||
+                X509_gmtime_adj(X509_getm_notAfter(Certificate.Get()), 60L * 60L * 24L * 3650L) == nullptr ||
                 X509_set_pubkey(Certificate.Get(), Key.Get()) != 1,
             "X509 setup failed");
         X509_NAME* Subject = X509_get_subject_name(Certificate.Get());

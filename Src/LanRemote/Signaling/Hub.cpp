@@ -38,13 +38,13 @@ namespace lr
 
     HubLink::Deadline::Deadline(HubLink& Channel, Clock::time_point Expiry) : Link(Channel)
     {
-        const auto Serial = ++Link.Serial;
+        const auto CurrentSerial = ++Link.Serial;
         Link.Timer.expires_at(Expiry);
         Link.Timer.async_wait(
-            [Weak = Link.weak_from_this(), Serial](const boost::system::error_code& Error)
+            [Weak = Link.weak_from_this(), CurrentSerial](const boost::system::error_code& Error)
             {
                 if (!Error)
-                    if (auto Owner = Weak.lock(); Owner && Owner->Serial == Serial)
+                    if (auto Owner = Weak.lock(); Owner && Owner->Serial == CurrentSerial)
                         Owner->Close();
             });
     }

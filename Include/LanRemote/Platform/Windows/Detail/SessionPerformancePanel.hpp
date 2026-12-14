@@ -51,8 +51,6 @@ namespace lr::windows::detail
             const int Y1 = std::min(Surf.Height, static_cast<int>(R.bottom));
             const float Rad = std::min(Radius, std::min((R.right - R.left) * 0.5f, (R.bottom - R.top) * 0.5f));
             const int Pad = static_cast<int>(std::ceil(Rad)) + 1;
-            const int SkipX0 = std::clamp(static_cast<int>(R.left) + Pad, X0, X1);
-            const int SkipX1 = std::clamp(static_cast<int>(R.right) - Pad, SkipX0, X1);
             const int SkipY0 = std::clamp(static_cast<int>(R.top) + Pad, Y0, Y1);
             const int SkipY1 = std::clamp(static_cast<int>(R.bottom) - Pad, SkipY0, Y1);
             const auto DrawPixel = [&](int X, int Y, float Dy)
@@ -417,11 +415,6 @@ namespace lr::windows::detail
             }
 
             Surf.BlitTo(Dc, Box.left, Box.top);
-        }
-
-        void Draw(HDC Dc, RECT Box, int Dpi, HFONT Font, HFONT Heading, const SessionPalette& Colors) const
-        {
-            DrawDashboard(nullptr, Dc, Box, Dpi, Font, Font, Heading, Colors, false, L"", L"", 0, 0);
         }
     };
 

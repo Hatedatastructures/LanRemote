@@ -51,9 +51,6 @@ namespace lr::windows
         auto RevokePeer(std::string_view PeerId) -> std::size_t;
         /** @brief 清理所有已过期租约。 */
         auto PruneExpired(std::chrono::steady_clock::time_point Now) -> std::size_t;
-        /** @brief 返回当前活跃租约列表。 */
-        [[nodiscard]] auto ActiveLeases(std::chrono::steady_clock::time_point Now) const
-            -> std::vector<DevPreviewLease>;
 
     private:
         std::map<std::string, DevPreviewLease> Leases_;

@@ -1,6 +1,7 @@
 #include <LanRemote/Platform/Windows/ReceiverPipe.hpp>
 #include <LanRemote/Platform/Windows/InstalledReceiver.hpp>
 
+#include <windows.h>
 #include <aclapi.h>
 #include <sddl.h>
 
@@ -187,8 +188,9 @@ namespace lr::windows
         }
     }
 
-    auto ServeReceiverPipe(HANDLE Stop, const ReceiverRequest& Dispatch) -> DWORD
+    auto ServeReceiverPipe(void* StopHandle, const ReceiverRequest& Dispatch) -> std::uint32_t
     {
+        const auto Stop = static_cast<HANDLE>(StopHandle);
         PSECURITY_DESCRIPTOR Raw = nullptr;
         // 客户端掩码排除 FILE_CREATE_PIPE_INSTANCE。
         if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(

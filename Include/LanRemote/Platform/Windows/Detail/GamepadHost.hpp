@@ -38,13 +38,6 @@ namespace lr::windows
         GamepadHost(const GamepadHost&) = delete;
         GamepadHost& operator=(const GamepadHost&) = delete;
 
-        /** @brief 探测本机是否存在受支持的虚拟手柄驱动（如 ViGEmClient.dll）。 */
-        [[nodiscard]] auto DriverAvailable() const noexcept
-            -> bool
-        {
-            return DriverPresent_;
-        }
-
         /** @brief 应用一条 `InputKind::Gamepad` 事件，返回当前槽位状态。 */
         auto Apply(Input Event)
             -> void;

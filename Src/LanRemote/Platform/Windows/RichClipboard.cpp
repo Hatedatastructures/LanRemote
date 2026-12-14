@@ -1,10 +1,16 @@
 #include <LanRemote/Platform/Windows/Detail/RichClipboard.hpp>
 #include <LanRemote/Platform/Windows/System.hpp>
 
-#include <openssl/sha.h>
+#include <openssl/evp.h>
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 
 #include <algorithm>
 #include <fstream>
+#include <memory>
 #include <set>
 
 namespace lr::windows
@@ -134,15 +140,17 @@ namespace lr::windows
         auto HashTagPayload(std::string_view Tag, std::span<const std::uint8_t> Data)
             -> Digest
         {
-            SHA256_CTX Context{};
-            SHA256_Init(&Context);
-            SHA256_Update(&Context, Tag.data(), Tag.size());
-            if (!Data.empty())
+            const std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> Context(
+                EVP_MD_CTX_new(), EVP_MD_CTX_free);
+            if (!Context || EVP_DigestInit_ex(Context.get(), EVP_sha256(), nullptr) != 1 ||
+                EVP_DigestUpdate(Context.get(), Tag.data(), Tag.size()) != 1 ||
+                (!Data.empty() && EVP_DigestUpdate(Context.get(), Data.data(), Data.size()) != 1))
             {
-                SHA256_Update(&Context, Data.data(), Data.size());
+                return {};
             }
             Digest Result{};
-            SHA256_Final(Result.data(), &Context);
+            unsigned int Length = 0;
+            (void)EVP_DigestFinal_ex(Context.get(), Result.data(), &Length);
             return Result;
         }
 
@@ -156,10 +164,14 @@ namespace lr::windows
             }
             ClipboardSnapshot Snapshot;
             Snapshot.Kind = ClipboardPayloadKind::Files;
-            SHA256_CTX HashContext{};
-            SHA256_Init(&HashContext);
+            const std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> HashContext(
+                EVP_MD_CTX_new(), EVP_MD_CTX_free);
             constexpr std::string_view Tag = "LRCLIP-FILES-V1|";
-            SHA256_Update(&HashContext, Tag.data(), Tag.size());
+            if (!HashContext || EVP_DigestInit_ex(HashContext.get(), EVP_sha256(), nullptr) != 1 ||
+                EVP_DigestUpdate(HashContext.get(), Tag.data(), Tag.size()) != 1)
+            {
+                return {};
+            }
 
             std::set<std::string> UsedTopNames;
             const auto RecordEntry = [&](std::string Relative, std::uint64_t Size, bool IsDir,
@@ -173,11 +185,11 @@ namespace lr::windows
                 std::error_code TimeError;
                 const auto WriteTime = std::filesystem::last_write_time(LocalPath, TimeError);
                 const auto Stamp = TimeError ? 0ll : static_cast<long long>(WriteTime.time_since_epoch().count());
-                SHA256_Update(&HashContext, Relative.data(), Relative.size());
+                (void)EVP_DigestUpdate(HashContext.get(), Relative.data(), Relative.size());
                 const std::uint8_t Flag = IsDir ? 1u : 0u;
-                SHA256_Update(&HashContext, &Flag, 1);
-                SHA256_Update(&HashContext, &Size, sizeof(Size));
-                SHA256_Update(&HashContext, &Stamp, sizeof(Stamp));
+                (void)EVP_DigestUpdate(HashContext.get(), &Flag, 1);
+                (void)EVP_DigestUpdate(HashContext.get(), &Size, sizeof(Size));
+                (void)EVP_DigestUpdate(HashContext.get(), &Stamp, sizeof(Stamp));
 
                 Snapshot.Entries.push_back({std::move(Relative), Size, IsDir});
                 if (!IsDir)
@@ -265,7 +277,8 @@ namespace lr::windows
             {
                 return {};
             }
-            SHA256_Final(Snapshot.Hash.data(), &HashContext);
+            unsigned int DigestLen = 0;
+            (void)EVP_DigestFinal_ex(HashContext.get(), Snapshot.Hash.data(), &DigestLen);
             // 校验元数据能装入单个控制帧。
             if (EncodeClipboardMeta(Snapshot).size() > MaxMessage)
             {
@@ -580,7 +593,6 @@ namespace lr::windows
                 }
                 if (Error)
                 {
-                    std::filesystem::remove_all(BatchDir, Error);
                     co_return false;
                 }
             }
@@ -598,7 +610,6 @@ namespace lr::windows
                 std::ofstream Output(Target, std::ios::binary | std::ios::trunc);
                 if (!Output)
                 {
-                    std::filesystem::remove_all(BatchDir, Error);
                     co_return false;
                 }
                 std::uint64_t Remaining = Entry.Size;
@@ -610,7 +621,6 @@ namespace lr::windows
                         if (Frame.Kind != Kind::ClipboardChunk || Frame.Body.empty())
                         {
                             Output.close();
-                            std::filesystem::remove_all(BatchDir, Error);
                             throw ProtocolError("invalid clipboard file chunk");
                         }
                         Pending = std::move(Frame.Body);
@@ -623,7 +633,6 @@ namespace lr::windows
                     if (!Output)
                     {
                         Output.close();
-                        std::filesystem::remove_all(BatchDir, Error);
                         co_return false;
                     }
                     PendingOffset += Take;
@@ -634,20 +643,17 @@ namespace lr::windows
             }
             if (PendingOffset != Pending.size())
             {
-                std::filesystem::remove_all(BatchDir, Error);
                 throw ProtocolError("unexpected trailing clipboard file bytes");
             }
             const auto Commit = co_await Wire.Read(Wait);
             if (Commit.Kind != Kind::ClipboardCommit || Commit.Body.size() != Meta.Hash.size() ||
                 !std::ranges::equal(Commit.Body, Meta.Hash))
             {
-                std::filesystem::remove_all(BatchDir, Error);
                 throw ProtocolError("invalid clipboard file commit");
             }
             const auto Written = WriteFilesClipboard(ClipboardWindow, TopPaths);
             if (Written != ClipboardResult::Success)
             {
-                std::filesystem::remove_all(BatchDir, Error);
                 co_return false;
             }
             StagingGuard.Armed = false;

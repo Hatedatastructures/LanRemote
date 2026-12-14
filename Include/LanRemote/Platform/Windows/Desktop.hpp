@@ -160,8 +160,6 @@ namespace lr::windows
         bool VoiceUplinkActive = false;
     };
 
-    using SessionControls = SessionTools;
-
     class SessionWindow
     {
     public:
