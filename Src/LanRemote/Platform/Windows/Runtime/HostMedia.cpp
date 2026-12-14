@@ -201,24 +201,27 @@ namespace lr::windows
         -> std::vector<DisplayInfo>
     {
         auto Displays = Options.TestPattern ? Options.TestDisplays : ActiveDisplays();
-        if (const auto Owned = Lease.Extension ? Lease.Extension->Active() : std::nullopt)
+        for (const auto& Item : Lease.Entries)
         {
-            auto Entry = std::ranges::find(Displays, Owned->Id, &DisplayInfo::Id);
-            if (Entry != Displays.end())
+            if (const auto Owned = Item.Extension ? Item.Extension->Active() : std::nullopt)
             {
-                *Entry = *Owned;
-            }
-            else if (Displays.size() < MaxSessionDisplays)
-            {
-                Displays.push_back(*Owned);
-            }
-            else
-            {
-                return Displays;
-            }
-            if (OwnedId)
-            {
-                *OwnedId = Owned->Id;
+                auto Entry = std::ranges::find(Displays, Owned->Id, &DisplayInfo::Id);
+                if (Entry != Displays.end())
+                {
+                    *Entry = *Owned;
+                }
+                else if (Displays.size() < MaxSessionDisplays)
+                {
+                    Displays.push_back(*Owned);
+                }
+                else
+                {
+                    continue;
+                }
+                if (OwnedId)
+                {
+                    *OwnedId = Owned->Id;
+                }
             }
         }
         return Displays;
@@ -252,34 +255,29 @@ namespace lr::windows
         std::unique_ptr<TurnTlsBridge>& Bridge)
         -> asio::awaitable<DisplayInventory>
     {
-        if (Lease.Extension && !Lease.Extension->IsPresent())
-        {
-            Lease = {};
-        }
+        Lease.PruneMissing();
         const bool Fixture = Options.TestPattern && Options.TestCreateDisplay;
-        auto Result = Lease.Extension || PrimaryVirtual || Fixture ? DisplayStatus::Available
-            : Options.TestPattern                                  ? DisplayStatus::DriverMissing
-                                                                   : ProbeVirtualDisplay();
+        auto Result = !Lease.Empty() || PrimaryVirtual || Fixture ? DisplayStatus::Available
+            : Options.TestPattern                                 ? DisplayStatus::DriverMissing
+                                                                  : ProbeVirtualDisplay();
         if (Result == DisplayStatus::Available && !Options.AllowVirtualDisplay)
         {
             Result = DisplayStatus::Denied;
         }
 
-        const auto Owned = Command.Action == DisplayAction::Remove && Lease.Extension
-            ? Lease.Extension->Active()
+        auto* TargetRemove = Command.Action == DisplayAction::Remove ? Lease.Latest() : nullptr;
+        const auto Owned = TargetRemove && TargetRemove->Extension
+            ? TargetRemove->Extension->Active()
             : std::nullopt;
-        const bool IsCurrent = Lease.Extension &&
-            (Lease.Id == Current.Info.Display ||
+        const bool IsCurrent = TargetRemove &&
+            (TargetRemove->Id == Current.Info.Display ||
                 (Owned &&
                     (Owned->Id == Current.Info.Display ||
                         (Owned->Monitor && Owned->Monitor == Current.Display.Monitor))));
-        const bool Creating = Command.Action == DisplayAction::Create &&
-            Result == DisplayStatus::Available && !Lease.Extension;
-        // 新建并行扩展虚拟桌面时不再中断当前正在直播的主桌面（真正并行无感挂载）；
-        // 仅在需要释放主屏接管虚拟屏、或移除当前正在观看的扩展屏时才停采重建。
-        const bool Removing = Command.Action == DisplayAction::Remove && Lease.Extension;
-        const bool NeedsCaptureStop = RestartCapture &&
-            ((Creating && PrimaryVirtual != nullptr) || (Removing && IsCurrent));
+        const bool Removing = Command.Action == DisplayAction::Remove && TargetRemove != nullptr;
+        // 新建并行扩展虚拟桌面与 PrimaryTakeover 解耦共存，不再中断当前正在直播的主桌面；
+        // 仅移除当前正在主画面观看的扩展屏时才停采重建。
+        const bool NeedsCaptureStop = RestartCapture && Removing && IsCurrent;
         if (NeedsCaptureStop)
         {
             Current.UpdatingDisplay = true;
@@ -293,24 +291,19 @@ namespace lr::windows
 
         if (Command.Action == DisplayAction::Create && Result == DisplayStatus::Available)
         {
-            if (Lease.Extension)
+            const bool CanAddMore = Fixture ? Lease.Empty() : !Lease.Full();
+            if (!CanAddMore)
             {
                 Result = DisplayStatus::AlreadyCreated;
             }
             else
             {
-                // 若当前处于 PrimaryTakeover 主屏接管虚拟屏，先平滑释放以归还 SudoVDA 独占句柄，再创建扩展虚拟屏
-                if (PrimaryVirtual)
-                {
-                    PrimaryVirtual.reset();
-                    co_await runtime::Pause(std::chrono::milliseconds(200));
-                }
                 try
                 {
                     VideoConfig Mode{Command.Width, Command.Height, Command.Refresh};
                     std::unique_ptr<DisplayExtension> Extension = Fixture
                         ? Options.TestCreateDisplay(Command)
-                        : std::make_unique<VirtualDisplay>(Mode);
+                        : std::make_unique<VirtualDisplay>(Mode, VirtualDisplayRole::Extend);
                     if (!Extension)
                     {
                         throw std::runtime_error("virtual display unavailable");
@@ -331,8 +324,7 @@ namespace lr::windows
                         throw std::runtime_error(
                             "Windows did not enumerate the requested extension mode");
                     }
-                    Lease.Id = Created->Id;
-                    Lease.Extension = std::move(Extension);
+                    Lease.Entries.push_back({std::move(Extension), Created->Id});
                 }
                 catch (const VirtualDisplayError& Error)
                 {
@@ -344,22 +336,23 @@ namespace lr::windows
                 }
             }
         }
-        else if (Command.Action == DisplayAction::Remove && Lease.Extension)
+        else if (Command.Action == DisplayAction::Remove && TargetRemove && TargetRemove->Extension)
         {
-            const bool Removed = Lease.Extension->Remove();
+            const unsigned RemoveId = TargetRemove->Id;
+            const bool Removed = TargetRemove->Extension->Remove();
             const auto Deadline = Clock::now() + std::chrono::seconds(2);
-            while (Removed && Lease.Extension->IsPresent() && !Current.Stopped &&
+            while (Removed && TargetRemove->Extension->IsPresent() && !Current.Stopped &&
                 Current.Wire->Open() && Clock::now() < Deadline)
             {
                 co_await runtime::Pause(std::chrono::milliseconds(50));
             }
-            if (Lease.Extension->IsPresent())
+            if (TargetRemove->Extension->IsPresent())
             {
                 Result = DisplayStatus::ModeRejected;
             }
             else
             {
-                Lease = {};
+                Lease.Erase(RemoveId);
                 if (IsCurrent)
                 {
                     Current.Info.Display = 0;
@@ -369,14 +362,14 @@ namespace lr::windows
 
         DisplayInventory Inventory{Result, 0, {}};
         const auto Displays = SessionDisplays(Lease, &Inventory.OwnedId);
-        if (Inventory.OwnedId)
+        if (Inventory.OwnedId && !Lease.Empty())
         {
-            Lease.Id = Inventory.OwnedId;
+            Lease.Entries.back().Id = Inventory.OwnedId;
         }
         if (Command.Action == DisplayAction::Create && Result == DisplayStatus::Available &&
             !Inventory.OwnedId)
         {
-            Lease = {};
+            Lease.PruneMissing();
             Inventory.Status = DisplayStatus::ModeRejected;
         }
         for (const auto& Display : Displays)
@@ -473,13 +466,14 @@ namespace lr::windows
                             Screen = ReadDisplayInfo();
                         }
                     }
-                    else if (Lease.Extension && Lease.Id == Screen.Id && TargetW >= 320u &&
-                        TargetH >= 180u)
+                    else if (auto* OwnedExt = Lease.Find(Screen.Id);
+                        OwnedExt && OwnedExt->Extension && TargetW >= 320u && TargetH >= 180u)
                     {
                         try
                         {
-                            (void)Lease.Extension->Remove();
-                            Lease = {};
+                            const unsigned OldId = OwnedExt->Id;
+                            (void)OwnedExt->Extension->Remove();
+                            Lease.Erase(OldId);
                             co_await runtime::Pause(std::chrono::milliseconds(120));
                             auto Upgraded = std::make_unique<VirtualDisplay>(
                                 VideoConfig{TargetW, TargetH, TargetHz}, VirtualDisplayRole::Extend);
@@ -496,8 +490,7 @@ namespace lr::windows
                             }
                             if (ReadyUp)
                             {
-                                Lease.Id = ReadyUp->Id;
-                                Lease.Extension = std::move(Upgraded);
+                                Lease.Entries.push_back({std::move(Upgraded), ReadyUp->Id});
                                 Screen = *ReadyUp;
                             }
                         }

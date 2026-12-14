@@ -150,14 +150,17 @@ namespace lr::windows
         {
             Current->SuppressDisplayChangeUntil = Clock::now() + std::chrono::seconds(4);
         }
-        if (Command.Action == DisplayAction::Remove && Lease.Id != 0 && Options.AllowVirtualDisplay)
+        if (Command.Action == DisplayAction::Remove && Options.AllowVirtualDisplay)
         {
-            // 仅关闭正在移除的扩展虚拟屏自身副流，保留其他正在显示的物理副屏独立窗口流。
-            if (const auto It = Ctx.Streams.find(Lease.Id); It != Ctx.Streams.end())
+            if (const auto* Removing = Lease.Latest(); Removing && Removing->Id != 0)
             {
-                Current->Permit->RemoveDisplay(It->first);
-                co_await runtime::CloseEndpoint(It->second.Endpoint, static_cast<bool>(Ctx.Bridge));
-                Ctx.Streams.erase(It);
+                // 仅关闭正在移除的扩展虚拟屏自身副流，保留其他正在显示的物理/虚拟副屏独立窗口流。
+                if (const auto It = Ctx.Streams.find(Removing->Id); It != Ctx.Streams.end())
+                {
+                    Current->Permit->RemoveDisplay(It->first);
+                    co_await runtime::CloseEndpoint(It->second.Endpoint, static_cast<bool>(Ctx.Bridge));
+                    Ctx.Streams.erase(It);
+                }
             }
         }
         auto Inventory = co_await HandleDisplayCommand(*Current, Lease,
@@ -285,7 +288,7 @@ namespace lr::windows
                 {
                     // 主机支持 SudoVDA 虚拟屏时，将全部常用高分/超宽/16:10 分辨率完整呈现到「其他分辨率」列表
                     if (Options.AllowVirtualDisplay &&
-                        (Ctx.ControlSession.PrimaryVirtual || Lease.Extension ||
+                        (Ctx.ControlSession.PrimaryVirtual || !Lease.Empty() ||
                             VirtualDisplayAvailable()))
                     {
                         static constexpr std::array<ScreenSize, 16> VirtualCatalog{{
@@ -399,7 +402,8 @@ namespace lr::windows
                 co_return true;
             }
             const auto TargetDisp = *Match;
-            const bool IsOwnedExt = Lease.Extension && Lease.Id == TargetId;
+            auto* OwnedExt = Lease.Find(TargetId);
+            const bool IsOwnedExt = OwnedExt && OwnedExt->Extension != nullptr;
             ScreenSize Desired = Size;
             if (!Desired.Width && IsOwnedExt)
             {
@@ -436,20 +440,20 @@ namespace lr::windows
             {
                 try
                 {
-                    (void)Lease.Extension->Remove();
+                    (void)OwnedExt->Extension->Remove();
                     const auto RmDeadline = Clock::now() + std::chrono::seconds(2);
-                    while (Lease.Extension->IsPresent() && Ctx.Wire->Open() && !Current->Stopped &&
+                    while (OwnedExt->Extension->IsPresent() && Ctx.Wire->Open() && !Current->Stopped &&
                         Clock::now() < RmDeadline)
                     {
                         co_await runtime::Pause(std::chrono::milliseconds(40));
                     }
-                    Lease = {};
+                    Lease.Erase(TargetId);
                     co_await runtime::Pause(std::chrono::milliseconds(80));
                     const unsigned TargetHz = std::clamp(
                         std::max({Current->Info.Requested.Fps, Ctx.Capture.Fps, Screen.Refresh}),
                         60u, 240u);
                     VideoConfig VdMode{Desired.Width & ~1u, Desired.Height & ~1u, TargetHz};
-                    auto Ext = std::make_unique<VirtualDisplay>(VdMode);
+                    auto Ext = std::make_unique<VirtualDisplay>(VdMode, VirtualDisplayRole::Extend);
                     const auto Until = Clock::now() + std::chrono::seconds(5);
                     std::optional<DisplayInfo> Created;
                     while (!Created && Ctx.Wire->Open() && !Current->Stopped && Clock::now() < Until)
@@ -462,14 +466,13 @@ namespace lr::windows
                     }
                     if (Created)
                     {
-                        Lease.Id = Created->Id;
-                        Lease.Extension = std::move(Ext);
+                        Lease.Entries.push_back({std::move(Ext), Created->Id});
                         Ok = true;
                     }
                 }
                 catch (const std::exception&)
                 {
-                    Lease = {};
+                    Lease.PruneMissing();
                 }
             }
             // 虚拟副屏变更后刷新主桌面 HMONITOR，确保 Desktop 1 零中断、零断连
@@ -501,8 +504,8 @@ namespace lr::windows
             }
             DisplayInventory Inv;
             Inv.Status = DisplayStatus::Available;
-            Inv.OwnedId = Lease.Id;
-            for (const auto& D : SessionDisplays(Lease))
+            const auto FreshDisplays = SessionDisplays(Lease, &Inv.OwnedId);
+            for (const auto& D : FreshDisplays)
             {
                 Inv.Modes.push_back(D.Mode());
             }
@@ -519,7 +522,7 @@ namespace lr::windows
         const bool ValidVirtualSize = Size.Width >= 320u && Size.Height >= 180u &&
             Size.Width <= 7680u && Size.Height <= 4320u;
         const bool CanUseVirtualTakeover = Options.AllowVirtualDisplay && ValidVirtualSize &&
-            (Ctx.ControlSession.PrimaryVirtual || Lease.Extension || VirtualDisplayAvailable());
+            (Ctx.ControlSession.PrimaryVirtual || !Lease.Empty() || VirtualDisplayAvailable());
         if (!Options.AllowScreenModes || Current->Info.Origin == ConnectionOrigin::Assistance ||
             (Size.Width && !PhysicalSupports && !CanUseVirtualTakeover))
         {
@@ -598,7 +601,7 @@ namespace lr::windows
                 }
                 catch (const std::exception&)
                 {
-                    if (!Lease.Extension)
+                    if (Lease.Empty())
                     {
                         throw;
                     }
@@ -607,14 +610,21 @@ namespace lr::windows
                 if (RetryWithoutExtension)
                 {
                     // 仅当驱动或系统拒绝与现有扩展屏同时挂载时，回退清理扩展屏后重试一次。
-                    if (const auto It = Ctx.Streams.find(Lease.Id); It != Ctx.Streams.end())
+                    for (auto& Item : Lease.Entries)
                     {
-                        Current->Permit->RemoveDisplay(It->first);
-                        co_await runtime::CloseEndpoint(It->second.Endpoint, static_cast<bool>(Ctx.Bridge));
-                        Ctx.Streams.erase(It);
+                        if (const auto It = Ctx.Streams.find(Item.Id); It != Ctx.Streams.end())
+                        {
+                            Current->Permit->RemoveDisplay(It->first);
+                            co_await runtime::CloseEndpoint(
+                                It->second.Endpoint, static_cast<bool>(Ctx.Bridge));
+                            Ctx.Streams.erase(It);
+                        }
+                        if (Item.Extension)
+                        {
+                            (void)Item.Extension->Remove();
+                        }
                     }
-                    (void)Lease.Extension->Remove();
-                    Lease = {};
+                    Lease.Clear();
                     co_await runtime::Pause(std::chrono::milliseconds(120));
                     Taken = std::make_unique<VirtualDisplay>(VdMode, VirtualDisplayRole::PrimaryTakeover);
                 }

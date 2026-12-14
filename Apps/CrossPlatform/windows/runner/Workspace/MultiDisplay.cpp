@@ -73,6 +73,15 @@ auto WorkspaceBridge::State::CreateExtendedDisplayFromViewer()
             TargetRefresh = std::clamp(Info.SourceRefresh, 30u, 240u);
         }
     }
+    KnownVirtualDisplayIds_.clear();
+    for (const auto& Disp : Info.Displays)
+    {
+        if (Disp.IsVirtual)
+        {
+            KnownVirtualDisplayIds_.insert(Disp.Id);
+        }
+    }
+    AutoSelectCreatedVirtual_ = true;
     Service_->ManageDisplay({lr::DisplayAction::Create, Width, Height, TargetRefresh}, Generation_);
 }
 
@@ -217,6 +226,7 @@ auto WorkspaceBridge::State::OpenDetachedDisplay(unsigned DisplayId)
                 {
                     return;
                 }
+                ResizingDetachedUntil_[DisplayId] = lr::Clock::now() + std::chrono::seconds(8);
                 Service_->SetScreenSize(Size, Gen, DisplayId);
             });
     };
@@ -348,6 +358,11 @@ auto WorkspaceBridge::State::CloseAllDetachedWindows()
     FailedEmbeddedDisplays_.clear();
     FailedEmbeddedGeneration_ = 0;
     PendingEmbeddedDisplay_ = 0;
+    ResizingEmbeddedDisplay_ = 0;
+    ResizingEmbeddedUntil_ = {};
+    KnownVirtualDisplayIds_.clear();
+    AutoSelectCreatedVirtual_ = false;
+    ResizingDetachedUntil_.clear();
     DropOfferInFlight_ = false;
     for (auto& [Id, Sub] : DetachedWindows_)
     {
@@ -407,6 +422,42 @@ auto WorkspaceBridge::State::SyncEmbeddedParallelDesktops(const win::SessionInfo
         Viewer_->RemoveEmbeddedRender(Id);
         ClosingEmbeddedDisplays_.erase(Id);
     }
+    const auto Now = lr::Clock::now();
+    if (ResizingEmbeddedDisplay_ != 0 && Now > ResizingEmbeddedUntil_)
+    {
+        ResizingEmbeddedDisplay_ = 0;
+        ResizingEmbeddedUntil_ = {};
+    }
+    // 虚拟屏改分辨率重建若产生新 DisplayId，立即将待切回目标重绑定到新 ID，绝不跳回主屏！
+    if (ResizingEmbeddedDisplay_ != 0 &&
+        std::ranges::find(Info.Displays, ResizingEmbeddedDisplay_, &lr::DisplayMode::Id) ==
+            Info.Displays.end())
+    {
+        for (const auto& Disp : Info.Displays)
+        {
+            if (Disp.IsVirtual && !Disp.Primary && Disp.Id != Info.Display &&
+                !DetachedWindows_.contains(Disp.Id) && !KnownVirtualDisplayIds_.contains(Disp.Id))
+            {
+                ResizingEmbeddedDisplay_ = Disp.Id;
+                PendingEmbeddedDisplay_ = Disp.Id;
+                break;
+            }
+        }
+    }
+    // 点击「+」新建扩展虚拟屏后，一旦新虚拟屏出现即自动设为前台待切目标（全速唤醒并秒切入）。
+    if (AutoSelectCreatedVirtual_)
+    {
+        for (const auto& Disp : Info.Displays)
+        {
+            if (Disp.IsVirtual && !Disp.Primary && Disp.Id != Info.Display &&
+                !DetachedWindows_.contains(Disp.Id) && !KnownVirtualDisplayIds_.contains(Disp.Id))
+            {
+                PendingEmbeddedDisplay_ = Disp.Id;
+                AutoSelectCreatedVirtual_ = false;
+                break;
+            }
+        }
+    }
     // 清理已消失、已切为主屏、已出错、或已拖出独立窗口的内嵌预热流。
     std::vector<unsigned> ToRemove;
     for (const auto Id : EmbeddedDisplays_)
@@ -423,10 +474,14 @@ auto WorkspaceBridge::State::SyncEmbeddedParallelDesktops(const win::SessionInfo
         }
         if (Missing || Closed || Errored || Id == Info.Display || DetachedWindows_.contains(Id))
         {
-            // 仅真正出错才拉黑；若是原地切换副屏分辨率触发的正常关流，允许自动重建新分辨率流。
+            // 仅真正出错才拉黑；若是原地切换副屏分辨率触发的正常关流，允许自动重建新分辨率流并保持原地页签。
             if (Errored)
             {
                 FailedEmbeddedDisplays_.insert(Id);
+            }
+            else if ((Closed || Missing) && Id == ResizingEmbeddedDisplay_ && !DetachedWindows_.contains(Id))
+            {
+                PendingEmbeddedDisplay_ = Id;
             }
             ToRemove.push_back(Id);
         }
@@ -435,8 +490,12 @@ auto WorkspaceBridge::State::SyncEmbeddedParallelDesktops(const win::SessionInfo
     {
         if (Viewer_->ActiveEmbeddedDisplay() == Id)
         {
-            Viewer_->ShowEmbeddedRender(0);
-            Service_->SetDisplayStreamFps(0, 0, Generation_);
+            // 仅在不是原地改分辨率时退回主画面；若正在改分辨率则静默等待新流首帧到齐再无缝原地替换。
+            if (Id != ResizingEmbeddedDisplay_)
+            {
+                Viewer_->ShowEmbeddedRender(0);
+                Service_->SetDisplayStreamFps(0, 0, Generation_);
+            }
         }
         Viewer_->HideEmbeddedRender(Id);
         ClosingEmbeddedDisplays_.insert(Id);
@@ -454,6 +513,11 @@ auto WorkspaceBridge::State::SyncEmbeddedParallelDesktops(const win::SessionInfo
         if (StreamIt != Info.DisplayStreams.end() && StreamIt->Error.empty() && StreamIt->Video.Frames > 0)
         {
             const unsigned TargetDisp = std::exchange(PendingEmbeddedDisplay_, 0u);
+            if (ResizingEmbeddedDisplay_ == TargetDisp)
+            {
+                ResizingEmbeddedDisplay_ = 0;
+                ResizingEmbeddedUntil_ = {};
+            }
             const unsigned Prev = Viewer_->ActiveEmbeddedDisplay();
             Viewer_->ShowEmbeddedRender(TargetDisp);
             Service_->SetDisplayStreamFps(TargetDisp, 0, Generation_);
@@ -461,10 +525,11 @@ auto WorkspaceBridge::State::SyncEmbeddedParallelDesktops(const win::SessionInfo
             {
                 Service_->SetDisplayStreamFps(Prev, 5, Generation_);
             }
+            Service_->RequestDisplayScreenOptions(TargetDisp, Generation_);
         }
     }
     // 仅为用户主动新建的「+」并行虚拟桌面自动预热内嵌渲染面（0.1ms 无感秒切）；
-    // 物理副屏按需在点击标签时通过主机 <20ms SwitchMonitor 热切或在拖出独立窗口时开流，避免多屏连接空闲占用多路 NVENC。
+    // 若该虚拟屏正是用户当前正在切分辨率或刚新建的激活目标，直接全速(0)开流而非 5fps。
     for (const auto& Disp : Info.Displays)
     {
         if (!Disp.IsVirtual || Disp.Primary || Disp.Id == Info.Display || DetachedWindows_.contains(Disp.Id) ||
@@ -477,7 +542,9 @@ auto WorkspaceBridge::State::SyncEmbeddedParallelDesktops(const win::SessionInfo
         {
             EmbeddedDisplays_.insert(Disp.Id);
             Service_->OpenDisplayStream(Disp.Id, Render, Generation_);
-            Service_->SetDisplayStreamFps(Disp.Id, 5, Generation_);
+            const bool PriorityFront =
+                Disp.Id == PendingEmbeddedDisplay_ || Disp.Id == ResizingEmbeddedDisplay_;
+            Service_->SetDisplayStreamFps(Disp.Id, PriorityFront ? 0u : 5u, Generation_);
         }
     }
 }
@@ -521,8 +588,20 @@ auto WorkspaceBridge::State::SyncDetachedWindows(const win::SessionInfo& Info)
             std::ranges::find(Info.ClosedDisplayStreams, Id) != Info.ClosedDisplayStreams.end();
         const bool MissingDisplay =
             std::ranges::find(Info.Displays, Id, &lr::DisplayMode::Id) == Info.Displays.end();
+        const auto ResizeIt = ResizingDetachedUntil_.find(Id);
+        const bool InResizeGrace =
+            ResizeIt != ResizingDetachedUntil_.end() && lr::Clock::now() <= ResizeIt->second;
+        if (MissingDisplay && InResizeGrace && Info.Phase == lr::Phase::Streaming)
+        {
+            if (Sub)
+            {
+                Sub->Update(L"正在切换分辨率…", 0, 0, false);
+            }
+            continue;
+        }
         if (MissingDisplay || Id == Info.Display || Info.Phase != lr::Phase::Streaming)
         {
+            ResizingDetachedUntil_.erase(Id);
             ToClose.push_back(Id);
             continue;
         }
@@ -530,6 +609,7 @@ auto WorkspaceBridge::State::SyncDetachedWindows(const win::SessionInfo& Info)
         if (ClosedByService && StreamIt == Info.DisplayStreams.end() && Sub && Service_)
         {
             // 独立窗口原地切换分辨率后流被重建：保留该独立窗口并自动按新分辨率无缝重开。
+            ResizingDetachedUntil_.erase(Id);
             Service_->OpenDisplayStream(Id, Sub->RenderHandle(), Generation_);
             Service_->SetDisplayStreamFps(Id, 0, Generation_);
             Service_->RequestDisplayScreenOptions(Id, Generation_);

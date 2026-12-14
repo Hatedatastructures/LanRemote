@@ -28,6 +28,10 @@ namespace lr::media
         {
             NativeCapture->Stop();
         }
+        if (NativePresenter)
+        {
+            NativePresenter->Stop();
+        }
 #endif
         GstWebRTCDataChannel* ClosingChannel = nullptr;
         GstWebRTCDataChannel* ClosingMotion = nullptr;
@@ -40,6 +44,7 @@ namespace lr::media
         CleanupDirectBridge();
         StopRecordingInternal();
         NativeCapture.reset();
+        NativePresenter.reset();
 #else
         detail::DetachLinuxRenderSink(Options, Video);
 #endif
@@ -306,9 +311,16 @@ namespace lr::media
         Sink = gst_bin_get_by_name(GST_BIN(Video), "render");
         if (Options.VideoWindow)
         {
-            gst_video_overlay_set_window_handle(GST_VIDEO_OVERLAY(Sink),
-                reinterpret_cast<guintptr>(Options.VideoWindow));
-            gst_video_overlay_handle_events(GST_VIDEO_OVERLAY(Sink), FALSE);
+            if (Plan.NativePresenter)
+            {
+                NativePresenter = std::make_unique<NativeDxgiPresenter>(Sink, Options.VideoWindow);
+            }
+            else
+            {
+                gst_video_overlay_set_window_handle(GST_VIDEO_OVERLAY(Sink),
+                    reinterpret_cast<guintptr>(Options.VideoWindow));
+                gst_video_overlay_handle_events(GST_VIDEO_OVERLAY(Sink), FALSE);
+            }
         }
         if (!Plan.DirectVideo)
         {
@@ -653,7 +665,16 @@ namespace lr::media
 
     void Endpoint::Expose()
     {
-        if (State && State->Sink && GST_IS_VIDEO_OVERLAY(State->Sink))
+        if (!State)
+        {
+            return;
+        }
+        if (State->NativePresenter)
+        {
+            State->NativePresenter->Expose();
+            return;
+        }
+        if (State->Sink && GST_IS_VIDEO_OVERLAY(State->Sink))
         {
             gst_video_overlay_expose(GST_VIDEO_OVERLAY(State->Sink));
         }

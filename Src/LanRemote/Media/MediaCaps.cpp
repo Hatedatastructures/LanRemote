@@ -382,7 +382,17 @@ namespace lr::media
                 Plan.Chain += "video/x-raw(memory:D3D11Memory),format=P010_10LE,colorimetry=bt2100-pq ! ";
             }
             Plan.Chain += "queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream ! ";
-            if (Config.VideoWindow)
+            if (Config.VideoWindow && IsD3d11HwDec && !TrueColor && !Hdr)
+            {
+                // 原生零队列 DXGI FLIP_DISCARD 硬件呈现器：显式锁定 D3D11Memory 零拷贝直出 GPU 纹理，
+                // 绕过 GStreamer d3d11videosink 与 DWM 排队缓冲，压平最后 10~25ms 上屏延迟。
+                Plan.NativePresenter = true;
+                Plan.Chain += "appsink name=render "
+                              "caps=\"video/x-raw(memory:D3D11Memory),format={NV12,BGRA,P010_10LE}\" "
+                              "sync=false async=false qos=false emit-signals=false "
+                              "enable-last-sample=true max-buffers=1 drop=true";
+            }
+            else if (Config.VideoWindow)
             {
                 // 关闭 qos 并将 processing-deadline 与 throttle-time 压至 0，消除 GstBaseSink 默认 20ms 隐式处理余量。
                 Plan.Chain += "d3d11videosink name=render sync=false async=false qos=false "

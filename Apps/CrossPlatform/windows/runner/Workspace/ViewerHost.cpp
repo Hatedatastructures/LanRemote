@@ -279,9 +279,23 @@ auto WorkspaceBridge::State::StartViewer(const lr::Peer& Peer, lr::Address Addre
                 {
                     return;
                 }
-                const unsigned TargetDisp =
-                    (Viewer_ && Viewer_->ActiveEmbeddedDisplay() != 0) ? Viewer_->ActiveEmbeddedDisplay()
-                                                                       : Info.Display;
+                const unsigned ActiveEmbedded = Viewer_ ? Viewer_->ActiveEmbeddedDisplay() : 0u;
+                const unsigned TargetDisp = ActiveEmbedded != 0 ? ActiveEmbedded : Info.Display;
+                if (ActiveEmbedded != 0)
+                {
+                    // 记住正在改分辨率的并行虚拟屏页签，防止关流重建瞬间被踢回 1 号屏！
+                    PendingEmbeddedDisplay_ = ActiveEmbedded;
+                    ResizingEmbeddedDisplay_ = ActiveEmbedded;
+                    ResizingEmbeddedUntil_ = lr::Clock::now() + std::chrono::seconds(8);
+                    KnownVirtualDisplayIds_.clear();
+                    for (const auto& Disp : Info.Displays)
+                    {
+                        if (Disp.IsVirtual && Disp.Id != ActiveEmbedded)
+                        {
+                            KnownVirtualDisplayIds_.insert(Disp.Id);
+                        }
+                    }
+                }
                 Service_->SetScreenSize(Size, Gen, TargetDisp);
             });
     };

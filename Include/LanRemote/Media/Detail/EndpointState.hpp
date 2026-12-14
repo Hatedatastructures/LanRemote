@@ -10,6 +10,7 @@
 #ifdef _WIN32
 #include <LanRemote/Media/DirectLan.hpp>
 #include <LanRemote/Media/Detail/HdrCapture.hpp>
+#include <LanRemote/Media/Detail/NativeDxgiPresenter.hpp>
 #include <LanRemote/Media/Detail/WinThreadPolicy.hpp>
 #else
 #include <semaphore>
@@ -400,6 +401,7 @@ namespace lr::media
         // 整个媒体会话期间保持 1ms 系统定时器精度，消除 DirectLan/Win32 事件唤醒 15.625ms 量化抖动。
         ScopedHighResTimer HighResTimer;
         std::unique_ptr<WgcCapture> NativeCapture;
+        std::unique_ptr<NativeDxgiPresenter> NativePresenter;
         std::unique_ptr<DirectLanTransport> DirectTransport;
         GstElement* DirectAppElement = nullptr;
         void* DirectSampleEvent = nullptr;

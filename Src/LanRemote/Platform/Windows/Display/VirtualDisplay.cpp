@@ -208,16 +208,19 @@ namespace lr::windows
             return Driver;
         }
 
-        // 进程内共享 SudoVDA 句柄与看门狗，使 PrimaryTakeover (LRVDA0001) 与 Extend (LRVDA0002) 可解耦共存。
+        // 进程内共享 SudoVDA 句柄与看门狗，支持 1 个主屏接管槽位 (LRVDA0001) + 最多 3 个扩展虚拟屏槽位 (LRVDA0002~0004) 解耦共存。
         class SharedVirtualDriver
         {
         public:
+            static constexpr std::size_t MaxExtendSlots = 3;
+            static constexpr std::size_t TotalSlots = 1 + MaxExtendSlots;
+
             class Token
             {
             public:
                 Token() = default;
-                Token(SharedVirtualDriver* OwnerIn, VirtualDisplayRole RoleIn, HANDLE DeviceIn) noexcept
-                    : Owner_(OwnerIn), Role_(RoleIn), Device_(DeviceIn)
+                Token(SharedVirtualDriver* OwnerIn, std::size_t SlotIn, HANDLE DeviceIn) noexcept
+                    : Owner_(OwnerIn), Slot_(SlotIn), Device_(DeviceIn)
                 {
                 }
                 ~Token()
@@ -227,7 +230,7 @@ namespace lr::windows
                 Token(const Token&) = delete;
                 Token& operator=(const Token&) = delete;
                 Token(Token&& Other) noexcept
-                    : Owner_(std::exchange(Other.Owner_, nullptr)), Role_(Other.Role_),
+                    : Owner_(std::exchange(Other.Owner_, nullptr)), Slot_(Other.Slot_),
                       Device_(std::exchange(Other.Device_, nullptr))
                 {
                 }
@@ -237,7 +240,7 @@ namespace lr::windows
                     {
                         Reset();
                         Owner_ = std::exchange(Other.Owner_, nullptr);
-                        Role_ = Other.Role_;
+                        Slot_ = Other.Slot_;
                         Device_ = std::exchange(Other.Device_, nullptr);
                     }
                     return *this;
@@ -248,7 +251,7 @@ namespace lr::windows
                 {
                     if (Owner_)
                     {
-                        Owner_->Release(Role_);
+                        Owner_->Release(Slot_);
                         Owner_ = nullptr;
                         Device_ = nullptr;
                     }
@@ -260,6 +263,12 @@ namespace lr::windows
                     return Device_;
                 }
 
+                [[nodiscard]] auto Slot() const noexcept
+                    -> std::size_t
+                {
+                    return Slot_;
+                }
+
                 [[nodiscard]] auto WatchdogFailed() const noexcept
                     -> bool
                 {
@@ -268,7 +277,7 @@ namespace lr::windows
 
             private:
                 SharedVirtualDriver* Owner_ = nullptr;
-                VirtualDisplayRole Role_ = VirtualDisplayRole::Extend;
+                std::size_t Slot_ = 1;
                 HANDLE Device_ = nullptr;
             };
 
@@ -282,9 +291,27 @@ namespace lr::windows
             auto Acquire(VirtualDisplayRole Role)
                 -> Token
             {
-                const auto Slot = static_cast<std::size_t>(Role);
                 std::scoped_lock Lock(Mutex_);
-                if (Slot >= RoleActive_.size() || RoleActive_[Slot])
+                std::size_t Slot = TotalSlots;
+                if (Role == VirtualDisplayRole::PrimaryTakeover)
+                {
+                    if (!SlotActive_[0])
+                    {
+                        Slot = 0;
+                    }
+                }
+                else
+                {
+                    for (std::size_t Index = 1; Index < TotalSlots; ++Index)
+                    {
+                        if (!SlotActive_[Index])
+                        {
+                            Slot = Index;
+                            break;
+                        }
+                    }
+                }
+                if (Slot >= TotalSlots)
                 {
                     throw VirtualDisplayError(DisplayStatus::DriverBusy);
                 }
@@ -312,9 +339,9 @@ namespace lr::windows
                             }
                         });
                 }
-                RoleActive_[Slot] = true;
+                SlotActive_[Slot] = true;
                 ++ActiveCount_;
-                return Token{this, Role, Device_.get()};
+                return Token{this, Slot, Device_.get()};
             }
 
             auto Probe()
@@ -327,8 +354,9 @@ namespace lr::windows
                     {
                         return DisplayStatus::DriverUnavailable;
                     }
-                    return ActiveCount_ < RoleActive_.size() ? DisplayStatus::Available
-                                                             : DisplayStatus::DriverBusy;
+                    const bool HasFreeExtend = std::any_of(
+                        SlotActive_.begin() + 1, SlotActive_.end(), [](bool Active) { return !Active; });
+                    return HasFreeExtend ? DisplayStatus::Available : DisplayStatus::DriverBusy;
                 }
                 try
                 {
@@ -343,14 +371,13 @@ namespace lr::windows
             }
 
         private:
-            auto Release(VirtualDisplayRole Role) noexcept
+            auto Release(std::size_t Slot) noexcept
                 -> void
             {
                 std::scoped_lock Lock(Mutex_);
-                const auto Slot = static_cast<std::size_t>(Role);
-                if (Slot < RoleActive_.size() && RoleActive_[Slot])
+                if (Slot < SlotActive_.size() && SlotActive_[Slot])
                 {
-                    RoleActive_[Slot] = false;
+                    SlotActive_[Slot] = false;
                     if (ActiveCount_ > 0)
                     {
                         --ActiveCount_;
@@ -370,7 +397,7 @@ namespace lr::windows
 
             std::mutex Mutex_;
             Handle Device_;
-            std::array<bool, 2> RoleActive_{false, false};
+            std::array<bool, TotalSlots> SlotActive_{};
             std::size_t ActiveCount_ = 0;
             std::condition_variable_any Sleep_;
             std::jthread WatchdogThread_;
@@ -463,14 +490,13 @@ namespace lr::windows
             }
             BeforeConfiguration = std::move(*Configuration);
             Request = {Mode.MaxWidth, Mode.MaxHeight, Mode.Fps * 1000u, {}, "LanRemote", {}};
-            // 固定复用稳定的虚拟显示器 GUID，避免每次连接都生成随机 GUID 导致 Windows 设备管理器堆积无数断开态 SMKD1CE 幽灵显示器并触发 explorer 句柄膨胀。
-            static constexpr GUID PrimaryVirtualGuid{
-                0x7a3e4c10u, 0x5b21u, 0x4d8eu, {0x9au, 0x14u, 0x1au, 0x2bu, 0x3cu, 0x4du, 0x00u, 0x01u}};
-            static constexpr GUID ExtendVirtualGuid{
-                0x7a3e4c10u, 0x5b21u, 0x4d8eu, {0x9au, 0x14u, 0x1au, 0x2bu, 0x3cu, 0x4du, 0x00u, 0x02u}};
-            Request.Instance = Role == VirtualDisplayRole::PrimaryTakeover ? PrimaryVirtualGuid : ExtendVirtualGuid;
-            std::snprintf(Request.Serial, sizeof(Request.Serial), "%s",
-                Role == VirtualDisplayRole::PrimaryTakeover ? "LRVDA0001" : "LRVDA0002");
+            // 按固定槽位编号 (0=PrimaryTakeover LRVDA0001, 1~3=Extend LRVDA0002~0004) 复用稳定 GUID，
+            // 既支持同时创建多块相同/不同分辨率虚拟屏，又杜绝随机 GUID 在设备管理器堆积断开态幽灵显示器。
+            const auto SlotNum = static_cast<unsigned char>(Driver.Slot() + 1u);
+            Request.Instance = GUID{0x7a3e4c10u, 0x5b21u, 0x4d8eu,
+                {0x9au, 0x14u, 0x1au, 0x2bu, 0x3cu, 0x4du, 0x00u, SlotNum}};
+            std::snprintf(Request.Serial, sizeof(Request.Serial), "LRVDA%04u",
+                static_cast<unsigned>(SlotNum));
             // 若上次进程异常强杀导致该固定槽位残留，先幂等清理再挂载。
             (void)Ioctl(Driver.Get(), RemoveDisplay, &Request.Instance, sizeof(Request.Instance), nullptr, 0);
             bool Added = Ioctl(Driver.Get(), AddDisplay, &Request, sizeof(Request), &Target, sizeof(Target));

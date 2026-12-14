@@ -230,11 +230,60 @@ namespace lr::windows::runtime
     {
     };
 
-    /** @brief 被控端扩展虚拟屏租约。 */
+    /** @brief 被控端扩展虚拟屏租约（支持最多 3 块独立并行扩展屏共存）。 */
     struct DisplayLease
     {
-        std::unique_ptr<DisplayExtension> Extension;
-        unsigned Id = 0;
+        struct Entry
+        {
+            std::unique_ptr<DisplayExtension> Extension;
+            unsigned Id = 0;
+        };
+
+        static constexpr std::size_t MaxExtensions = 3;
+        std::vector<Entry> Entries;
+
+        [[nodiscard]] auto Empty() const noexcept -> bool
+        {
+            return Entries.empty();
+        }
+
+        [[nodiscard]] auto Full() const noexcept -> bool
+        {
+            return Entries.size() >= MaxExtensions;
+        }
+
+        [[nodiscard]] auto Find(unsigned TargetId) noexcept -> Entry*
+        {
+            for (auto& Item : Entries)
+            {
+                if (Item.Id == TargetId)
+                {
+                    return &Item;
+                }
+            }
+            return nullptr;
+        }
+
+        [[nodiscard]] auto Latest() noexcept -> Entry*
+        {
+            return Entries.empty() ? nullptr : &Entries.back();
+        }
+
+        auto PruneMissing() -> void
+        {
+            std::erase_if(Entries,
+                [](const Entry& Item) { return !Item.Extension || !Item.Extension->IsPresent(); });
+        }
+
+        auto Erase(unsigned TargetId) -> void
+        {
+            std::erase_if(Entries, [TargetId](const Entry& Item) { return Item.Id == TargetId; });
+        }
+
+        auto Clear() -> void
+        {
+            Entries.clear();
+        }
     };
 
     /** @brief 跨多轮媒体切换复用的被控端控制通道上下文。 */

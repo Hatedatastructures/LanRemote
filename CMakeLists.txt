@@ -134,6 +134,7 @@ if(LR_WINDOWS)
             Src/LanRemote/Media/HdrCapture.cpp
             Src/LanRemote/Media/HdrTonemap.cpp
             Src/LanRemote/Media/DxgiDuplicator.cpp
+            Src/LanRemote/Media/NativeDxgiPresenter.cpp
             Src/LanRemote/Media/DirectLan.cpp
             Src/LanRemote/Media/DirectLanReceive.cpp
             Src/LanRemote/Media/DirectLanCursor.cpp

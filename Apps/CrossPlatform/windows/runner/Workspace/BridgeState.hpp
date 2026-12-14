@@ -369,6 +369,11 @@ struct WorkspaceBridge::State
     std::set<unsigned> FailedEmbeddedDisplays_;
     std::uint64_t FailedEmbeddedGeneration_ = 0;
     unsigned PendingEmbeddedDisplay_ = 0;
+    unsigned ResizingEmbeddedDisplay_ = 0;
+    lr::Clock::time_point ResizingEmbeddedUntil_{};
+    std::set<unsigned> KnownVirtualDisplayIds_;
+    bool AutoSelectCreatedVirtual_ = false;
+    std::map<unsigned, lr::Clock::time_point> ResizingDetachedUntil_;
     HMONITOR CachedLocalMonitor_ = nullptr;
     unsigned CachedLocalRefresh_ = 60u;
     bool VirtualInstallerAvailable_ = workspace::FindVirtualDriverFiles().has_value();

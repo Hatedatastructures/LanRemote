@@ -44,6 +44,8 @@ namespace lr::media::detail
         const char* Factory = "openh264dec";
         /** @brief 是否走 DirectLan 直连视频通道。 */
         bool DirectVideo = false;
+        /** @brief 是否启用原生零队列 DXGI Flip-Discard 呈现器（替代 d3d11videosink）。 */
+        bool NativePresenter = false;
         /** @brief 接收端 Caps 宽度上限（0 表示未设限制）。 */
         unsigned ReceiveWidthLimit = 0;
         /** @brief 接收端 Caps 高度上限（0 表示未设限制）。 */
