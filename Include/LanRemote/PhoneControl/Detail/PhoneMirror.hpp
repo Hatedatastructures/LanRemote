@@ -42,6 +42,20 @@ namespace lr::phone::detail
         return SourceEdge > Limit ? Limit : 0;
     }
 
+    /** @brief 解码输入积压时由接收线程丢弃依赖帧并请求同步，配置与恢复帧仍保留。 */
+    [[nodiscard]] constexpr auto NeedPhoneResync(bool Independent, std::uint64_t Frames, std::uint64_t Bytes)
+        -> bool
+    {
+        return !Independent && (Frames >= 8 || Bytes >= 2u * 1024u * 1024u);
+    }
+
+    /** @brief 只跳过已有更新画面在途的过期帧，静止画面的最后一帧仍要提交。 */
+    [[nodiscard]] constexpr auto StalePhoneSample(std::uint64_t Arrival, std::uint64_t Latest,
+        std::uint64_t Now, std::uint64_t LastDisplayed) -> bool
+    {
+        return Latest > Arrival && Latest - Arrival > 24000 && Now >= LastDisplayed && Now - LastDisplayed < 40000;
+    }
+
     /** @brief 根据手机时间戳分散突发到达的帧。落后时跳过等待，空闲之后立即呈现首帧。 */
     class PhonePacer
     {

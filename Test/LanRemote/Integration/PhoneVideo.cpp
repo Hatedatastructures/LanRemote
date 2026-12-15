@@ -23,6 +23,16 @@ namespace
     static_assert(MirrorLimit(MirrorQuality::Automatic, 1584, 2048, 0) == 0);
     static_assert(MirrorLimit(MirrorQuality::HighFps, 950, 2880, 0) == 2160);
 
+    using lr::phone::detail::NeedPhoneResync;
+    using lr::phone::detail::StalePhoneSample;
+    static_assert(!NeedPhoneResync(false, 7, 8192));
+    static_assert(NeedPhoneResync(false, 8, 8192));
+    static_assert(NeedPhoneResync(false, 1, 2097152));
+    static_assert(!NeedPhoneResync(true, 9, 2097152));
+    static_assert(StalePhoneSample(10000, 45000, 50000, 40000));
+    static_assert(!StalePhoneSample(10000, 10000, 50000, 40000));
+    static_assert(!StalePhoneSample(10000, 45000, 90000, 40000));
+
     struct Display
     {
         std::atomic<unsigned> Count{0};

@@ -46,7 +46,8 @@ auto WorkspaceBridge::State::HandleWorkspaceCall(const flutter::MethodCall<works
         {
             const auto Current = Service_->Snapshot();
             RefreshDiscovery(Current);
-            Result->Success(WorkspaceSnapshot(Current));
+            // 恢复前台会主动读取快照。与事件推送使用同一接收状态，避免覆盖服务的真实开关。
+            Result->Success(WorkspaceSnapshot(WithMachineReceiver(Current)));
         }
         else if (Call.method_name() == "joinRelay")
         {
@@ -348,6 +349,7 @@ auto WorkspaceBridge::State::HandleDeviceCommand(std::string_view Action, const 
         {
             lr::phone::PhoneConnectOptions Opts;
             Opts.PhoneName = DiscoveredHint->Name;
+            Opts.DisplayName = workspace::Text(Args, "phoneDisplayName");
             Opts.Address = DiscoveredHint->Address.Ip;
             Opts.Port = DiscoveredHint->Address.Port;
             Opts.ClientFingerprint = Service_->Fingerprint();
@@ -641,7 +643,11 @@ auto WorkspaceBridge::State::MachineCommand(std::string_view Action, const works
                     Interface = ActiveNetworks.front().Address.Str();
                 }
             }
-            Request = Interface.empty() ? "STOP" : "LISTEN " + Interface;
+            if (Interface.empty())
+            {
+                throw std::runtime_error("没有可用的局域网 IPv4 接口，请检查网络连接。");
+            }
+            Request = "LISTEN " + Interface;
         }
         else
         {
@@ -721,6 +727,10 @@ auto WorkspaceBridge::State::MachineCommand(std::string_view Action, const works
     {
         throw std::runtime_error("请在本机桌面使用已获接收管理授权的 Windows 帐户操作。");
     }
+    if (*Reply == "ERR interface")
+    {
+        throw std::runtime_error("所选网卡不可用，请在设置中重新选择网络接口。");
+    }
     if (*Reply != "OK")
     {
         throw std::runtime_error("本机接收服务未接受此操作。");
@@ -731,6 +741,11 @@ auto WorkspaceBridge::State::MachineCommand(std::string_view Action, const works
         {
             Service_->Revoke(*Fingerprint);
         }
+    }
+    if (Action == "accept")
+    {
+        // 代理异步应用监听操作。即使目标状态已生效，也要把权威值重新发给请求方。
+        LastSnapshot_.reset();
     }
     static_cast<void>(PollMachineReceiver());
     return true;

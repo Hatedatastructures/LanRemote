@@ -323,6 +323,8 @@ auto WorkspaceBridge::State::WorkspaceSnapshot(const win::DesktopState& Current)
         {Value("interfaces"), Value(Interfaces)},
         {Value("interface"), Value(Selected)},
         {Value("accepting"), Value(Current.Accepting)},
+        {Value("receiverStateAvailable"), Value(!MachineAgent_ || Managed_.has_value())},
+        {Value("canManageReceiver"), Value(!MachineAgent_ || (Managed_ && Managed_->CanManage))},
         {Value("installedReception"), Value(InstalledReception_ && !MachineAgent_)},
         {Value("installedReceiverAvailable"), Value(HasInstalledReceiver_ && !MachineAgent_)},
         {Value("supportsUnattendedAccess"), Value(Receiver_ || (Managed_ && Managed_->CanManage))},

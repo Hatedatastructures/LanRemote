@@ -379,37 +379,7 @@ namespace lr::windows
     auto SessionWindow::State::HasBundledIcons()
         -> bool
     {
-        // 进程内共享字体，切换 DPI 或打开第二个会话时无需重复注册。
-        struct IconResource
-        {
-            HANDLE Font = nullptr;
-
-            IconResource()
-            {
-                const auto Entry = FindResourceW(nullptr, L"LANREMOTE_LUCIDE", MAKEINTRESOURCEW(10));
-                if (!Entry)
-                {
-                    return;
-                }
-                const auto Data = LockResource(LoadResource(nullptr, Entry));
-                const auto Size = SizeofResource(nullptr, Entry);
-                if (Data && Size)
-                {
-                    DWORD Count = 0;
-                    Font = AddFontMemResourceEx(Data, Size, nullptr, &Count);
-                }
-            }
-
-            ~IconResource()
-            {
-                if (Font)
-                {
-                    RemoveFontMemResourceEx(Font);
-                }
-            }
-        };
-        static const IconResource Resource;
-        return Resource.Font != nullptr;
+        return detail::HasSessionIcons();
     }
 
     auto SessionWindow::State::ApplyFont()

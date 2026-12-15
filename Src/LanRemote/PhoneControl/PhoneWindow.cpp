@@ -1,12 +1,10 @@
 #include "PhoneWire.hpp"
 #include "PhoneMirror.hpp"
 
-#include <windows.h>
+#include "PhoneChrome.hpp"
+
 #include <windowsx.h>
-#include <dwmapi.h>
-#include <d2d1.h>
-#include <dwrite.h>
-#include <wrl/client.h>
+#include <objbase.h>
 
 #include <algorithm>
 #include <array>
@@ -26,13 +24,13 @@ namespace lr::phone::detail
 {
     namespace
     {
-        using Microsoft::WRL::ComPtr;
+        using Action = PhoneAction;
 
         constexpr wchar_t PhoneWindowClass[] = L"LanRemote.PhoneControlWindow";
         constexpr wchar_t PhoneStageClass[] = L"LanRemote.PhoneControlStage";
 
-        constexpr int BaseTopBarH = 44;
-        constexpr int BaseDockH = 46;
+        constexpr int BaseTopBarH = PhoneChrome::Top;
+        constexpr int BaseDockH = PhoneChrome::Dock;
         constexpr UINT MsgSyncState = WM_APP + 10;
         constexpr UINT MsgForceClose = WM_APP + 11;
         constexpr UINT MsgSyncApps = WM_APP + 12;
@@ -49,103 +47,6 @@ namespace lr::phone::detail
         constexpr std::uint16_t AndroidKeySpace = 62;
         constexpr std::uint16_t AndroidKeyTab = 61;
         constexpr std::uint16_t AndroidKeyAppSwitch = 187;
-
-        enum class PillId
-        {
-            None = 0,
-            VirtualToggle,
-            AppLauncher,
-            QualityMode,
-            FpsMode,
-            AudioToggle,
-            PowerToggle,
-            DimToggle,
-            NavBack,
-            NavHome,
-            NavRecents,
-            NavVolDown,
-            NavVolUp,
-            NavPaste,
-            NavRefresh,
-        };
-
-        struct PillItem
-        {
-            PillId Id = PillId::None;
-            D2D1_RECT_F Rect{};
-            std::wstring Label;
-            bool Accent = false;
-            bool Emerald = false;
-            bool Enabled = true;
-            bool Muted = false;
-        };
-
-        struct ThemePalette
-        {
-            COLORREF CaptionRgb;
-            D2D1_COLOR_F ChromeBg;
-            D2D1_COLOR_F Divider;
-            D2D1_COLOR_F PillBg;
-            D2D1_COLOR_F PillHover;
-            D2D1_COLOR_F PillPress;
-            D2D1_COLOR_F PillBorder;
-            D2D1_COLOR_F TextPrimary;
-            D2D1_COLOR_F TextSecondary;
-            D2D1_COLOR_F AccentBg;
-            D2D1_COLOR_F AccentHover;
-            D2D1_COLOR_F EmeraldBg;
-            D2D1_COLOR_F EmeraldHover;
-            D2D1_COLOR_F DotEmerald;
-            D2D1_COLOR_F DotSky;
-            D2D1_COLOR_F DotAmber;
-            D2D1_COLOR_F ChipBg;
-        };
-
-        auto MakePalette(bool Dark)
-            -> ThemePalette
-        {
-            if (Dark)
-            {
-                return {
-                    RGB(22, 25, 34),
-                    D2D1::ColorF(0x161922),
-                    D2D1::ColorF(0x2A3040),
-                    D2D1::ColorF(0x212634),
-                    D2D1::ColorF(0x2D3447),
-                    D2D1::ColorF(0x363F56),
-                    D2D1::ColorF(0x353D52),
-                    D2D1::ColorF(0xF3F5F9),
-                    D2D1::ColorF(0x9BA6BC),
-                    D2D1::ColorF(0x2563EB),
-                    D2D1::ColorF(0x3B82F6),
-                    D2D1::ColorF(0x059669),
-                    D2D1::ColorF(0x10B981),
-                    D2D1::ColorF(0x10B981),
-                    D2D1::ColorF(0x38BDF8),
-                    D2D1::ColorF(0xF59E0B),
-                    D2D1::ColorF(0x1E2330),
-                };
-            }
-            return {
-                RGB(246, 248, 252),
-                D2D1::ColorF(0xF6F8FC),
-                D2D1::ColorF(0xE2E7F0),
-                D2D1::ColorF(0xFFFFFF),
-                D2D1::ColorF(0xEEF2F9),
-                D2D1::ColorF(0xE2E8F4),
-                D2D1::ColorF(0xD8E0EC),
-                D2D1::ColorF(0x111827),
-                D2D1::ColorF(0x526075),
-                D2D1::ColorF(0x0067C0),
-                D2D1::ColorF(0x1A78CF),
-                D2D1::ColorF(0x0F7B58),
-                D2D1::ColorF(0x15946B),
-                D2D1::ColorF(0x10B981),
-                D2D1::ColorF(0x0284C7),
-                D2D1::ColorF(0xD97706),
-                D2D1::ColorF(0xEBEEF5),
-            };
-        }
 
         auto ReadClipboardUtf8(HWND Owner)
             -> std::string
@@ -199,19 +100,6 @@ namespace lr::phone::detail
             }
         }
 
-        auto FormatFixed1(double Val)
-            -> std::wstring
-        {
-            wchar_t Buf[32]{};
-            std::swprintf(Buf, std::size(Buf), L"%.1f", Val);
-            return Buf;
-        }
-
-        auto PtInRectF(const D2D1_RECT_F& Rc, float X, float Y)
-            -> bool
-        {
-            return X >= Rc.left && X <= Rc.right && Y >= Rc.top && Y <= Rc.bottom;
-        }
     } // namespace
 
     class PhoneWindow : public std::enable_shared_from_this<PhoneWindow>
@@ -326,19 +214,14 @@ namespace lr::phone::detail
         {
             (void)CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
             RegisterClasses();
-            D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, D2dFactory_.GetAddressOf());
-            DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-                reinterpret_cast<IUnknown**>(DwriteFactory_.GetAddressOf()));
-
-            const DWORD Style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
-            RECT InitRc{0, 0, 480, 860};
-            AdjustWindowRectEx(&InitRc, Style, FALSE, 0);
-            HWND Wnd = CreateWindowExW(0, PhoneWindowClass, Title_.c_str(), Style,
-                CW_USEDEFAULT, CW_USEDEFAULT, InitRc.right - InitRc.left, InitRc.bottom - InitRc.top,
+            const DWORD Style = (WS_OVERLAPPEDWINDOW & ~WS_SYSMENU) | WS_CLIPCHILDREN;
+            const std::wstring Caption = L"LanRemote 手机远控 · " + Title_;
+            HWND Wnd = CreateWindowExW(0, PhoneWindowClass, Caption.c_str(), Style,
+                CW_USEDEFAULT, CW_USEDEFAULT, 480, 860,
                 nullptr, nullptr, GetModuleHandleW(nullptr), this);
             if (Wnd)
             {
-                ApplyWin11Chrome(Wnd);
+                Chrome_.Invoke = [this, Wnd](Action Id) { Trigger(Wnd, Id); };
                 AppDrawer_ = CreatePhoneAppDrawer(Wnd, DarkTheme_, [this](std::string Comp)
                 {
                     if (Callbacks_.OnLaunchApp) Callbacks_.OnLaunchApp(std::move(Comp));
@@ -354,15 +237,12 @@ namespace lr::phone::detail
             ReadyCv.notify_all();
 
             MSG Msg{};
-            while (GetMessageW(&Msg, nullptr, 0, 0) > 0)
+            while (Wnd && GetMessageW(&Msg, nullptr, 0, 0) > 0)
             {
                 TranslateMessage(&Msg);
                 DispatchMessageW(&Msg);
             }
             AppDrawer_.reset();
-            ReleaseD2d();
-            DwriteFactory_.Reset();
-            D2dFactory_.Reset();
             Window_.store(nullptr, std::memory_order_release);
             RenderHwnd_.store(nullptr, std::memory_order_release);
             CoUninitialize();
@@ -370,83 +250,6 @@ namespace lr::phone::detail
             {
                 Callbacks_.OnClosed();
             }
-        }
-
-        auto ApplyWin11Chrome(HWND Wnd)
-            -> void
-        {
-            Dpi_ = GetDpiForWindow(Wnd);
-            if (Dpi_ == 0) Dpi_ = 96;
-            const auto Pal = MakePalette(DarkTheme_);
-            const BOOL DarkAttr = DarkTheme_ ? TRUE : FALSE;
-            (void)DwmSetWindowAttribute(Wnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &DarkAttr, sizeof(DarkAttr));
-            const DWORD CornerPref = 2 /* DWMWCP_ROUND */;
-            (void)DwmSetWindowAttribute(Wnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &CornerPref, sizeof(CornerPref));
-            COLORREF Caption = Pal.CaptionRgb;
-            (void)DwmSetWindowAttribute(Wnd, 35 /* DWMWA_CAPTION_COLOR */, &Caption, sizeof(Caption));
-            const COLORREF TextCol = DarkTheme_ ? RGB(243, 245, 249) : RGB(17, 24, 39);
-            (void)DwmSetWindowAttribute(Wnd, 36 /* DWMWA_TEXT_COLOR */, &TextCol, sizeof(TextCol));
-            CreateTextFormats();
-        }
-
-        auto CreateTextFormats()
-            -> void
-        {
-            TextMain_.Reset();
-            TextPill_.Reset();
-            TextMono_.Reset();
-            if (!DwriteFactory_) return;
-            (void)DwriteFactory_->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.5f, L"zh-CN", TextMain_.GetAddressOf());
-            (void)DwriteFactory_->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_MEDIUM,
-                DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0f, L"zh-CN", TextPill_.GetAddressOf());
-            (void)DwriteFactory_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
-                DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0f, L"en-US", TextMono_.GetAddressOf());
-            if (TextMain_)
-            {
-                TextMain_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                TextMain_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-            }
-            if (TextPill_)
-            {
-                TextPill_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-                TextPill_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                TextPill_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-            }
-            if (TextMono_)
-            {
-                TextMono_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                TextMono_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-            }
-        }
-
-        auto EnsureD2d(HWND Hwnd)
-            -> bool
-        {
-            if (RenderTarget_) return true;
-            if (!D2dFactory_) return false;
-            RECT Rc{};
-            GetClientRect(Hwnd, &Rc);
-            const auto Size = D2D1::SizeU(
-                static_cast<UINT32>(std::max<LONG>(1, Rc.right - Rc.left)),
-                static_cast<UINT32>(std::max<LONG>(1, Rc.bottom - Rc.top)));
-            auto Props = D2D1::RenderTargetProperties();
-            Props.dpiX = static_cast<float>(Dpi_);
-            Props.dpiY = static_cast<float>(Dpi_);
-            const HRESULT Hr = D2dFactory_->CreateHwndRenderTarget(
-                Props, D2D1::HwndRenderTargetProperties(Hwnd, Size, D2D1_PRESENT_OPTIONS_IMMEDIATELY),
-                RenderTarget_.GetAddressOf());
-            if (FAILED(Hr)) return false;
-            RenderTarget_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
-            RenderTarget_->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), Brush_.GetAddressOf());
-            return true;
-        }
-
-        auto ReleaseD2d()
-            -> void
-        {
-            Brush_.Reset();
-            RenderTarget_.Reset();
         }
 
         auto PassThroughRendererInput()
@@ -481,8 +284,8 @@ namespace lr::phone::detail
         {
             RECT Rc{};
             GetClientRect(Parent, &Rc);
-            const int W = std::max(320, static_cast<int>(Rc.right));
-            const int H = std::max(260, static_cast<int>(Rc.bottom));
+            const int W = std::max(1, static_cast<int>(Rc.right));
+            const int H = std::max(1, static_cast<int>(Rc.bottom));
             const int TopH = ScalePx(BaseTopBarH);
             const int DockH = ScalePx(BaseDockH);
             const int StageH = std::max(120, H - TopH - DockH);
@@ -490,290 +293,13 @@ namespace lr::phone::detail
             {
                 MoveWindow(Stage_, 0, TopH, W, StageH, TRUE);
             }
-            if (RenderTarget_)
-            {
-                RenderTarget_->Resize(D2D1::SizeU(static_cast<UINT32>(W), static_cast<UINT32>(H)));
-            }
-            RebuildPills(static_cast<float>(W) * 96.0f / static_cast<float>(Dpi_),
-                static_cast<float>(H) * 96.0f / static_cast<float>(Dpi_));
+            Chrome_.Layout(W, H);
             if (Callbacks_.OnExpose)
             {
                 Callbacks_.OnExpose();
             }
             PassThroughRendererInput();
             InvalidateRect(Parent, nullptr, FALSE);
-        }
-
-        auto RebuildPills(float DipW, float DipH)
-            -> void
-        {
-            Pills_.clear();
-            const float TopMid = BaseTopBarH * 0.5f;
-            const float PillH = 28.0f;
-            const float TopY = TopMid - PillH * 0.5f;
-            float RightX = DipW - 12.0f;
-
-            // Top-right pills (right to left)
-            const auto AddTopRight = [&](PillId Id, std::wstring Label, float Width, bool Accent, bool Emerald,
-                bool Enabled, bool Muted = false)
-            {
-                const float Left = RightX - Width;
-                Pills_.push_back({Id, D2D1::RectF(Left, TopY, RightX, TopY + PillH),
-                    std::move(Label), Accent, Emerald, Enabled, Muted});
-                RightX = Left - 7.0f;
-            };
-
-            const std::wstring AudioLabel = Telemetry_.AudioEnabled ? L"声音" : L"静音";
-            const float AudioWidth = DipW < 410.0f ? 42.0f : 48.0f;
-
-            if (Telemetry_.VirtualDisplayActive)
-            {
-                AddTopRight(PillId::VirtualToggle, L"回主屏", 64.0f, false, true, Telemetry_.Connected);
-
-                AddTopRight(PillId::AudioToggle, AudioLabel, AudioWidth, false, false,
-                    Telemetry_.Connected, !Telemetry_.AudioEnabled);
-
-                const std::wstring FpsLabel = std::to_wstring(Telemetry_.TargetFpsSetting) + L" Hz";
-                AddTopRight(PillId::FpsMode, FpsLabel, 58.0f, false, false, Telemetry_.Connected);
-
-                const wchar_t* PresetName = FlexCustomSize_ ? L"自适应"
-                    : (VirtualPreset_ == 1 ? L"2K横"
-                        : (VirtualPreset_ == 2 ? L"竖屏" : L"1080p横"));
-                AddTopRight(PillId::QualityMode, PresetName, 64.0f, false, false, Telemetry_.Connected);
-
-                AddTopRight(PillId::AppLauncher, L"应用", 52.0f, true, false, Telemetry_.Connected);
-            }
-            else
-            {
-                const bool Compact = DipW < (Telemetry_.CanDim ? 520.0f : 435.0f);
-                const std::wstring PowerLabel = Telemetry_.ScreenOff ? (Compact ? L"点亮" : L"点亮手机")
-                    : (Compact ? L"息屏" : L"息屏控制");
-                AddTopRight(PillId::PowerToggle, PowerLabel, Compact ? 42.0f : 82.0f,
-                    !Telemetry_.ScreenOff, Telemetry_.ScreenOff, Telemetry_.Connected && Telemetry_.CanScreenOff);
-                if (Telemetry_.CanDim)
-                {
-                    const auto DimLabel = Telemetry_.Dim ? (Compact ? L"恢复" : L"恢复亮度")
-                        : (Compact ? L"暗屏" : L"暗屏高刷");
-                    AddTopRight(PillId::DimToggle, DimLabel, Compact ? 42.0f : 78.0f,
-                        Telemetry_.Dim, false, Telemetry_.Connected);
-                }
-
-                AddTopRight(PillId::AudioToggle, AudioLabel, AudioWidth, false, false,
-                    Telemetry_.Connected, !Telemetry_.AudioEnabled);
-
-                const bool ShowRate = Compact && Telemetry_.ScreenOff && Telemetry_.PresentFps >= 0;
-                const std::wstring FpsLabel = ShowRate
-                    ? std::to_wstring(static_cast<int>(Telemetry_.PresentFps + 0.5)) + L"帧"
-                    : std::to_wstring(Telemetry_.TargetFpsSetting) + (Compact ? L"" : L" Hz");
-                AddTopRight(PillId::FpsMode, FpsLabel, Compact ? 36.0f : 58.0f, false, false, Telemetry_.Connected);
-
-                const bool Automatic = Quality_ == MirrorQuality::Automatic;
-                const bool HighFps = Quality_ == MirrorQuality::HighFps;
-                const auto ReceivedEdge = std::max(Telemetry_.VideoWidth, Telemetry_.VideoHeight);
-                const bool Limited = Telemetry_.MirrorSourceEdge > ReceivedEdge + 7 && !HighFps && !Automatic;
-                const auto QualityLabel = Automatic ? L"自动" :
-                    (HighFps ? (Compact ? L"2K" : L"2K高帧") : (Limited ? L"降载" : L"原画"));
-                AddTopRight(PillId::QualityMode, QualityLabel, Compact ? 40.0f : (HighFps ? 60.0f : 48.0f),
-                    Automatic, false, Telemetry_.Connected);
-
-                AddTopRight(PillId::VirtualToggle, L"虚拟屏", Compact ? 52.0f : 62.0f, false, false, Telemetry_.Connected);
-            }
-            TopStatusRightLimit_ = RightX - 6.0f;
-
-            // Bottom dock pills (centered sleek dock)
-            struct DockSpec { PillId Id; const wchar_t* Label; float W; };
-            const std::array<DockSpec, 7> Specs{{
-                {PillId::NavBack, L"‹ 返回", 64.0f},
-                {PillId::NavHome, L"⌂ 主页", 64.0f},
-                {PillId::NavRecents, L"▢ 任务", 64.0f},
-                {PillId::NavVolDown, L"音 －", 54.0f},
-                {PillId::NavVolUp, L"音 ＋", 54.0f},
-                {PillId::NavPaste, L"粘贴", 52.0f},
-                {PillId::NavRefresh, L"刷新", 52.0f},
-            }};
-            constexpr float Gap = 7.0f;
-            float TotalW = 0.0f;
-            for (const auto& S : Specs) TotalW += S.W;
-            TotalW += Gap * static_cast<float>(Specs.size() - 1);
-            const float Scale = TotalW > (DipW - 20.0f) ? (DipW - 20.0f) / TotalW : 1.0f;
-            float CurX = std::max(10.0f, (DipW - TotalW * Scale) * 0.5f);
-            const float DockTop = DipH - BaseDockH + (BaseDockH - 30.0f) * 0.5f;
-            for (const auto& S : Specs)
-            {
-                const float W = S.W * Scale;
-                Pills_.push_back({S.Id, D2D1::RectF(CurX, DockTop, CurX + W, DockTop + 30.0f),
-                    S.Label, false, false, Telemetry_.Connected});
-                CurX += W + Gap * Scale;
-            }
-        }
-
-        auto PaintChrome(HWND Hwnd)
-            -> void
-        {
-            PAINTSTRUCT Ps{};
-            BeginPaint(Hwnd, &Ps);
-            if (!EnsureD2d(Hwnd))
-            {
-                EndPaint(Hwnd, &Ps);
-                return;
-            }
-            const auto Pal = MakePalette(DarkTheme_);
-            const auto Size = RenderTarget_->GetSize();
-            const float DipW = Size.width;
-            const float DipH = Size.height;
-            RebuildPills(DipW, DipH);
-
-            RenderTarget_->BeginDraw();
-            // Top bar background
-            Brush_->SetColor(Pal.ChromeBg);
-            RenderTarget_->FillRectangle(D2D1::RectF(0, 0, DipW, static_cast<float>(BaseTopBarH)), Brush_.Get());
-            // Bottom dock background
-            RenderTarget_->FillRectangle(D2D1::RectF(0, DipH - BaseDockH, DipW, DipH), Brush_.Get());
-            // Subtle hairline dividers
-            Brush_->SetColor(Pal.Divider);
-            RenderTarget_->FillRectangle(D2D1::RectF(0, BaseTopBarH - 1.0f, DipW, static_cast<float>(BaseTopBarH)),
-                Brush_.Get());
-            RenderTarget_->FillRectangle(D2D1::RectF(0, DipH - BaseDockH, DipW, DipH - BaseDockH + 1.0f),
-                Brush_.Get());
-
-            // Top-left status dot + telemetry summary
-            const float DotX = 18.0f;
-            const float DotY = BaseTopBarH * 0.5f;
-            const auto DotCol = !Telemetry_.Connected ? Pal.DotAmber
-                : (Telemetry_.VirtualDisplayActive
-                    ? D2D1::ColorF(0.51f, 0.55f, 0.97f, 1.0f)
-                    : (Telemetry_.ScreenOff ? Pal.DotEmerald : Pal.DotSky));
-            Brush_->SetColor(D2D1::ColorF(DotCol.r, DotCol.g, DotCol.b, 0.24f));
-            RenderTarget_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(DotX, DotY), 7.5f, 7.5f), Brush_.Get());
-            Brush_->SetColor(DotCol);
-            RenderTarget_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(DotX, DotY), 4.0f, 4.0f), Brush_.Get());
-
-            const float TextLeft = 32.0f;
-            const float TextRight = std::max(TextLeft, TopStatusRightLimit_);
-            if (Telemetry_.Connected && Telemetry_.VideoWidth >= 64)
-            {
-                std::wstring MainText = Telemetry_.VirtualDisplayActive
-                    ? L"独立虚拟屏"
-                    : (Telemetry_.ScreenOff ? L"真息屏" : (Telemetry_.Dim ? L"暗屏中" : L"亮屏中"));
-                std::wstring Meta;
-                const float AvailW = TextRight - TextLeft;
-                if (AvailW >= 340.0f)
-                {
-                    Meta = std::wstring(L" · ")
-                        + std::to_wstring(Telemetry_.VideoWidth) + L"×" +
-                        std::to_wstring(Telemetry_.VideoHeight);
-                }
-                if (Telemetry_.Fps >= 0.5)
-                {
-                    const bool NativePresent = Telemetry_.PresentFps >= 0;
-                    const double Rate = NativePresent ? Telemetry_.PresentFps : Telemetry_.Fps;
-                    Meta += NativePresent ? L" · 呈现 " : L" · 收 ";
-                    Meta += std::to_wstring(static_cast<int>(Rate + 0.5)) + L" fps";
-                }
-                if (AvailW >= 220.0f && Telemetry_.BitrateMbps >= 0.1)
-                {
-                    Meta += L" · " + FormatFixed1(Telemetry_.BitrateMbps) + L" Mbps";
-                }
-                if (Telemetry_.RttMs > 0)
-                {
-                    Meta += L" · RTT " + std::to_wstring(Telemetry_.RttMs) + L" ms";
-                }
-                if (Telemetry_.UsbFastPath && AvailW >= 165.0f)
-                {
-                    Meta += L" · USB";
-                }
-                if (AvailW >= 390.0f)
-                {
-                    Meta += Telemetry_.IsHevc ? L" · HEVC" : L" · H.264";
-                }
-
-                const std::wstring Full = MainText + Meta;
-                if (TextMain_)
-                {
-                    Brush_->SetColor(Pal.TextPrimary);
-                    RenderTarget_->DrawTextW(Full.c_str(), static_cast<UINT32>(Full.size()), TextMain_.Get(),
-                        D2D1::RectF(TextLeft, 0.0f, TextRight, static_cast<float>(BaseTopBarH)),
-                        Brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                }
-            }
-            else if (TextMain_)
-            {
-                const std::wstring Msg = Telemetry_.StatusText.empty() ? L"正在连接手机…" : Telemetry_.StatusText;
-                Brush_->SetColor(Pal.TextSecondary);
-                RenderTarget_->DrawTextW(Msg.c_str(), static_cast<UINT32>(Msg.size()), TextMain_.Get(),
-                    D2D1::RectF(TextLeft, 0.0f, TextRight, static_cast<float>(BaseTopBarH)),
-                    Brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            }
-
-            // Draw all modern Fluent rounded pills
-            for (const auto& Pill : Pills_)
-            {
-                const bool Hovered = Pill.Enabled && Pill.Id == HoveredPill_;
-                const bool Pressed = Pill.Enabled && Pill.Id == PressedPill_;
-                const auto Rounded = D2D1::RoundedRect(Pill.Rect, 7.0f, 7.0f);
-
-                D2D1_COLOR_F Fill = Pal.PillBg;
-                D2D1_COLOR_F TextCol = Pal.TextPrimary;
-                bool DrawBorder = true;
-                if (Pill.Emerald && Pill.Enabled)
-                {
-                    Fill = Pressed ? Pal.EmeraldBg : (Hovered ? Pal.EmeraldHover : Pal.EmeraldBg);
-                    TextCol = D2D1::ColorF(D2D1::ColorF::White);
-                    DrawBorder = false;
-                }
-                else if (Pill.Accent && Pill.Enabled)
-                {
-                    Fill = Pressed ? Pal.AccentBg : (Hovered ? Pal.AccentHover : Pal.AccentBg);
-                    TextCol = D2D1::ColorF(D2D1::ColorF::White);
-                    DrawBorder = false;
-                }
-                else
-                {
-                    Fill = Pressed ? Pal.PillPress : (Hovered ? Pal.PillHover : Pal.PillBg);
-                    TextCol = (Pill.Enabled && !Pill.Muted) ? Pal.TextPrimary : Pal.TextSecondary;
-                }
-                if (!Pill.Enabled)
-                {
-                    Fill.a = 0.55f;
-                    TextCol.a = 0.55f;
-                }
-
-                Brush_->SetColor(Fill);
-                RenderTarget_->FillRoundedRectangle(Rounded, Brush_.Get());
-                if (DrawBorder)
-                {
-                    Brush_->SetColor(Pal.PillBorder);
-                    RenderTarget_->DrawRoundedRectangle(Rounded, Brush_.Get(), 1.0f);
-                }
-                if (TextPill_)
-                {
-                    Brush_->SetColor(TextCol);
-                    RenderTarget_->DrawTextW(Pill.Label.c_str(), static_cast<UINT32>(Pill.Label.size()),
-                        TextPill_.Get(), Pill.Rect, Brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                }
-            }
-
-            const HRESULT Hr = RenderTarget_->EndDraw();
-            if (Hr == D2DERR_RECREATE_TARGET)
-            {
-                ReleaseD2d();
-            }
-            EndPaint(Hwnd, &Ps);
-        }
-
-        auto HitTestPill(int ClientX, int ClientY) const
-            -> PillId
-        {
-            const float DipX = static_cast<float>(ClientX) * 96.0f / static_cast<float>(Dpi_);
-            const float DipY = static_cast<float>(ClientY) * 96.0f / static_cast<float>(Dpi_);
-            for (const auto& Pill : Pills_)
-            {
-                if (Pill.Enabled && PtInRectF(Pill.Rect, DipX, DipY))
-                {
-                    return Pill.Id;
-                }
-            }
-            return PillId::None;
         }
 
         auto CurrentVirtualPresetSpec() const
@@ -784,7 +310,7 @@ namespace lr::phone::detail
             return {1920u, 1080u, 280u};                          // 1080p 桌面横屏 (16:9 120fps)
         }
 
-        auto ToggleAppDrawer(HWND Hwnd)
+        auto ToggleAppDrawer()
             -> void
         {
             if (!AppDrawer_) return;
@@ -797,26 +323,29 @@ namespace lr::phone::detail
             {
                 Callbacks_.OnRequestApps();
             }
-            POINT Anchor{ScalePx(360), ScalePx(BaseTopBarH)};
-            for (const auto& P : Pills_)
-            {
-                if (P.Id == PillId::AppLauncher)
-                {
-                    Anchor.x = ScalePx(static_cast<int>(P.Rect.right));
-                    Anchor.y = ScalePx(static_cast<int>(P.Rect.bottom));
-                    break;
-                }
-            }
-            ClientToScreen(Hwnd, &Anchor);
+            const auto Anchor = Chrome_.Anchor();
             ShowPhoneAppDrawer(AppDrawer_.get(), Anchor.x, Anchor.y, Dpi_);
         }
 
-        auto TriggerPill(HWND Hwnd, PillId Id)
+        auto Trigger(HWND Hwnd, Action Id)
             -> void
         {
             switch (Id)
             {
-            case PillId::VirtualToggle:
+            case Action::Control:
+                HidePhoneAppDrawer(AppDrawer_.get());
+                Chrome_.ToggleMenu(Quality_, FlexCustomSize_ ? -1 : VirtualPreset_);
+                break;
+            case Action::Close:
+                PostMessageW(Hwnd, WM_CLOSE, 0, 0);
+                break;
+            case Action::Minimize:
+                ShowWindow(Hwnd, SW_MINIMIZE);
+                break;
+            case Action::Maximize:
+                ShowWindow(Hwnd, IsZoomed(Hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+                break;
+            case Action::Virtual:
                 HidePhoneAppDrawer(AppDrawer_.get());
                 FlexCustomSize_ = false;
                 LastDispatchedFlexW_ = 0;
@@ -835,54 +364,69 @@ namespace lr::phone::detail
                     }
                 }
                 break;
-            case PillId::AppLauncher:
-                ToggleAppDrawer(Hwnd);
+            case Action::Apps:
+                ToggleAppDrawer();
                 break;
-            case PillId::DimToggle:
-                if (Telemetry_.CanDim && Callbacks_.OnToggleDim)
+            case Action::Dim:
+                if (Telemetry_.CanDim && !Telemetry_.Dim && Callbacks_.OnToggleDim)
                 {
-                    Callbacks_.OnToggleDim(!Telemetry_.Dim);
+                    // 手机端先设置临时亮度再点亮面板，避免先发亮屏命令造成闪亮。
+                    Callbacks_.OnToggleDim(true);
                 }
                 break;
-            case PillId::PowerToggle:
-                if (Callbacks_.OnTogglePower) Callbacks_.OnTogglePower(Telemetry_.ScreenOff);
+            case Action::Normal:
+                if (Telemetry_.ScreenOff && Callbacks_.OnTogglePower)
+                {
+                    Callbacks_.OnTogglePower(true);
+                }
+                else if (Telemetry_.Dim && Callbacks_.OnToggleDim)
+                {
+                    Callbacks_.OnToggleDim(false);
+                }
                 break;
-            case PillId::AudioToggle:
+            case Action::Off:
+                if (Telemetry_.CanScreenOff && !Telemetry_.ScreenOff && Callbacks_.OnTogglePower)
+                {
+                    Callbacks_.OnTogglePower(false);
+                }
+                break;
+            case Action::Audio:
                 Telemetry_.AudioEnabled = !Telemetry_.AudioEnabled;
                 if (Callbacks_.OnToggleAudio) Callbacks_.OnToggleAudio(Telemetry_.AudioEnabled);
                 InvalidateRect(Hwnd, nullptr, FALSE);
                 break;
-            case PillId::QualityMode:
-                if (Telemetry_.VirtualDisplayActive)
+            case Action::Landscape:
+            case Action::Wide:
+            case Action::Portrait:
+                if (Telemetry_.VirtualDisplayActive && Callbacks_.OnVirtualDisplay)
                 {
-                    if (Callbacks_.OnVirtualDisplay)
-                    {
-                        VirtualPreset_ = static_cast<std::uint8_t>((VirtualPreset_ + 1u) % 3u);
-                        FlexCustomSize_ = false;
-                        LastDispatchedFlexW_ = 0;
-                        LastDispatchedFlexH_ = 0;
-                        AllowVirtualAutoFit_ = true;
-                        FittedOnce_ = false;
-                        const auto [W, H, Dpi] = CurrentVirtualPresetSpec();
-                        Callbacks_.OnVirtualDisplay(W, H, Dpi, Telemetry_.TargetFpsSetting, 36000u);
-                        InvalidateRect(Hwnd, nullptr, FALSE);
-                    }
-                }
-                else if (Callbacks_.OnStreamConfig)
-                {
-                    Quality_ = Quality_ == MirrorQuality::Automatic ? MirrorQuality::Native :
-                        (Quality_ == MirrorQuality::Native ? MirrorQuality::HighFps : MirrorQuality::Automatic);
-                    ApplyMirrorQuality(Hwnd, false);
-                    InvalidateRect(Hwnd, nullptr, FALSE);
+                    VirtualPreset_ = Id == Action::Wide ? 1 : Id == Action::Portrait ? 2 : 0;
+                    FlexCustomSize_ = false;
+                    LastDispatchedFlexW_ = 0;
+                    LastDispatchedFlexH_ = 0;
+                    AllowVirtualAutoFit_ = true;
+                    FittedOnce_ = false;
+                    const auto [W, H, Dpi] = CurrentVirtualPresetSpec();
+                    Callbacks_.OnVirtualDisplay(W, H, Dpi, Telemetry_.TargetFpsSetting, 36000u);
                 }
                 break;
-            case PillId::FpsMode:
+            case Action::Auto:
+            case Action::Native:
+            case Action::High:
+                if (!Telemetry_.VirtualDisplayActive)
+                {
+                    Quality_ = Id == Action::Auto ? MirrorQuality::Automatic :
+                        Id == Action::Native ? MirrorQuality::Native : MirrorQuality::HighFps;
+                    ApplyMirrorQuality(Hwnd, Id == Action::Native);
+                }
+                break;
+            case Action::Fps60:
+            case Action::Fps90:
+            case Action::Fps120:
+            case Action::Fps144:
             {
-                std::uint8_t NextFps = 144;
-                if (Telemetry_.TargetFpsSetting >= 144) NextFps = 120;
-                else if (Telemetry_.TargetFpsSetting >= 120) NextFps = 90;
-                else if (Telemetry_.TargetFpsSetting >= 90) NextFps = 60;
-                else NextFps = 144;
+                const std::uint8_t NextFps = Id == Action::Fps60 ? 60 : Id == Action::Fps90 ? 90 :
+                    Id == Action::Fps120 ? 120 : 144;
                 Telemetry_.TargetFpsSetting = NextFps;
                 if (Telemetry_.VirtualDisplayActive && Callbacks_.OnVirtualDisplay)
                 {
@@ -910,30 +454,30 @@ namespace lr::phone::detail
                 InvalidateRect(Hwnd, nullptr, FALSE);
                 break;
             }
-            case PillId::NavBack:
+            case Action::Back:
                 if (Callbacks_.OnKey) Callbacks_.OnKey(AndroidKeyBack, 2, 0);
                 break;
-            case PillId::NavHome:
+            case Action::Home:
                 if (Telemetry_.VirtualDisplayActive)
                 {
                     // 独立虚拟屏下按「主页」直接弹出应用启动器，避免无副屏桌面的黑屏困惑
-                    ToggleAppDrawer(Hwnd);
+                    ToggleAppDrawer();
                 }
                 else if (Callbacks_.OnKey)
                 {
                     Callbacks_.OnKey(AndroidKeyHome, 2, 0);
                 }
                 break;
-            case PillId::NavRecents:
+            case Action::Recents:
                 if (Callbacks_.OnKey) Callbacks_.OnKey(AndroidKeyAppSwitch, 2, 0);
                 break;
-            case PillId::NavVolDown:
+            case Action::Down:
                 if (Callbacks_.OnKey) Callbacks_.OnKey(AndroidKeyVolDown, 2, 0);
                 break;
-            case PillId::NavVolUp:
+            case Action::Up:
                 if (Callbacks_.OnKey) Callbacks_.OnKey(AndroidKeyVolUp, 2, 0);
                 break;
-            case PillId::NavPaste:
+            case Action::Paste:
                 if (Callbacks_.OnPasteText)
                 {
                     if (auto Text = ReadClipboardUtf8(Hwnd); !Text.empty())
@@ -942,7 +486,7 @@ namespace lr::phone::detail
                     }
                 }
                 break;
-            case PillId::NavRefresh:
+            case Action::Refresh:
                 if (Callbacks_.OnRequestKeyframe) Callbacks_.OnRequestKeyframe();
                 break;
             default:
@@ -950,19 +494,10 @@ namespace lr::phone::detail
             }
         }
 
-        auto ComputeChromeOverhead(HWND Parent) const
+        auto ComputeChromeOverhead() const
             -> std::pair<int, int>
         {
-            const DWORD Style = static_cast<DWORD>(GetWindowLongPtrW(Parent, GWL_STYLE));
-            const DWORD ExStyle = static_cast<DWORD>(GetWindowLongPtrW(Parent, GWL_EXSTYLE));
-            RECT Frame{0, 0, 100, 100};
-            if (!AdjustWindowRectExForDpi(&Frame, Style, FALSE, ExStyle, Dpi_))
-            {
-                AdjustWindowRectEx(&Frame, Style, FALSE, ExStyle);
-            }
-            const int NcW = (Frame.right - Frame.left) - 100;
-            const int NcH = (Frame.bottom - Frame.top) - 100;
-            return {NcW, NcH + ScalePx(BaseTopBarH) + ScalePx(BaseDockH)};
+            return {0, ScalePx(BaseTopBarH) + ScalePx(BaseDockH)};
         }
 
         auto DispatchFlexResize(HWND Hwnd)
@@ -1054,7 +589,7 @@ namespace lr::phone::detail
                 SystemParametersInfoW(SPI_GETWORKAREA, 0, &Work, 0);
             }
 
-            const auto [ExtraW, ExtraH] = ComputeChromeOverhead(Parent);
+            const auto [ExtraW, ExtraH] = ComputeChromeOverhead();
             const int WorkW = std::max(480, static_cast<int>(Work.right - Work.left));
             const int WorkH = std::max(480, static_cast<int>(Work.bottom - Work.top));
             const int MaxStageW = std::max(260, static_cast<int>(WorkW * 0.86) - ExtraW);
@@ -1097,12 +632,12 @@ namespace lr::phone::detail
             SuppressFlexResize_ = false;
         }
 
-        auto SnapSizingRect(HWND Parent, WPARAM Edge, RECT* Rc) const
+        auto SnapSizingRect(WPARAM Edge, RECT* Rc) const
             -> void
         {
             if (!Rc || Telemetry_.VideoWidth < 64 || Telemetry_.VideoHeight < 64) return;
             const double Aspect = static_cast<double>(Telemetry_.VideoWidth) / static_cast<double>(Telemetry_.VideoHeight);
-            const auto [ExtraW, ExtraH] = ComputeChromeOverhead(Parent);
+            const auto [ExtraW, ExtraH] = ComputeChromeOverhead();
             const int MinStageW = ScalePx(280);
             const int MinStageH = ScalePx(220);
 
@@ -1186,6 +721,21 @@ namespace lr::phone::detail
             if (!Self) return DefWindowProcW(Hwnd, Msg, WParam, LParam);
             switch (Msg)
             {
+            case WM_NCHITTEST:
+            {
+                const auto Hit = Self->Chrome_.FrameHit({GET_X_LPARAM(LParam), GET_Y_LPARAM(LParam)});
+                return Hit == HTCLIENT ? HTCLIENT : HTTRANSPARENT;
+            }
+            case WM_RBUTTONDOWN:
+            case WM_MBUTTONDOWN:
+                if (Self->Chrome_.Visible())
+                {
+                    Self->Chrome_.Hide();
+                    Self->SkipButtonUp_ = Msg == WM_RBUTTONDOWN ? WM_RBUTTONUP : WM_MBUTTONUP;
+                    return 0;
+                }
+                Self->SkipButtonUp_ = 0;
+                break;
             case WM_PARENTNOTIFY:
                 if (LOWORD(WParam) == WM_CREATE && LParam != 0)
                 {
@@ -1193,6 +743,11 @@ namespace lr::phone::detail
                 }
                 return 0;
             case WM_LBUTTONDOWN:
+                if (Self->Chrome_.Visible())
+                {
+                    Self->Chrome_.Hide();
+                    return 0;
+                }
                 SetFocus(GetParent(Hwnd));
                 SetCapture(Hwnd);
                 Self->PointerDown_ = true;
@@ -1222,12 +777,14 @@ namespace lr::phone::detail
                 }
                 return 0;
             case WM_RBUTTONUP:
-                if (Self->Callbacks_.OnKey) Self->Callbacks_.OnKey(AndroidKeyBack, 2, 0);
-                return 0;
             case WM_MBUTTONUP:
-                if (Self->Callbacks_.OnKey) Self->Callbacks_.OnKey(AndroidKeyHome, 2, 0);
+                if (std::exchange(Self->SkipButtonUp_, 0u) != Msg && Self->Callbacks_.OnKey)
+                {
+                    Self->Callbacks_.OnKey(Msg == WM_RBUTTONUP ? AndroidKeyBack : AndroidKeyHome, 2, 0);
+                }
                 return 0;
             case WM_MOUSEWHEEL:
+                if (Self->Chrome_.Visible()) return 0;
                 if (Self->Callbacks_.OnScroll)
                 {
                     POINT Pt{GET_X_LPARAM(LParam), GET_Y_LPARAM(LParam)};
@@ -1262,14 +819,51 @@ namespace lr::phone::detail
             if (!Self) return DefWindowProcW(Hwnd, Msg, WParam, LParam);
             switch (Msg)
             {
+            case WM_COMMAND:
+                if (LParam || HIWORD(WParam)) break;
+                if (LOWORD(WParam) == static_cast<WORD>(Action::Control))
+                {
+                    Self->Trigger(Hwnd, Action::Control);
+                    return Self->Chrome_.Visible();
+                }
+                return Self->Chrome_.MenuCommand(static_cast<Action>(LOWORD(WParam)));
+            case WM_NCCALCSIZE:
+            {
+                auto* Area = WParam ? &reinterpret_cast<NCCALCSIZE_PARAMS*>(LParam)->rgrc[0]
+                                    : reinterpret_cast<RECT*>(LParam);
+                MONITORINFO Monitor{sizeof(Monitor)};
+                RECT Work{};
+                if (IsZoomed(Hwnd) && GetMonitorInfoW(MonitorFromRect(Area, MONITOR_DEFAULTTONEAREST), &Monitor)
+                    && IntersectRect(&Work, Area, &Monitor.rcWork))
+                {
+                    *Area = Work;
+                }
+                return 0;
+            }
+            case WM_NCHITTEST:
+                return Self->Chrome_.FrameHit({GET_X_LPARAM(LParam), GET_Y_LPARAM(LParam)});
+            case WM_ACTIVATE:
+                if (LOWORD(WParam) == WA_INACTIVE) Self->Chrome_.Hide();
+                break;
+            case WM_NCLBUTTONDOWN:
+            case WM_CANCELMODE:
+                Self->Chrome_.Hide();
+                break;
+            case WM_SETTINGCHANGE:
+            case WM_THEMECHANGED:
+                Self->Chrome_.Configure(Hwnd, Self->Dpi_);
+                Self->Layout(Hwnd);
+                break;
             case WM_CREATE:
+                Self->Dpi_ = GetDpiForWindow(Hwnd);
+                Self->Chrome_.Configure(Hwnd, Self->Dpi_);
                 Self->CreateStage(Hwnd);
                 SetTimer(Hwnd, TimerInputPassThrough, 250, nullptr);
                 return 0;
             case WM_DPICHANGED:
             {
                 Self->Dpi_ = HIWORD(WParam);
-                Self->ReleaseD2d();
+                Self->Chrome_.Configure(Hwnd, Self->Dpi_);
                 if (const auto* Suggested = reinterpret_cast<const RECT*>(LParam))
                 {
                     Self->SuppressFlexResize_ = true;
@@ -1317,7 +911,7 @@ namespace lr::phone::detail
             case WM_SIZING:
                 if (!Self->Telemetry_.VirtualDisplayActive)
                 {
-                    Self->SnapSizingRect(Hwnd, WParam, reinterpret_cast<RECT*>(LParam));
+                    Self->SnapSizingRect(WParam, reinterpret_cast<RECT*>(LParam));
                     return TRUE;
                 }
                 return DefWindowProcW(Hwnd, Msg, WParam, LParam);
@@ -1331,6 +925,8 @@ namespace lr::phone::detail
                 return 0;
             }
             case WM_SIZE:
+                Self->Chrome_.Hide();
+                if (WParam == SIZE_MINIMIZED) return 0;
                 Self->Layout(Hwnd);
                 if (WParam != SIZE_MINIMIZED && !Self->InSizeMove_ && !Self->SuppressFlexResize_ &&
                     Self->Telemetry_.VirtualDisplayActive && Self->Telemetry_.Connected)
@@ -1346,7 +942,14 @@ namespace lr::phone::detail
             case WM_ERASEBKGND:
                 return 1;
             case WM_PAINT:
-                Self->PaintChrome(Hwnd);
+            {
+                PAINTSTRUCT Ps{};
+                Self->Chrome_.Paint(BeginPaint(Hwnd, &Ps));
+                EndPaint(Hwnd, &Ps);
+                return 0;
+            }
+            case WM_PRINTCLIENT:
+                Self->Chrome_.Paint(reinterpret_cast<HDC>(WParam));
                 return 0;
             case WM_MOUSEMOVE:
             {
@@ -1356,30 +959,34 @@ namespace lr::phone::detail
                     TrackMouseEvent(&Tme);
                     Self->TrackingMouse_ = true;
                 }
-                const auto Hit = Self->HitTestPill(GET_X_LPARAM(LParam), GET_Y_LPARAM(LParam));
-                if (Hit != Self->HoveredPill_)
+                const auto Hit = Self->Chrome_.Hit(GET_X_LPARAM(LParam), GET_Y_LPARAM(LParam));
+                if (Hit != Self->Chrome_.Hover)
                 {
-                    Self->HoveredPill_ = Hit;
+                    Self->Chrome_.Hover = Hit;
                     InvalidateRect(Hwnd, nullptr, FALSE);
                 }
-                SetCursor(LoadCursorW(nullptr, Hit != PillId::None ? IDC_HAND : IDC_ARROW));
+                SetCursor(LoadCursorW(nullptr, Hit != Action::None ? IDC_HAND : IDC_ARROW));
                 return 0;
             }
+            case WM_CAPTURECHANGED:
+                Self->Chrome_.Press = Action::None;
+                InvalidateRect(Hwnd, nullptr, FALSE);
+                return 0;
             case WM_MOUSELEAVE:
                 Self->TrackingMouse_ = false;
-                if (Self->HoveredPill_ != PillId::None || Self->PressedPill_ != PillId::None)
+                if (Self->Chrome_.Hover != Action::None || Self->Chrome_.Press != Action::None)
                 {
-                    Self->HoveredPill_ = PillId::None;
-                    Self->PressedPill_ = PillId::None;
+                    Self->Chrome_.Hover = Action::None;
                     InvalidateRect(Hwnd, nullptr, FALSE);
                 }
                 return 0;
             case WM_LBUTTONDOWN:
             {
-                const auto Hit = Self->HitTestPill(GET_X_LPARAM(LParam), GET_Y_LPARAM(LParam));
-                if (Hit != PillId::None)
+                const auto Hit = Self->Chrome_.Hit(GET_X_LPARAM(LParam), GET_Y_LPARAM(LParam));
+                if (Hit != Action::None)
                 {
-                    Self->PressedPill_ = Hit;
+                    if (Hit != Action::Control) Self->Chrome_.Hide();
+                    Self->Chrome_.Press = Hit;
                     SetCapture(Hwnd);
                     InvalidateRect(Hwnd, nullptr, FALSE);
                 }
@@ -1387,16 +994,16 @@ namespace lr::phone::detail
             }
             case WM_LBUTTONUP:
             {
-                if (Self->PressedPill_ != PillId::None)
+                if (Self->Chrome_.Press != Action::None)
                 {
-                    const auto Target = Self->PressedPill_;
-                    Self->PressedPill_ = PillId::None;
+                    const auto Target = Self->Chrome_.Press;
+                    Self->Chrome_.Press = Action::None;
                     ReleaseCapture();
-                    const auto Hit = Self->HitTestPill(GET_X_LPARAM(LParam), GET_Y_LPARAM(LParam));
+                    const auto Hit = Self->Chrome_.Hit(GET_X_LPARAM(LParam), GET_Y_LPARAM(LParam));
                     InvalidateRect(Hwnd, nullptr, FALSE);
                     if (Hit == Target)
                     {
-                        Self->TriggerPill(Hwnd, Target);
+                        Self->Trigger(Hwnd, Target);
                     }
                 }
                 return 0;
@@ -1430,6 +1037,7 @@ namespace lr::phone::detail
                     SetTimer(Hwnd, TimerMirrorResize, 350, nullptr);
                 }
                 Self->Telemetry_ = std::move(Next);
+                Self->Chrome_.Update();
                 Self->FitAspectForVideo(Hwnd, Self->Telemetry_.VideoWidth, Self->Telemetry_.VideoHeight);
                 Self->PassThroughRendererInput();
                 InvalidateRect(Hwnd, nullptr, FALSE);
@@ -1449,9 +1057,14 @@ namespace lr::phone::detail
                 DestroyWindow(Hwnd);
                 return 0;
             case WM_KEYDOWN:
+                if (Self->Chrome_.MenuKey(WParam))
+                {
+                    Self->MenuKeyUp_ = WParam;
+                    return 0;
+                }
                 if ((GetKeyState(VK_CONTROL) & 0x8000) && WParam == 'V')
                 {
-                    Self->TriggerPill(Hwnd, PillId::NavPaste);
+                    Self->Trigger(Hwnd, Action::Paste);
                     return 0;
                 }
                 if (const auto Ak = MapVirtualKeyToAndroid(WParam); Ak != 0 && Self->Callbacks_.OnKey)
@@ -1462,6 +1075,11 @@ namespace lr::phone::detail
                 }
                 break;
             case WM_KEYUP:
+                if (Self->MenuKeyUp_ == WParam)
+                {
+                    Self->MenuKeyUp_ = 0;
+                    return 0;
+                }
                 if (const auto Ak = MapVirtualKeyToAndroid(WParam); Ak != 0 && Self->Callbacks_.OnKey)
                 {
                     const std::uint8_t Meta = (GetKeyState(VK_SHIFT) & 0x8000) ? 1u : 0u;
@@ -1494,14 +1112,6 @@ namespace lr::phone::detail
 
         UINT Dpi_ = 96;
         HWND Stage_ = nullptr;
-        ComPtr<ID2D1Factory> D2dFactory_;
-        ComPtr<IDWriteFactory> DwriteFactory_;
-        ComPtr<ID2D1HwndRenderTarget> RenderTarget_;
-        ComPtr<ID2D1SolidColorBrush> Brush_;
-        ComPtr<IDWriteTextFormat> TextMain_;
-        ComPtr<IDWriteTextFormat> TextPill_;
-        ComPtr<IDWriteTextFormat> TextMono_;
-
         std::mutex StateMtx_;
         PhoneTelemetry PendingTelemetry_;
         PhoneTelemetry Telemetry_;
@@ -1510,10 +1120,9 @@ namespace lr::phone::detail
         MirrorQuality Quality_ = MirrorQuality::Automatic;
         std::uint16_t MirrorLimit_ = 0;
         std::uint8_t VirtualPreset_ = 0;
-        std::vector<PillItem> Pills_;
-        float TopStatusRightLimit_ = 200.0f;
-        PillId HoveredPill_ = PillId::None;
-        PillId PressedPill_ = PillId::None;
+        PhoneChrome Chrome_{Telemetry_, Title_, DarkTheme_};
+        WPARAM MenuKeyUp_ = 0;
+        UINT SkipButtonUp_ = 0;
         bool TrackingMouse_ = false;
         bool PointerDown_ = false;
         bool FittedOnce_ = false;

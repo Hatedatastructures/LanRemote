@@ -34,6 +34,8 @@ namespace lr::phone
         void* OwnerWindow = nullptr;
         std::function<void(std::string)> OnStatus;
         std::function<void()> OnClosed;
+        /** @brief 工作区商品名或备注，仅用于窗口显示。USB 匹配仍使用 PhoneName。 */
+        std::string DisplayName;
     };
 
     /** @brief 通过 USB/ADB 一键激活手机端真息屏引擎与无线调试权限的结果。 */

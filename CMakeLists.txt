@@ -161,10 +161,12 @@ if(LR_WINDOWS)
         # 独立解耦的 Windows -> Android 局域网真息屏远控模块（与 lr_runtime 主控核心零耦合）
         add_library(lr_phone_control STATIC
             Src/LanRemote/PhoneControl/PhoneCrypto.cpp
+            Src/LanRemote/PhoneControl/PhoneUdp.cpp
             Src/LanRemote/PhoneControl/AdbBootstrap.cpp
             Src/LanRemote/PhoneControl/PhoneDecoder.cpp
             Src/LanRemote/PhoneControl/PhoneAudioPlayer.cpp
             Src/LanRemote/PhoneControl/PhoneAppDrawer.cpp
+            Src/LanRemote/PhoneControl/PhoneChrome.cpp
             Src/LanRemote/PhoneControl/PhoneWindow.cpp
             Src/LanRemote/PhoneControl/PhoneClient.cpp)
         target_include_directories(lr_phone_control PUBLIC Include)
@@ -312,6 +314,13 @@ if(BUILD_TESTING)
         target_link_libraries(lr_extended_host_tests PRIVATE lr_runtime)
         add_test(NAME extended_host_modules COMMAND lr_extended_host_tests)
         set_tests_properties(extended_host_modules PROPERTIES TIMEOUT 30)
+        add_executable(lr_phone_latency EXCLUDE_FROM_ALL Test/LanRemote/Integration/PhoneLatency/PhoneLatency.cpp)
+        target_compile_definitions(lr_phone_latency PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+        target_link_libraries(lr_phone_latency PRIVATE lr_phone_control)
+        add_executable(lr_phone_udp_tests Test/LanRemote/Integration/PhoneUdp.cpp)
+        target_link_libraries(lr_phone_udp_tests PRIVATE lr_phone_control)
+        add_test(NAME phone_udp_loopback COMMAND lr_phone_udp_tests)
+        set_tests_properties(phone_udp_loopback PROPERTIES TIMEOUT 15)
         add_executable(lr_phone_video_tests Test/LanRemote/Integration/PhoneVideo.cpp)
         target_include_directories(lr_phone_video_tests PRIVATE Include/LanRemote/PhoneControl/Detail)
         target_include_directories(lr_phone_video_tests SYSTEM PRIVATE

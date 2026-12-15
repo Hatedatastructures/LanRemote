@@ -4,6 +4,7 @@
 #include <windowsx.h>
 #include <dwmapi.h>
 #include <uxtheme.h>
+#include <LanRemote/Platform/Windows/Detail/SessionStyle.hpp>
 
 #include <algorithm>
 #include <cwctype>
@@ -61,13 +62,14 @@ namespace lr::phone::detail
             , OnSelect_(std::move(OnSelect))
         {
             RegisterClassOnce();
-            BgColor_ = DarkTheme_ ? RGB(24, 29, 39) : RGB(248, 250, 252);
-            SurfaceColor_ = DarkTheme_ ? RGB(33, 40, 54) : RGB(255, 255, 255);
-            BorderColor_ = DarkTheme_ ? RGB(58, 69, 90) : RGB(203, 213, 225);
-            TextPrimary_ = DarkTheme_ ? RGB(241, 245, 249) : RGB(15, 23, 42);
-            TextSub_ = DarkTheme_ ? RGB(148, 163, 184) : RGB(100, 116, 139);
-            HoverColor_ = DarkTheme_ ? RGB(49, 62, 86) : RGB(236, 243, 255);
-            AccentColor_ = DarkTheme_ ? RGB(96, 165, 250) : RGB(37, 99, 235);
+            const auto Colors = lr::windows::detail::SelectSessionPalette(DarkTheme_, lr::windows::detail::HighContrast());
+            BgColor_ = Colors.Canvas;
+            SurfaceColor_ = Colors.Field;
+            BorderColor_ = Colors.Edge;
+            TextPrimary_ = Colors.Text;
+            TextSub_ = Colors.Muted;
+            HoverColor_ = Colors.Hover;
+            AccentColor_ = Colors.Accent;
 
             BgBrush_ = CreateSolidBrush(BgColor_);
             SurfaceBrush_ = CreateSolidBrush(SurfaceColor_);

@@ -216,8 +216,10 @@ namespace lr::phone::detail
                 {
                     const auto Arrival = GST_BUFFER_PTS(Frame) / 1000ull;
                     Plan Timing;
+                    std::uint64_t Latest = 0;
                     {
                         std::scoped_lock Lock(Self->PlanMutex_);
+                        Latest = Self->Plans_[(Self->NextPlan_ - 1) % Self->Plans_.size()].Arrival;
                         for (std::size_t Index = 0; Index < Self->Plans_.size(); ++Index)
                         {
                             const auto Slot = (Self->NextPlan_ - 1 - Index) % Self->Plans_.size();
@@ -229,6 +231,11 @@ namespace lr::phone::detail
                         }
                     }
                     const auto Now = NowMicros();
+                    if (StalePhoneSample(Arrival, Latest, Now, Self->LastDisplayedUs_))
+                    {
+                        gst_sample_unref(Sample);
+                        return GST_FLOW_OK;
+                    }
                     if (Timing.Due > Now && Timing.Due - Now <= PacingBudgetUs())
                     {
                         const auto Delay = Timing.Due - Now;
@@ -255,6 +262,7 @@ namespace lr::phone::detail
                         }
                         Self->LastSample_ = gst_sample_ref(Sample);
                         Self->PresentSampleLocked(Sample, true);
+                        Self->LastDisplayedUs_ = NowMicros();
                         if (LatencyLogEnabled() && Frame && GST_BUFFER_PTS_IS_VALID(Frame))
                         {
                             const auto Arrival = GST_BUFFER_PTS(Frame) / 1000ull;
@@ -595,6 +603,7 @@ namespace lr::phone::detail
             PhonePacer Pacer_;
             std::mutex PlanMutex_;
             std::array<Plan, 32> Plans_{};
+            std::uint64_t LastDisplayedUs_ = 0;
             std::size_t NextPlan_ = 0;
             HANDLE Timer_ = nullptr;
             GstElement* AppSink_ = nullptr;
@@ -639,12 +648,12 @@ namespace lr::phone::detail
         }
 
         auto PushFrame(void* TargetHwnd, bool IsHevc, bool IsConfig, unsigned Width, unsigned Height,
-            std::uint64_t PtsUs, std::span<const std::uint8_t> AnnexB, PhonePacing Pacing)
-            -> void
+            std::uint64_t PtsUs, std::span<const std::uint8_t> AnnexB, PhonePacing Pacing, bool KeyFrame)
+            -> bool
         {
             if (!TargetHwnd || AnnexB.empty() || Width < 64 || Height < 64)
             {
-                return;
+                return true;
             }
             std::scoped_lock Lock(Mutex_);
             if (IsConfig)
@@ -663,9 +672,17 @@ namespace lr::phone::detail
             }
             if (!AppSrc_)
             {
-                return;
+                return true;
+            }
+            // appsrc 的 block=false 只发出上限通知，不会自行限制待解码数据。
+            auto* Source = GST_APP_SRC(AppSrc_);
+            if (NeedPhoneResync(IsConfig || KeyFrame, gst_app_src_get_current_level_buffers(Source),
+                    gst_app_src_get_current_level_bytes(Source)))
+            {
+                return false;
             }
             PushRawLocked(AnnexB, IsConfig, PtsUs, Pacing);
+            return true;
         }
 
         auto TakePresents()
@@ -1001,13 +1018,10 @@ namespace lr::phone::detail
 
     auto PushPhoneDecoderFrame(const std::shared_ptr<PhoneVideoDecoder>& Dec, void* Hwnd, bool IsHevc,
         bool IsConfig, unsigned Width, unsigned Height, std::uint64_t PtsUs,
-        std::span<const std::uint8_t> AnnexB, PhonePacing Pacing)
-        -> void
+        std::span<const std::uint8_t> AnnexB, PhonePacing Pacing, bool KeyFrame)
+        -> bool
     {
-        if (Dec)
-        {
-            Dec->PushFrame(Hwnd, IsHevc, IsConfig, Width, Height, PtsUs, AnnexB, Pacing);
-        }
+        return !Dec || Dec->PushFrame(Hwnd, IsHevc, IsConfig, Width, Height, PtsUs, AnnexB, Pacing, KeyFrame);
     }
 
     auto TakePhonePresents(const std::shared_ptr<PhoneVideoDecoder>& Dec)

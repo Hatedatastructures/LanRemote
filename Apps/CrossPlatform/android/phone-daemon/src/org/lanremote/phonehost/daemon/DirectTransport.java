@@ -10,6 +10,8 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.security.MessageDigest;
+import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
@@ -70,11 +72,18 @@ final class DirectTransport {
     private static int ringReadIdx = 0;
     private static int ringWriteIdx = 0;
 
-    // Priority non-blocking control reply slot (PKT_PONG / PKT_ERROR / PKT_APP_LIST)
-    private static boolean ctrlReady = false;
-    private static int ctrlType = 0;
-    private static byte[] ctrlPayload = new byte[256];
-    private static int ctrlLen = 0;
+    // The writer serializes switching markers with media. A pong cannot overwrite an offer or app list.
+    private static final class Reply {
+        final int type;
+        final byte[] data;
+        Reply(int type, byte[] body, int length) {
+            this.type = type;
+            data = Arrays.copyOf(body, length);
+        }
+    }
+
+    private static final ArrayDeque<Reply> replies = new ArrayDeque<>();
+    private static volatile MediaDatagrams udp;
 
     // 4-slot low-latency audio ring (40ms max cap; drops oldest if Wi-Fi stalls so audio never lags video!)
     private static final int AUDIO_CAP = 4;
@@ -150,23 +159,54 @@ final class DirectTransport {
         return s != null && !s.isClosed() && activeRawOut != null;
     }
 
-    /**
-     * Non-blocking priority enqueue for control replies (PKT_PONG / PKT_ERROR) so LanRemoteDirectRx
-     * never stalls behind video TCP writes.
-     */
     static void enqueueControlReply(int type, byte[] payload, int length) {
         if (!isConnected()) return;
         synchronized (RING_LOCK) {
-            if (ctrlPayload.length < length) {
-                ctrlPayload = new byte[Math.max(length, ctrlPayload.length * 2)];
+            if (type == 0x12) replies.removeIf(item -> item.type == 0x12);
+            if (replies.size() >= 16) {
+                if (type != MediaDatagrams.CONTROL) return;
+                replies.removeLast();
             }
-            if (length > 0) {
-                System.arraycopy(payload, 0, ctrlPayload, 0, length);
-            }
-            ctrlType = type;
-            ctrlLen = length;
-            ctrlReady = true;
+            replies.addLast(new Reply(type, payload, length));
             RING_LOCK.notifyAll();
+        }
+    }
+
+    // No UDP traffic before a valid offer, return probe and confirmation on the original TCP channel.
+    private static void mediaCommand(Socket owner, byte[] body, CommandListener listener) {
+        if (body.length != 1 || activeSocket != owner) return;
+        if (body[0] == 1 && udp == null) {
+            try {
+                MediaDatagrams pending = new MediaDatagrams(owner.getLocalAddress(), owner.getInetAddress());
+                synchronized (TX_LOCK) {
+                    if (owner != activeSocket) {
+                        pending.close();
+                        return;
+                    }
+                    udp = pending;
+                }
+                byte[] offer = pending.offer();
+                enqueueControlReply(MediaDatagrams.CONTROL, offer, offer.length);
+                Thread probe = new Thread(pending::verifyPeer, "LanRemoteUdpProbe");
+                probe.setDaemon(true);
+                probe.start();
+            } catch (Exception unavailable) {
+                System.out.println("Media remains on TCP");
+            }
+            return;
+        }
+        MediaDatagrams path = udp;
+        if (path == null) return;
+        if (body[0] == 2 && !path.ready()) {
+            path.confirm();
+            if (path.ready()) {
+                enqueueControlReply(MediaDatagrams.CONTROL, body, 1);
+            }
+        } else if (body[0] == 0) {
+            enqueueControlReply(MediaDatagrams.CONTROL, body, 1);
+        } else if (body[0] == 3 && path.started()) {
+            writerStalled.set(true);
+            listener.onDirectCommand(0x08, new byte[0]);
         }
     }
 
@@ -254,12 +294,12 @@ final class DirectTransport {
         return false;
     }
 
-    static long sendEncryptedNow(int type, byte[] payload, int length) {
+    private static long sendEncryptedNow(Socket owner, int type, byte[] payload, int length) {
         synchronized (TX_LOCK) {
             OutputStream out = activeRawOut;
             Cipher cipher = txCipher;
             SecretKeySpec spec = txKeySpec;
-            if (out == null || cipher == null || spec == null) {
+            if (activeSocket != owner || out == null || cipher == null || spec == null) {
                 return -1L;
             }
             try {
@@ -314,7 +354,7 @@ final class DirectTransport {
             }
             ringReadIdx = 0;
             ringWriteIdx = 0;
-            ctrlReady = false;
+            replies.clear();
             for (int i = 0; i < AUDIO_CAP; i++) {
                 AUDIO_READY[i] = false;
             }
@@ -324,12 +364,15 @@ final class DirectTransport {
         }
     }
 
-    private static void runDirectTxLoop(Socket ownerSock) {
+    private static void runDirectTxLoop(Socket ownerSock, CommandListener listener) {
         try {
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY);
         } catch (Throwable ignored) {
         }
         FrameTimings timings = new FrameTimings();
+        byte[] config = null;
+        boolean awaitKey = false;
+        long retryAt = 0;
         byte[] localCopy = new byte[256 * 1024];
         while (activeSocket == ownerSock && !ownerSock.isClosed()) {
             int type;
@@ -337,7 +380,7 @@ final class DirectTransport {
             long ptsUs = 0;
             long encodedUs = 0;
             synchronized (RING_LOCK) {
-                while (!ctrlReady && !AUDIO_READY[audioReadIdx] && !VIDEO_SLOTS[ringReadIdx].ready) {
+                while (replies.isEmpty() && !AUDIO_READY[audioReadIdx] && !VIDEO_SLOTS[ringReadIdx].ready) {
                     if (activeSocket != ownerSock || ownerSock.isClosed()) {
                         return;
                     }
@@ -347,16 +390,12 @@ final class DirectTransport {
                         return;
                     }
                 }
-                if (ctrlReady) {
-                    type = ctrlType;
-                    len = ctrlLen;
-                    if (localCopy.length < len) {
-                        localCopy = new byte[Math.max(len, localCopy.length * 2)];
-                    }
-                    if (len > 0) {
-                        System.arraycopy(ctrlPayload, 0, localCopy, 0, len);
-                    }
-                    ctrlReady = false;
+                if (!replies.isEmpty()) {
+                    Reply reply = replies.removeFirst();
+                    type = reply.type;
+                    len = reply.data.length;
+                    if (localCopy.length < len) localCopy = new byte[len];
+                    System.arraycopy(reply.data, 0, localCopy, 0, len);
                 } else if (AUDIO_READY[audioReadIdx]) {
                     type = PKT_AUDIO_FRAME;
                     len = AUDIO_LENS[audioReadIdx];
@@ -382,8 +421,56 @@ final class DirectTransport {
                 RING_LOCK.notifyAll();
             }
             long startUs = System.nanoTime() / 1000L;
-            if (sendEncryptedNow(type, localCopy, len) < 0) {
-                return;
+            if (ownerSock != activeSocket) return;
+            MediaDatagrams path = udp;
+            boolean video = type == PKT_VIDEO_FRAME;
+            boolean isConfig = video && (localCopy[0] & 1) != 0;
+            boolean isKey = video && (localCopy[0] & 2) != 0;
+            if (isConfig) config = Arrays.copyOf(localCopy, len);
+            boolean switchBack = type == MediaDatagrams.CONTROL && len == 1 && localCopy[0] == 0;
+            if (path != null && path.started() && !switchBack) {
+                try {
+                    if (isConfig) {
+                        awaitKey = true;
+                        continue;
+                    }
+                    if (video || type == PKT_AUDIO_FRAME) {
+                        if (video && awaitKey && !isKey) {
+                            if (startUs >= retryAt) {
+                                retryAt = startUs + 250_000L;
+                                listener.onDirectCommand(0x08, new byte[0]);
+                            }
+                            continue;
+                        }
+                        path.send(type, localCopy, len, isKey ? config : null);
+                        if (video) awaitKey = false;
+                    } else {
+                        if (type == 0x12) path.pulse();
+                        if (sendEncryptedNow(ownerSock, type, localCopy, len) < 0) return;
+                    }
+                } catch (Exception unavailable) {
+                    switchBack = true;
+                }
+            } else if (!switchBack) {
+                if (sendEncryptedNow(ownerSock, type, localCopy, len) < 0) return;
+                if (type == MediaDatagrams.CONTROL && len == 1 && localCopy[0] == 2
+                        && path != null && path.ready()) {
+                    path.start();
+                    retryAt = startUs + 250_000L;
+                    awaitKey = true;
+                    listener.onDirectCommand(0x08, new byte[0]);
+                }
+            }
+            if (switchBack) {
+                if (path != null) path.close();
+                synchronized (TX_LOCK) {
+                    if (ownerSock != activeSocket) return;
+                    udp = null;
+                }
+                if (sendEncryptedNow(ownerSock, MediaDatagrams.CONTROL, new byte[]{0}, 1) < 0) return;
+                if (config != null && sendEncryptedNow(ownerSock, PKT_VIDEO_FRAME, config, config.length) < 0) return;
+                listener.onDirectCommand(0x08, new byte[0]);
+                continue;
             }
             if (ptsUs > 0) {
                 long sentUs = System.nanoTime() / 1000L;
@@ -465,6 +552,8 @@ final class DirectTransport {
     private static void closeActiveClient() {
         Thread tx;
         synchronized (TX_LOCK) {
+            if (udp != null) udp.close();
+            udp = null;
             activeRawOut = null;
             txCipher = null;
             txKeySpec = null;
@@ -536,7 +625,7 @@ final class DirectTransport {
                 txCipher = Cipher.getInstance("AES/GCM/NoPadding");
                 txKeySpec = new SecretKeySpec(keyS2C, "AES");
                 txSeq = 0;
-                Thread txWorker = new Thread(() -> runDirectTxLoop(sock), "LanRemoteDirectTx");
+                Thread txWorker = new Thread(() -> runDirectTxLoop(sock, listener), "LanRemoteDirectTx");
                 txWorker.setDaemon(true);
                 txWorker.setPriority(Thread.MAX_PRIORITY);
                 activeTxThread = txWorker;
@@ -576,7 +665,8 @@ final class DirectTransport {
                 if (plainLen > 1) {
                     System.arraycopy(rxPlain, 1, body, 0, plainLen - 1);
                 }
-                listener.onDirectCommand(type, body);
+                if (type == MediaDatagrams.CONTROL) mediaCommand(sock, body, listener);
+                else listener.onDirectCommand(type, body);
             }
         } catch (Throwable err) {
             if (accepted) {

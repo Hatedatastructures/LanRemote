@@ -1800,7 +1800,7 @@ void main() {
               'system': 'Android',
               'phoneHost': true,
               'phoneReady': true,
-              'name': '测试手机',
+              'name': 'OnePlus PHP110',
               'nearby': true,
             },
           ],
@@ -1835,7 +1835,7 @@ void main() {
       await Tester.tapAt(Tester.getTopLeft(Cover) + const Offset(20, 20));
       await Tester.pumpAndSettle();
       expect(HostValue.Args('connect'), [
-        {'id': 'phone'},
+        {'id': 'phone', 'phoneDisplayName': '一加 Ace 2V'},
       ]);
       expect(Tester.takeException(), isNull);
       await HostValue.Stop(Tester);
@@ -1956,6 +1956,51 @@ void main() {
         {'generation': Session['generation'], 'id': 8589934600, 'allow': true},
       ]);
       expect(Tester.takeException(), isNull);
+      await HostValue.Stop(Tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Windows receive switch follows the service on resume and fails closed to edits when unavailable',
+    (Tester) async {
+      final HostValue = Host(Live({'accepting': true}));
+      await HostValue.Start(Tester, SizeValue: const Size(848, 584));
+      await Tap(Tester, find.byKey(const ValueKey(1)).hitTestable());
+      final Toggle = find.descendant(
+        of: find.byKey(const ValueKey('win-page-1')),
+        matching: find.byType(fluent.ToggleSwitch),
+      ).first;
+      expect(Tester.widget<fluent.ToggleSwitch>(Toggle).checked, isTrue);
+      final Reads = HostValue.Reads;
+      Tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      Tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await Tester.pumpAndSettle();
+      expect(HostValue.Reads, greaterThan(Reads));
+      expect(Tester.widget<fluent.ToggleSwitch>(Toggle).checked, isTrue);
+      await Tap(Tester, Toggle);
+      expect(HostValue.Args('accept'), [
+        {'enabled': false, 'interface': '192.0.2.10'},
+      ]);
+      await HostValue.Push(Tester, Live({'accepting': false}));
+      expect(Tester.widget<fluent.ToggleSwitch>(Toggle).checked, isFalse);
+      await Tap(Tester, Toggle);
+      expect(HostValue.Args('accept').last, {
+        'enabled': true,
+        'interface': '192.0.2.10',
+      });
+      await HostValue.Push(Tester, Live({'receiverStateAvailable': false}));
+      expect(find.textContaining('暂时无法确认接收状态'), findsOneWidget);
+      expect(find.byType(fluent.ToggleSwitch).hitTestable(), findsNothing);
+      await HostValue.Push(
+        Tester,
+        Live({'accepting': true, 'canManageReceiver': false}),
+      );
+      expect(find.textContaining('已开启 · 当前 Windows 账户'), findsOneWidget);
+      expect(find.byType(fluent.ToggleSwitch).hitTestable(), findsNothing);
+      await HostValue.Push(Tester, Live({'accepting': true}));
+      expect(Tester.widget<fluent.ToggleSwitch>(Toggle).checked, isTrue);
+      expect(HostValue.Args('accept'), hasLength(2));
       await HostValue.Stop(Tester);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.windows),

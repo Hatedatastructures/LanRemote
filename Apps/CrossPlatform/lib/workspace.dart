@@ -248,6 +248,8 @@ class WorkspaceSnapshot {
       Interfaces = (Data['interfaces'] as List<Object?>).cast<String>(),
       Interface = Data['interface'] as String,
       Accepting = Data['accepting'] as bool,
+      ReceiverStateAvailable = Data['receiverStateAvailable'] != false,
+      CanManageReceiver = Data['canManageReceiver'] != false,
       InstalledReception = Data['installedReception'] == true,
       InstalledReceiverAvailable = Data['installedReceiverAvailable'] == true,
       SupportsUnattendedAccess = Data['supportsUnattendedAccess'] == true,
@@ -356,6 +358,8 @@ class WorkspaceSnapshot {
   final List<String> Interfaces;
   final String Interface;
   final bool Accepting;
+  final bool ReceiverStateAvailable;
+  final bool CanManageReceiver;
   final bool InstalledReception;
   final bool InstalledReceiverAvailable;
   final bool SupportsUnattendedAccess;

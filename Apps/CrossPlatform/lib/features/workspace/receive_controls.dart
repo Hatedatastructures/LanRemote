@@ -221,6 +221,15 @@ class _ReceiveControlsState extends State<ReceiveControls> {
         ],
       );
     }
+    if (!View.ReceiverStateAvailable || !View.CanManageReceiver) {
+      return WinUiSettingsCard(
+        IconWidget: const FluentLineIcon(WorkspaceSymbols.Inbox, SizeValue: 18),
+        Title: '允许远控',
+        Description: !View.ReceiverStateAvailable
+            ? '暂时无法确认接收状态，正在重新连接本机服务。'
+            : '${View.Accepting ? '已开启' : '已关闭'} · 当前 Windows 账户没有接收管理权限。',
+      );
+    }
     final CanMakeCode =
         View.Accepting &&
         !View.PairingCodePending &&

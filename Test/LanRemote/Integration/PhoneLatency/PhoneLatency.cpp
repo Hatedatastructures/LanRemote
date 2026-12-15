@@ -2,6 +2,7 @@
  * @brief 仅向带有 FrameCheck 双色标识的本进程远控窗口投递点击，测量返回画面变色时间。
  */
 #include <LanRemote/PhoneControl/PhoneControl.hpp>
+#include <LanRemote/PhoneControl/Detail/PhoneChrome.hpp>
 #include <windows.h>
 #include <algorithm>
 #include <chrono>
@@ -284,6 +285,19 @@ namespace
         return true;
     }
 
+    using Action = lr::phone::detail::PhoneAction;
+
+    // 只执行当前菜单提供的选项，避免窄屏和旧版手机上的坐标误触。
+    auto Choose(HWND Stage, Action Id) -> bool
+    {
+        const auto Parent = GetAncestor(Stage, GA_ROOT);
+        const auto Select = [Parent](Action Item)
+        {
+            return SendMessageW(Parent, WM_COMMAND, static_cast<WPARAM>(Item), 0) != 0;
+        };
+        return Select(Action::Control) && (Id != Action::Native || Select(Action::Quality)) && Select(Id);
+    }
+
     auto Measure(HWND Stage)
         -> int
     {
@@ -302,28 +316,12 @@ namespace
         ReadMarker(Stage, Mid);
         if (GetEnvironmentVariableW(L"LR_TEST_NATIVE", nullptr, 0))
         {
-            HWND Parent = GetAncestor(Stage, GA_ROOT);
-            RECT Client{};
-            GetClientRect(Parent, &Client);
-            const int Dpi = GetDpiForWindow(Parent);
-            const int Dip = MulDiv(Client.right, 96, Dpi);
-            const int FromEdge = Dip < 520 ? 222 : 330;
-            const LPARAM Quality = MAKELPARAM(Client.right - MulDiv(FromEdge, Dpi, 96), MulDiv(22, Dpi, 96));
-            PostMessageW(Parent, WM_LBUTTONDOWN, MK_LBUTTON, Quality);
-            PostMessageW(Parent, WM_LBUTTONUP, 0, Quality);
+            if (!Choose(Stage, Action::Native)) return 6;
             Sleep(1600);
         }
         if (GetEnvironmentVariableW(L"LR_TEST_DIM", nullptr, 0))
         {
-            HWND Parent = GetAncestor(Stage, GA_ROOT);
-            RECT Client{};
-            GetClientRect(Parent, &Client);
-            const int Dpi = GetDpiForWindow(Parent);
-            const int Dip = MulDiv(Client.right, 96, Dpi);
-            const int FromEdge = Dip < 520 ? 82 : 140;
-            const LPARAM Dim = MAKELPARAM(Client.right - MulDiv(FromEdge, Dpi, 96), MulDiv(22, Dpi, 96));
-            PostMessageW(Parent, WM_LBUTTONDOWN, MK_LBUTTON, Dim);
-            PostMessageW(Parent, WM_LBUTTONUP, 0, Dim);
+            if (!Choose(Stage, Action::Dim)) return 6;
             Sleep(1800);
         }
         std::vector<double> Times;
@@ -391,16 +389,10 @@ auto main(int Argc, char** Argv)
     int Result = Measure(Stage);
     if (Result == 0 && GetEnvironmentVariableW(L"LR_TEST_POWER_CYCLE", nullptr, 0))
     {
-        HWND Parent = GetAncestor(Stage, GA_ROOT);
         for (int Phase = 1; Phase <= 2 && Result == 0; ++Phase)
         {
-            RECT Client{};
-            GetClientRect(Parent, &Client);
-            const int Dpi = GetDpiForWindow(Parent);
-            const LPARAM Power = MAKELPARAM(Client.right - MulDiv(32, Dpi, 96), MulDiv(22, Dpi, 96));
             std::printf("POWER_PHASE %d\n", Phase);
-            PostMessageW(Parent, WM_LBUTTONDOWN, MK_LBUTTON, Power);
-            PostMessageW(Parent, WM_LBUTTONUP, 0, Power);
+            if (!Choose(Stage, Phase == 1 ? Action::Off : Action::Normal)) return 6;
             Sleep(500);
             Result = Measure(Stage);
         }

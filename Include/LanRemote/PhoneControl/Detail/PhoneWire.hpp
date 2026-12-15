@@ -122,9 +122,10 @@ namespace lr::phone::detail
     /** @brief 触控刚按下时优先返回反馈，连续拖动恢复按源帧时间戳匀速显示。 */
     enum class PhonePacing { Normal, PanelOff, Press };
     [[nodiscard]] auto CreatePhoneDecoder() -> std::shared_ptr<PhoneVideoDecoder>;
-    auto PushPhoneDecoderFrame(const std::shared_ptr<PhoneVideoDecoder>& Dec, void* Hwnd, bool IsHevc,
+    /** @brief 接收线程同步提交一帧，返回 false 时跳过后续依赖帧并请求同步帧。 */
+    [[nodiscard]] auto PushPhoneDecoderFrame(const std::shared_ptr<PhoneVideoDecoder>& Dec, void* Hwnd, bool IsHevc,
         bool IsConfig, unsigned Width, unsigned Height, std::uint64_t PtsUs,
-        std::span<const std::uint8_t> AnnexB, PhonePacing Pacing) -> void;
+        std::span<const std::uint8_t> AnnexB, PhonePacing Pacing, bool KeyFrame) -> bool;
     /** @brief 取走统计窗口内提交成功的新画面数。非 DXGI 输出返回 -1。 */
     [[nodiscard]] auto TakePhonePresents(const std::shared_ptr<PhoneVideoDecoder>& Dec)
         -> int;
@@ -147,6 +148,9 @@ namespace lr::phone::detail
         bool CanDim = false;
         bool Dim = false;
         bool UsbFastPath = false;
+        bool UdpActive = false;
+        unsigned UdpRepairs = 0;
+        unsigned UdpLosses = 0;
         bool VirtualDisplayActive = false;
         bool AudioEnabled = true;
         std::uint8_t VirtualPresetIndex = 0; // 0=1080p横屏, 1=2K横屏, 2=1080p竖屏

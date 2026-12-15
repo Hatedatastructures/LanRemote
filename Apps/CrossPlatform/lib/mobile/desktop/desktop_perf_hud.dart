@@ -66,12 +66,17 @@ extension _DesktopPerfHud on _MobileDesktopPageState {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     if (!_Failed)
-                      const SizedBox(
-                        width: 24,
-                        height: 24,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2.2,
-                          color: Colors.white,
+                      // Opacity 0 still ticks. Mute just the spinner, leaving
+                      // the outer fade and incoming video frames independent.
+                      TickerMode(
+                        enabled: !Connected,
+                        child: const SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2.2,
+                            color: Colors.white,
+                          ),
                         ),
                       )
                     else

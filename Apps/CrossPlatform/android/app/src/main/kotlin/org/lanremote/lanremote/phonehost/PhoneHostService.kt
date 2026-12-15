@@ -25,6 +25,7 @@ import java.io.EOFException
 import java.io.IOException
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
@@ -325,24 +326,38 @@ class PhoneHostService : Service() {
         )
     }
 
+    // Upgrade can leave an old endpoint draining. Bind after setting reuseAddress, and never silently
+    // leave a foreground service running without its loopback daemon endpoint.
     private fun startDaemonServer() {
         daemonAcceptThread = Thread({
-            try {
-                // 使用仅绑定 127.0.0.1 的回环 TCP 端口与 shell 守护进程通信：100% 兼容 Android 11-16 SELinux 且局域网不可直连。
-                val server = ServerSocket(DAEMON_IPC_PORT, 4, InetAddress.getByName("127.0.0.1")).apply {
-                    reuseAddress = true
-                }
-                daemonServer = server
-                while (running.get()) {
-                    val sock = server.accept()
-                    sock.tcpNoDelay = true
-                    runCatching { sock.receiveBufferSize = 256 * 1024 }
-                    Thread({ handleDaemonSocket(sock) }, "LanRemotePhoneDaemonConn").apply {
-                        isDaemon = true
-                        start()
+            var delayMs = 250L
+            while (running.get() && !Thread.currentThread().isInterrupted) {
+                try {
+                    ServerSocket().use { server ->
+                        server.reuseAddress = true
+                        server.bind(InetSocketAddress("127.0.0.1", DAEMON_IPC_PORT), 4)
+                        daemonServer = server
+                        delayMs = 250L
+                        while (running.get() && !Thread.currentThread().isInterrupted) {
+                            val sock = server.accept()
+                            sock.tcpNoDelay = true
+                            runCatching { sock.receiveBufferSize = 256 * 1024 }
+                            Thread({ handleDaemonSocket(sock) }, "LanRemotePhoneDaemonConn").apply {
+                                isDaemon = true
+                                start()
+                            }
+                        }
                     }
+                } catch (failure: IOException) {
+                    if (!running.get() || Thread.currentThread().isInterrupted) break
+                    android.util.Log.w("LanRemoteHost", "Retrying engine endpoint: ${failure.javaClass.simpleName}")
+                    try {
+                        Thread.sleep(delayMs)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                    delayMs = (delayMs * 2).coerceAtMost(4000L)
                 }
-            } catch (_: Throwable) {
             }
         }, "LanRemotePhoneDaemonRx").apply { isDaemon = true; start() }
     }
@@ -519,7 +534,9 @@ class PhoneHostService : Service() {
         tcpAcceptThread = Thread({
             var server: ServerSocket? = null
             try {
-                server = ServerSocket(PhoneHostCrypto.PHONE_CONTROL_PORT).apply { reuseAddress = true }
+                server = ServerSocket()
+                server.reuseAddress = true
+                server.bind(InetSocketAddress(PhoneHostCrypto.PHONE_CONTROL_PORT))
                 tcpServer = server
                 while (running.get()) {
                     try {

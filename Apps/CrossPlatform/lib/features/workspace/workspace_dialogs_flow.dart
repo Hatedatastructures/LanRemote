@@ -147,6 +147,7 @@ mixin _WorkspaceDialogsFlow on State<WorkspaceScreen> {
           _Add(Device);
           return;
         }
+        if (Device.PhoneHost) Data['phoneDisplayName'] = Device.Name;
         _LastConnect = Data;
         _Model.Run(Scope, 'connect', Data);
       case 'pin':

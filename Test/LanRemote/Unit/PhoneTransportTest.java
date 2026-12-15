@@ -110,6 +110,16 @@ public final class PhoneTransportTest {
         try (Socket socket = new Socket()) {
             transport("activeSocket").set(null, socket);
             transport("activeRawOut").set(null, new ByteArrayOutputStream());
+            DirectTransport.enqueueControlReply(0x12, new byte[]{0}, 1);
+            DirectTransport.enqueueControlReply(0x15, new byte[]{1}, 1);
+            DirectTransport.enqueueControlReply(0x1a, new byte[]{2}, 1);
+            DirectTransport.enqueueControlReply(0x12, new byte[]{1}, 1);
+            java.util.ArrayDeque<?> replies = (java.util.ArrayDeque<?>) transport("replies").get(null);
+            check(replies.size() == 3);
+            for (int type : new int[]{0x15, 0x1a, 0x12}) {
+                Object item = replies.removeFirst();
+                check(field(item.getClass(), "type").getInt(item) == type);
+            }
             check(!push(1, 1) && !push(2, 2));
             long start = System.nanoTime();
             check(push(0, 3));

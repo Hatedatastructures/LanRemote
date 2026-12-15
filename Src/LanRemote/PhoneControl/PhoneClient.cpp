@@ -1,6 +1,7 @@
 #include <LanRemote/PhoneControl/PhoneControl.hpp>
 #include "PhoneWire.hpp"
 #include "PhoneMirror.hpp"
+#include "PhoneUdp.hpp"
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -298,8 +299,7 @@ namespace lr::phone
                 Self->AudioEnabled_ = Enable;
                 detail::SetPhoneAudioMuted(Self->AudioPlayer_, !Enable);
                 Self->EnqueueControl(detail::MsgSetAudio, {static_cast<std::uint8_t>(Enable ? 1u : 0u)});
-                Self->PushUiState(Self->VirtualDisplayActive_ ? L"独立虚拟屏"
-                    : (Self->ScreenOff_ ? L"真息屏中" : L"亮屏中"));
+                // 窗口已同步更新静音状态。网络快照只能由接收线程读取，避免和画面切换并发。
             };
             Cb.OnRequestApps = [Self]
             {
@@ -326,8 +326,7 @@ namespace lr::phone
                 }
             };
 
-            const std::wstring Title = L"LanRemote 手机远控 · " + Utf8ToWide(Options_.PhoneName) +
-                L" (" + Utf8ToWide(Options_.Address.Str()) + L")";
+            const auto Title = Utf8ToWide(Options_.DisplayName.empty() ? Options_.PhoneName : Options_.DisplayName);
             Window_ = detail::CreatePhoneWindow(Title, Options_.DarkTheme, std::move(Cb));
             InputThread_ = std::thread([Self] { Self->RunInputSender(); });
             NetThread_ = std::thread([Self] { Self->RunNetwork(); });
@@ -482,6 +481,9 @@ namespace lr::phone
             T.CanDim = CanDim_;
             T.Dim = Dim_;
             T.UsbFastPath = UsbFastPath_;
+            T.UdpActive = UdpActive_;
+            T.UdpRepairs = UdpRepairs_;
+            T.UdpLosses = UdpLosses_;
             T.VirtualDisplayActive = VirtualDisplayActive_;
             T.AudioEnabled = AudioEnabled_;
             T.MirrorSourceEdge = MirrorSourceEdge_;
@@ -493,6 +495,27 @@ namespace lr::phone
             }
         }
 
+        // UDP 仅承载媒体。可靠通道仍按原有顺序读取配置、切换标记与控制回复。
+        auto ReadStream(SOCKET ActiveRxSock, std::uint64_t& ReadSeq, Bytes& Cipher, Bytes& PlainBuf)
+            -> bool
+        {
+            std::uint8_t Header[4]{};
+            const int Got = recv(ActiveRxSock, reinterpret_cast<char*>(Header), 4, MSG_WAITALL);
+            if (Got == SOCKET_ERROR && WSAGetLastError() == WSAETIMEDOUT)
+            {
+                PlainBuf.clear();
+                return true;
+            }
+            if (Got != 4) return false;
+            const auto FrameLen = (unsigned(Header[0]) << 24) | (unsigned(Header[1]) << 16) |
+                (unsigned(Header[2]) << 8) | Header[3];
+            if (FrameLen < 17 || FrameLen > 8u * 1024u * 1024u) return false;
+            Cipher.resize(FrameLen);
+            if (!RecvAll(ActiveRxSock, Cipher.data(), Cipher.size())) return false;
+            (void)detail::DecryptGcmFrameInto(KeyS2C_, ReadSeq++, Cipher, PlainBuf);
+            return true;
+        }
+
         auto RunNetwork()
             -> void
         {
@@ -500,12 +523,20 @@ namespace lr::phone
             struct ScopedTimerEnd { ~ScopedTimerEnd() { (void)timeEndPeriod(1); } } TimerGuard;
             (void)SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
             WSADATA Wsa{};
-            (void)WSAStartup(MAKEWORD(2, 2), &Wsa);
+            if (WSAStartup(MAKEWORD(2, 2), &Wsa) != 0)
+            {
+                PushUiState(L"网络初始化失败");
+                Active_.store(false, std::memory_order_release);
+                return;
+            }
+            struct SocketRuntime { ~SocketRuntime() { WSACleanup(); } } Runtime;
             const bool LogStats = GetEnvironmentVariableW(L"LR_PHONE_STATS_LOG", nullptr, 0) > 0;
             bool AllowUsb = GetEnvironmentVariableW(L"LR_PHONE_NO_USB", nullptr, 0) == 0;
 
             for (int Attempt = 0; Attempt < 2 && !Stopping_.load(std::memory_order_acquire); ++Attempt)
             {
+            UdpActive_ = false;
+            UdpRepairs_ = UdpLosses_ = 0;
             SOCKET Sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
             if (Sock == INVALID_SOCKET)
             {
@@ -648,6 +679,13 @@ namespace lr::phone
                 bool PingPending = false;
                 auto StatsWindowStart = std::chrono::steady_clock::now();
                 unsigned FramesInWindow = 0;
+                detail::PhoneUdp Udp([this](std::uint8_t Action)
+                {
+                    EnqueueControl(detail::MsgMediaPath, {Action});
+                });
+                bool RequireSync = false;
+                auto NextSync = std::chrono::steady_clock::now();
+                bool RequestUdp = false;
                 detail::PhoneFrameLag Lag;
                 std::int64_t PeakLagUs = 0;
                 unsigned AudioPktsInWindow = 0;
@@ -681,45 +719,54 @@ namespace lr::phone
                         }
                     }
 
-                    std::uint8_t LenBe[4]{};
-                    const int Got = recv(ActiveRxSock, reinterpret_cast<char*>(LenBe), 4, MSG_WAITALL);
-                    const int Err = Got < 0 ? WSAGetLastError() : 0;
-                    if (LogStats && Got != 4 && !Stopping_.load())
+                    const auto Ready = Udp.Poll(ActiveRxSock, PlainBuf);
+                    if (Ready == detail::PhoneUdp::Result::Closed) break;
+                    if (Ready == detail::PhoneUdp::Result::Again) continue;
+                    if (Ready == detail::PhoneUdp::Result::Tcp)
                     {
-                        std::fprintf(stderr, "[PHONE-LINK] header bytes=%d error=%d\n", Got, Err);
+                        if (!ReadStream(ActiveRxSock, ReadSeq, Cipher, PlainBuf)) break;
+                        if (PlainBuf.empty()) continue;
                     }
-                    if (Got < 0)
+                    else
                     {
-                        if (Err == WSAETIMEDOUT)
+                        UdpRepairs_ = Udp.Repairs();
+                        UdpLosses_ = Udp.Losses();
+                    }
+                    std::uint8_t Type = PlainBuf.front();
+                    auto Body = std::span<const std::uint8_t>(PlainBuf).subspan(1);
+                    if (Type == detail::MsgMediaPath && ActiveRxSock != Sock && !UsbFastPath_)
+                    {
+                        Udp.Control(ActiveRxSock, Body);
+                        if (UdpActive_ != Udp.Active())
                         {
-                            continue;
+                            UdpActive_ = Udp.Active();
+                            RequireSync = true;
+                            Lag = {};
+                            PeakLagUs = 0;
+                            FramesInWindow = AudioPktsInWindow = 0;
+                            BytesInWindow = 0;
+                            (void)detail::TakePhonePresents(Decoder_);
+                            StatsWindowStart = std::chrono::steady_clock::now();
+                            PushUiState(UdpActive_ ? L"局域网 UDP" : L"局域网 TCP");
+                            if (LogStats) std::fprintf(stderr, "[PHONE-LINK] media=%s\n", UdpActive_ ? "UDP" : "TCP");
                         }
-                        break;
+                        continue;
                     }
-                    if (Got != 4)
+                    if (Type == detail::MsgVideoBundle && Ready == detail::PhoneUdp::Result::Media)
                     {
-                        break;
+                        if (Body.size() < 4) continue;
+                        const unsigned Size = (unsigned(Body[0]) << 24) | (unsigned(Body[1]) << 16) |
+                            (unsigned(Body[2]) << 8) | Body[3];
+                        if (Size <= 14 || Size > Body.size() - 4 || Body.size() - 4 - Size <= 14) continue;
+                        const auto Config = Body.subspan(4, Size);
+                        Body = Body.subspan(4 + Size);
+                        if (!(Config[0] & 1) || !(Body[0] & 2) || (Config[0] & 4) != (Body[0] & 4) ||
+                            !std::equal(Config.begin()+1, Config.begin()+5, Body.begin()+1)) continue;
+                        (void)detail::PushPhoneDecoderFrame(Decoder_, detail::PhoneWindowRenderHwnd(Window_),
+                            (Body[0] & 4) != 0, true, Body[1]*256u+Body[2], Body[3]*256u+Body[4], 0,
+                            Config.subspan(14), detail::PhonePacing::Normal, false);
+                        Type = detail::MsgVideoFrame;
                     }
-                    const std::uint32_t FrameLen = (static_cast<std::uint32_t>(LenBe[0]) << 24) |
-                        (static_cast<std::uint32_t>(LenBe[1]) << 16) |
-                        (static_cast<std::uint32_t>(LenBe[2]) << 8) | LenBe[3];
-                    if (FrameLen < 17 || FrameLen > 8u * 1024u * 1024u)
-                    {
-                        break;
-                    }
-                    Cipher.resize(FrameLen);
-                    if (!RecvAll(ActiveRxSock, Cipher.data(), Cipher.size()))
-                    {
-                        if (LogStats && !Stopping_.load())
-                        {
-                            std::fprintf(stderr, "[PHONE-LINK] payload stopped error=%d\n", WSAGetLastError());
-                        }
-                        break;
-                    }
-                    const std::uint8_t Type = detail::DecryptGcmFrameInto(KeyS2C_, ReadSeq++, Cipher, PlainBuf);
-                    const auto Body = PlainBuf.size() > 1
-                        ? std::span<const std::uint8_t>(PlainBuf.data() + 1, PlainBuf.size() - 1)
-                        : std::span<const std::uint8_t>{};
                     if (Type == detail::MsgDirectEndpoint && Body.size() >= 34 && ActiveRxSock == Sock)
                     {
                         const std::uint16_t DirectPort =
@@ -736,6 +783,7 @@ namespace lr::phone
                             }
                             UsbFastPath_ = UsedUsb;
                             ActiveRxSock = Ds;
+                            RequestUdp = !UsedUsb && !GetEnvironmentVariableW(L"LR_PHONE_TCP_ONLY", nullptr, 0);
                             ReadSeq = 0;
                             PingPending = false;
                             NextPing = std::chrono::steady_clock::now();
@@ -753,6 +801,19 @@ namespace lr::phone
                     {
                         const std::uint8_t Flags = Body[0];
                         const bool IsConfig = (Flags & 1u) != 0;
+                        if (RequireSync && !IsConfig)
+                        {
+                            if (!(Flags & 2))
+                            {
+                                if (Now >= NextSync)
+                                {
+                                    EnqueueControl(detail::MsgKeyframe, {});
+                                    NextSync = Now + std::chrono::milliseconds(250);
+                                }
+                                continue;
+                            }
+                            RequireSync = false;
+                        }
                         const bool IsHevc = (Flags & 4u) != 0;
                         const bool ScreenOffNow = (Flags & 8u) != 0;
                         const bool VirtualNow = (Flags & 16u) != 0;
@@ -799,9 +860,24 @@ namespace lr::phone
                         const bool Press = GetTickCount64() < PressUntilMs_.load(std::memory_order_relaxed);
                         const auto Pacing = Press ? detail::PhonePacing::Press :
                             (ScreenOffNow ? detail::PhonePacing::PanelOff : detail::PhonePacing::Normal);
-                        detail::PushPhoneDecoderFrame(Decoder_, detail::PhoneWindowRenderHwnd(Window_),
-                            IsHevc, IsConfig, Fw, Fh, PtsUs,
-                            std::span<const std::uint8_t>(Body.data() + 14, Body.size() - 14), Pacing);
+                        if (!detail::PushPhoneDecoderFrame(Decoder_, detail::PhoneWindowRenderHwnd(Window_),
+                                IsHevc, IsConfig, Fw, Fh, PtsUs, Body.subspan(14), Pacing, (Flags & 2) != 0))
+                        {
+                            RequireSync = true;
+                            if (Now >= NextSync)
+                            {
+                                EnqueueControl(detail::MsgKeyframe, {});
+                                NextSync = Now + std::chrono::milliseconds(250);
+                            }
+                            if (LogStats) std::fprintf(stderr, "[PHONE-DEC] backlog, awaiting sync\n");
+                            continue;
+                        }
+                        // 初始化 DXGI 时接收线程可能停数百毫秒，暖机后再切换，避免 UDP 收包缓冲溢出。
+                        if (RequestUdp && !IsConfig)
+                        {
+                            RequestUdp = false;
+                            EnqueueControl(detail::MsgMediaPath, {1});
+                        }
                         if (!IsConfig)
                         {
                             ++FramesInWindow;
@@ -821,10 +897,15 @@ namespace lr::phone
                                 {
                                     std::fprintf(stderr, "[PHONE-STATS] fps=%.1f mbps=%.1f rtt=%dms path=%s "
                                         "codec=%s mode=%s audioPkts=%u %ux%u peakLag=%.1fms presentFps=%.1f panel=%s\n",
-                                        LiveFps_, LiveMbps_, LastRttMs_, UsbFastPath_ ? "USB" : "WiFi",
+                                        LiveFps_, LiveMbps_, LastRttMs_, UsbFastPath_ ? "USB" : UdpActive_ ? "UDP" : "TCP",
                                         IsHevc_ ? "HEVC" : "H264", VirtualDisplayActive_ ? "VIRTUAL" : "MIRROR",
                                         AudioPktsInWindow, VideoW_, VideoH_, PeakLagUs / 1000.0, PresentFps_,
                                         ScreenOff_ ? "off" : (Dim_ ? "dim" : "on"));
+                                    if (Udp.Active())
+                                    {
+                                        std::fprintf(stderr, "[PHONE-UDP] recovered=%u missing=%u\n",
+                                            Udp.Repairs(), Udp.Losses());
+                                    }
                                     PeakLagUs = 0;
                                 }
                                 FramesInWindow = 0;
@@ -899,7 +980,7 @@ namespace lr::phone
                 }
                 if (!Stopping_.load(std::memory_order_acquire))
                 {
-                    PushUiState(L"手机远控已断开（手机已自动恢复亮屏）");
+                    PushUiState(L"手机远控已断开");
                 }
             }
             catch (const std::exception& Err)
@@ -959,6 +1040,9 @@ namespace lr::phone
         bool CanDim_ = false;
         bool Dim_ = false;
         bool UsbFastPath_ = false;
+        std::atomic_bool UdpActive_{false};
+        std::atomic_uint UdpRepairs_{0};
+        std::atomic_uint UdpLosses_{0};
         bool VirtualDisplayActive_ = false;
         std::atomic_bool AudioEnabled_{true};
         detail::UsbForwardTunnel UsbTunnel_;
