@@ -493,9 +493,67 @@ namespace lr::windows
         const auto Index = Scan + (Extended ? 128 : 0);
         if (Scan && (PressedKeys.test(Index) || (Down && !(LParam & (1L << 30)))))
         {
+            const bool First = Down && !PressedKeys.test(Index);
             PressedKeys.set(Index, Down);
-            SendOrdered({InputKind::Key, Scan,
-                static_cast<std::uint16_t>((Down ? 1 : 0) | (Extended ? 2 : 0))});
+            const Input Event{InputKind::Key, Scan,
+                static_cast<std::uint16_t>((Down ? 1 : 0) | (Extended ? 2 : 0))};
+            if (!PasteKeys.empty())
+            {
+                if (PasteKeys.size() >= 64)
+                {
+                    Release();
+                    return;
+                }
+                PasteKeys.push_back(Event);
+                return;
+            }
+
+            // 只使用当前画面收到的修饰键，避免把 AltGr 或本机的组合键识别为剪贴板操作。
+            const bool Ctrl = PressedKeys.test(0x1D) || PressedKeys.test(0x9D);
+            const bool Shift = PressedKeys.test(0x2A) || PressedKeys.test(0x36);
+            const bool Clip = First && ClipboardReady && ClipboardSync && Callbacks.ClipboardShortcut &&
+                !PressedKeys.test(0x38) && !PressedKeys.test(0xB8) &&
+                !PressedKeys.test(0xDB) && !PressedKeys.test(0xDC);
+            const bool Paste = (Ctrl && WParam == 'V') || (!Ctrl && Shift && WParam == VK_INSERT);
+            if (Clip && Paste)
+            {
+                PasteKeys.push_back(Event);
+                Callbacks.ClipboardShortcut([Weak = weak_from_this(), Epoch = InputEpoch](bool Ok)
+                {
+                    if (const auto Self = Weak.lock())
+                    {
+                        (void)Self->PostUiTask([Weak, Epoch, Ok]
+                        {
+                            const auto Active = Weak.lock();
+                            if (!Active || Active->InputEpoch != Epoch || Active->PasteKeys.empty())
+                            {
+                                return;
+                            }
+                            if (!Ok || !Active->SurfaceFocused())
+                            {
+                                Active->Release();
+                                return;
+                            }
+                            std::vector<Input> Keys;
+                            Keys.swap(Active->PasteKeys);
+                            for (const auto& Key : Keys)
+                            {
+                                if (Active->InputEpoch != Epoch || !Active->SurfaceFocused())
+                                {
+                                    break;
+                                }
+                                Active->SendOrdered(Key);
+                            }
+                        });
+                    }
+                });
+                return;
+            }
+            SendOrdered(Event);
+            if (Clip && Ctrl && (WParam == 'C' || WParam == 'X' || WParam == VK_INSERT))
+            {
+                Callbacks.ClipboardShortcut({});
+            }
         }
     }
 
@@ -511,9 +569,29 @@ namespace lr::windows
                 ShowPanel(detail::MenuPage(Id));
                 return true;
             }
+            if (WParam == VK_RIGHT && detail::LeafMenuPage(Id) != detail::PanelPage::Menu && IsWindowEnabled(Target))
+            {
+                ShowLeafPanel(detail::LeafMenuPage(Id));
+                for (const auto Child : Focusables())
+                {
+                    if (GetParent(Child) == LeafPanel)
+                    {
+                        FocusLocal(Child);
+                        break;
+                    }
+                }
+                return true;
+            }
             if (WParam == VK_LEFT && Page != detail::PanelPage::Menu && Id != detail::BitrateSliderId &&
                 Id != detail::ReportId)
             {
+                if (LeafPage != detail::PanelPage::Menu)
+                {
+                    const auto Trigger = detail::LeafAction(LeafPage);
+                    ShowLeafPanel(detail::PanelPage::Menu);
+                    FocusLocal(Control(Trigger));
+                    return true;
+                }
                 const auto ParentId = detail::MenuAction(Page);
                 ShowPanel(detail::PanelPage::Menu);
                 FocusLocal(Control(ParentId));

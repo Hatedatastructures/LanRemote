@@ -65,6 +65,7 @@ namespace lr::windows
         Phase Phase = Phase::Disconnected;
         std::uint64_t Generation = 0;
         bool Hosting = false;
+        bool WirelessDisplay = false;
         SessionTool Tool = SessionTool::Desktop;
         bool SignalingViaHub = false;
         bool Proxied = false;
@@ -339,6 +340,8 @@ namespace lr::windows
         void AllowClipboard(bool Allowed, std::uint64_t Generation);
         void RequestClipboard(bool ReadRemote, std::uint64_t Generation);
         void SyncClipboard(bool Enabled, std::uint64_t Generation);
+        /** @brief 仅供已聚焦的会话窗口调用。空回调表示刚复制，非空回调表示等待粘贴。 */
+        void ClipboardShortcut(std::uint64_t Generation, std::function<void(bool)> ResumePaste);
         void AllowSystemAudio(bool Enabled);
         void MuteSystemAudio(bool Muted, std::uint64_t Generation);
         void SelectDisplay(unsigned Display, std::uint64_t Generation);

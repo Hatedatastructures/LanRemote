@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -92,11 +93,12 @@ namespace lr::windows
      * @param InteractiveReadable 运行于 LocalSystem 服务代理时为真，授予交互用户读取权限。
      * @param ClipboardWindow 剪贴板所属窗口句柄。
      * @param Wait 单帧读取超时。
+     * @param MayWriteText 文本传输完成后重新检查授权和本机剪贴板是否仍允许写入。
      * @return 成功写入本机剪贴板时返回真。
      */
     auto ReceiveRichClipboard(ControlChannel& Wire, const ClipboardSnapshot& Meta,
         const std::filesystem::path& StagingRoot, bool InteractiveReadable, void* ClipboardWindow,
-        std::chrono::milliseconds Wait)
+        std::chrono::milliseconds Wait, std::function<bool()> MayWriteText = {})
         -> asio::awaitable<bool>;
 
 } // namespace lr::windows

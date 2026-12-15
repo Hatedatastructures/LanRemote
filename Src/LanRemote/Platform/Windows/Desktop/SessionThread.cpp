@@ -353,55 +353,41 @@ namespace lr::windows
         -> void
     {
         const auto Lifetime = Implementation;
-        if (!Lifetime->OnUiThread())
+        const auto Apply = [Lifetime, Target = static_cast<HWND>(Pane), RestoreFocus, PreferredHeight]()
         {
-            (void)Lifetime->PostUiTask(
-                [Lifetime, Pane, RestoreFocus, PreferredHeight]()
+            auto& Self = *Lifetime;
+            if (!Target)
+            {
+                if (std::exchange(Self.ToolPane, nullptr))
                 {
-                    auto& Self = *Lifetime;
-                    Self.ToolPane = static_cast<HWND>(Pane);
-                    Self.ToolPaneHeight = PreferredHeight;
-                    const bool Open = Pane != nullptr;
-                    if (std::exchange(Self.ExternalPanelOpen, Open) != Open && Open)
-                    {
-                        Self.Release();
-                    }
-                    if (!Self.Window)
-                    {
-                        return;
-                    }
-                    if (Pane)
-                    {
-                        detail::ApplyWin11PopupMaterial(
-                            Self.ToolPane, Self.DarkTheme && !detail::HighContrast(), false, Self.Colors.Edge);
-                        Self.PanelOpen = true;
-                        Self.Layout();
-                    }
-                    else
-                    {
-                        Self.DismissPanel(RestoreFocus);
-                    }
-                });
-            return;
-        }
-        auto& Self = *Lifetime;
-        Self.ToolPane = static_cast<HWND>(Pane);
-        Self.ToolPaneHeight = PreferredHeight;
-        SetExternalPanel(Pane != nullptr, false);
-        if (!Self.Window)
-        {
-            return;
-        }
-        if (Pane)
-        {
-            detail::ApplyWin11PopupMaterial(Self.ToolPane, Self.DarkTheme && !detail::HighContrast(), false,
+                    Self.ExternalPanelOpen = false;
+                    Self.DismissPanel(RestoreFocus);
+                }
+                return;
+            }
+            // Flutter 创建期间，用户可能已经切换菜单或退出会话。
+            if (!std::exchange(Self.ToolRequested, false) || !Self.PanelOpen || !Self.Window || Self.Closing)
+            {
+                PostMessageW(Target, WM_CLOSE, 0, 0);
+                return;
+            }
+            Self.ToolPane = Target;
+            Self.ToolPaneHeight = PreferredHeight;
+            if (!std::exchange(Self.ExternalPanelOpen, true))
+            {
+                Self.Release();
+            }
+            detail::ApplyWin11PopupMaterial(Target, Self.DarkTheme && !detail::HighContrast(), false,
                 Self.Colors.Edge);
-            Self.PanelOpen = true;
             Self.Layout();
+        };
+        if (Lifetime->OnUiThread())
+        {
+            Apply();
         }
         else
         {
-            Self.DismissPanel(RestoreFocus);
+            (void)Lifetime->PostUiTask(Apply);
         }
     }
 

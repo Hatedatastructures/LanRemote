@@ -603,6 +603,9 @@ function Test-FixedWorkspace($Client, $Size) {
     $Hits = [ordered]@{}
     foreach ($Point in @(
         @{ Name='caption'; X=120; Y=22; Expected=2 },
+        @{ Name='dragAfterTools'; X=-208; Y=22; Expected=2 },
+        @{ Name='displays'; X=-168; Y=22; Expected=1 },
+        @{ Name='account'; X=-128; Y=22; Expected=1 },
         @{ Name='minimize'; X=-69; Y=22; Expected=8 },
         @{ Name='close'; X=-23; Y=22; Expected=20 },
         @{ Name='leftEdge'; X=1; Y=110; Expected=1 },
@@ -622,6 +625,7 @@ function Test-FixedWorkspace($Client, $Size) {
     }
     $null = Set-ProductWindowSize $Client
     $null = [LanRemoteWorkspace.Window]::WorkspaceMessage($Window, $Owner, 0xA3, 2, 0)
+    if ([LanRemoteWorkspace.Window]::IsZoomed($Window)) { throw 'Caption double-click maximized the workspace.' }
     $null = [LanRemoteWorkspace.Window]::WorkspaceMessage($Window, $Owner, 0x112, 0xF030, 0)
     if ([LanRemoteWorkspace.Window]::IsZoomed($Window)) { throw 'The workspace maximized.' }
     $null = Set-ProductWindowSize $Client

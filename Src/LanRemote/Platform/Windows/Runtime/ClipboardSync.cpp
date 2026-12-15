@@ -67,6 +67,12 @@ namespace lr::windows
         Current.Info.ClipboardSync = false;
         Current.ObservedLocal.reset();
         Current.ObservedRemote.reset();
+        Current.LastSyncedClipboardHash.reset();
+        Current.CopyUntil = {};
+        if (auto Resume = std::exchange(Current.ResumePaste, {}))
+        {
+            Resume(false);
+        }
     }
 
     auto DesktopService::State::ClipboardForeground(void* Surface) const
@@ -80,8 +86,14 @@ namespace lr::windows
         {
             return true;
         }
-        const auto Viewer = Surface ? GetAncestor(static_cast<HWND>(Surface), GA_ROOT) : nullptr;
-        return Viewer && GetForegroundWindow() == Viewer && UserDesktopActive();
+        const auto Foreground = GetForegroundWindow();
+        const auto Matches = [Foreground](void* Target)
+        {
+            return Target && GetAncestor(static_cast<HWND>(Target), GA_ROOT) == Foreground;
+        };
+        return Foreground && UserDesktopActive() && (Matches(Surface) ||
+            (Active && std::ranges::any_of(Active->DisplaySurfaces,
+                [&](const auto& Item) { return Matches(Item.second); })));
     }
 
     auto DesktopService::State::AutomaticClipboard(runtime::Session& Current, void* Surface) const
@@ -93,15 +105,20 @@ namespace lr::windows
         {
             return {};
         }
-        Current.NextClipboardSample = Now + std::chrono::seconds(2);
+        Current.NextClipboardSample = Now + (Now < Current.CopyUntil
+                ? std::chrono::milliseconds(45) : std::chrono::milliseconds(350));
         auto Local = InspectTextClipboard();
         if (!Local)
         {
             return {};
         }
         const bool Changed = Current.ObservedLocal && *Current.ObservedLocal != *Local;
+        if (Changed)
+        {
+            Current.CopyUntil = {};
+        }
         Current.ObservedLocal = *Local;
-        if (Changed && !Local->empty())
+        if (Changed && !Local->empty() && Now >= Current.CopyUntil)
         {
             return runtime::ClipboardRequest{
                 false, {ClipboardResult::Success, std::move(*Local)}, Current.SyncRevision, {}};
@@ -211,7 +228,9 @@ namespace lr::windows
         co_await Current.Wire->Write(Kind::ClipboardAck, Bytes{1}, runtime::WireWait);
         const bool Applied = co_await ReceiveRichClipboard(*Current.Wire, Meta,
             ClipboardStagingRoot(), Options.ManagedReceiver, Options.ClipboardOwner,
-            runtime::WireWait);
+            runtime::WireWait, [&Current] {
+                return Current.Ready && !Current.Stopped && Current.Info.ClipboardAllowed && InputDesktopIsDefault();
+            });
         if (Applied)
         {
             Current.LastClipboardSeq = ClipboardSequence();
@@ -224,28 +243,43 @@ namespace lr::windows
         -> asio::awaitable<void>
     {
         const auto Now = Clock::now();
-        if (!Current.RichClipboardSupported || !Current.Info.ClipboardSync ||
-            Now < Current.NextRichClipboardPoll || !ClipboardForeground(Surface))
+        if (!Current.RichClipboardSupported || !Current.Info.ClipboardSync || !Options.ClipboardOwner ||
+            LocalInteraction || !InputDesktopIsDefault())
         {
             co_return;
         }
+        const auto Seq = ClipboardSequence();
+        if (Current.CopySequence != Seq)
+        {
+            Current.CopyUntil = {};
+        }
+        const bool Copying = Now < Current.CopyUntil;
+        const bool Foreground = ClipboardForeground(Surface);
+        if ((!Foreground && !Copying) ||
+            (!Current.ResumePaste && !Copying && Now < Current.NextRichClipboardPoll))
+        {
+            co_return;
+        }
+        const auto Revision = Current.SyncRevision;
         Current.NextRichClipboardPoll = Now + std::chrono::milliseconds(250);
 
-        // 1) 检测主控端本地剪贴板变化（零开销序列号对比），自动推送文本、图片或文件至被控端。
-        if (Options.ClipboardOwner && InputDesktopIsDefault())
+        // 用户在远端刚复制时，先等目标程序更新，避免把主控端的旧文本反向推回。
+        if (Foreground && !Copying)
         {
-            const auto Seq = ClipboardSequence();
             if (Seq != Current.LastClipboardSeq)
             {
                 auto* Owner = Options.ClipboardOwner;
                 const auto Local = co_await AsyncRuntime::CoRunCompute(
                     AsyncRuntime::Shared().ComputePool(),
                     [Owner] { return CaptureRichClipboard(Owner); });
-                if (!Local.Busy)
+                if (Current.Stopped || !Current.Info.ClipboardSync || Current.SyncRevision != Revision ||
+                    !ClipboardForeground(Surface) || ClipboardSequence() != Seq ||
+                    Clock::now() < Current.CopyUntil || Local.Busy)
                 {
-                    Current.LastClipboardSeq = Seq;
+                    co_return;
                 }
-                if (!Local.Busy && Local.Kind != ClipboardPayloadKind::Empty &&
+                Current.LastClipboardSeq = Seq;
+                if (Local.Kind != ClipboardPayloadKind::Empty &&
                     Current.LastSyncedClipboardHash != Local.Hash)
                 {
                     co_await Current.Wire->Write(
@@ -265,7 +299,11 @@ namespace lr::windows
             }
         }
 
-        // 2) 轮询被控端富剪贴板最新摘要；有更新时自动拉取并写入主控端剪贴板（支持直接 Ctrl+V 粘贴文件/图片/文本）。
+        if (Current.ResumePaste && !Copying)
+        {
+            co_return;
+        }
+        // 普通轮询限于前台。刚按下复制键后，短暂允许本次文本回读完成。
         Bytes PollBody;
         if (Current.LastSyncedClipboardHash)
         {
@@ -283,17 +321,24 @@ namespace lr::windows
         {
             co_return;
         }
-        if (Current.LastSyncedClipboardHash == Meta.Hash || !Options.ClipboardOwner ||
-            !InputDesktopIsDefault())
+        const auto MayApply = [this, &Current, Surface, Seq, Revision, Text = Meta.Kind == ClipboardPayloadKind::Text]
+        {
+            const bool FinishingCopy = Text && Clock::now() < Current.CopyUntil && Seq == Current.CopySequence;
+            return !Current.Stopped && Current.Info.ClipboardSync && Current.SyncRevision == Revision &&
+                !LocalInteraction && InputDesktopIsDefault() && ClipboardSequence() == Seq &&
+                (ClipboardForeground(Surface) || FinishingCopy);
+        };
+        if (Current.LastSyncedClipboardHash == Meta.Hash || !MayApply())
         {
             co_await Current.Wire->Write(Kind::ClipboardAck, Bytes{0}, runtime::WireWait);
             co_return;
         }
         co_await Current.Wire->Write(Kind::ClipboardAck, Bytes{1}, runtime::WireWait);
         const bool Applied = co_await ReceiveRichClipboard(*Current.Wire, Meta,
-            ClipboardStagingRoot(), false, Options.ClipboardOwner, runtime::WireWait);
+            ClipboardStagingRoot(), false, Options.ClipboardOwner, runtime::WireWait, MayApply);
         if (Applied)
         {
+            Current.CopyUntil = {};
             Current.LastClipboardSeq = ClipboardSequence();
             Current.LastSyncedClipboardHash = Meta.Hash;
             Current.Info.ClipboardResult = ClipboardResult::Success;
@@ -337,13 +382,14 @@ namespace lr::windows
                 }
                 if (Request.SyncRevision)
                 {
-                    if (Current.ObservedRemote &&
-                        !std::ranges::equal(*Current.ObservedRemote, Content) &&
+                    if ((Current.ObservedRemote || Clock::now() < Current.CopyUntil) &&
+                        (!Current.ObservedRemote || !std::ranges::equal(*Current.ObservedRemote, Content)) &&
                         ClipboardForeground(Request.Surface) &&
                         InspectTextClipboard() == Request.LocalAtRequest &&
                         WriteClipboard(Content, true) == ClipboardResult::Success)
                     {
                         Current.ObservedLocal = Bytes(Content.begin(), Content.end());
+                        Current.CopyUntil = {};
                     }
                     Current.ObservedRemote = Bytes(Content.begin(), Content.end());
                 }

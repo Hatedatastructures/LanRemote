@@ -5,6 +5,8 @@
 #include "PairEntry.hpp"
 #include "WorkspaceText.hpp"
 
+#include <shellapi.h>
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -462,6 +464,15 @@ auto WorkspaceBridge::State::Command(std::string_view Action, const workspace::V
         VirtualStatus_ = win::ProbeVirtualDisplay();
         VirtualInstallerAvailable_ = workspace::FindVirtualDriverFiles().has_value();
     }
+    else if (Action == "displayLayout")
+    {
+        // 仅打开 Windows 显示设置，屏幕排列和方向由用户在系统窗口中调整。
+        if (reinterpret_cast<INT_PTR>(ShellExecuteW(Window_, L"open", L"ms-settings:display",
+                nullptr, nullptr, SW_SHOWNORMAL)) <= 32)
+        {
+            throw std::runtime_error("无法打开显示设置，请从 Windows 设置进入系统 → 显示。");
+        }
+    }
     else if (Action == "localDialog")
     {
         FlutterDialog_ = workspace::Toggle(Args, "engaged");
@@ -554,10 +565,6 @@ auto WorkspaceBridge::State::Command(std::string_view Action, const workspace::V
     else if (Action == "sessionPreferences")
     {
         ApplySessionPreferences(Args);
-    }
-    else if (Action == "fileLimit")
-    {
-        SaveFileLimit(Args);
     }
     else if (Action == "hostAudio")
     {

@@ -40,6 +40,8 @@ namespace workspace
             {Value("accountOnline"), Value(AccountOnline)},
             {Value("trustedLanDirect"), Value(TrustedLanDirect)},
             {Value("phoneHost"), Value(PhoneHost)},
+            {Value("phoneModel"), Value(PhoneModel)},
+            {Value("hasAlias"), Value(HasAlias)},
             {Value("lanShare"), Value(LanShare)},
             {Value("phoneReady"), Value(PhoneReady)},
         });

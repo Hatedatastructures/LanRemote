@@ -78,17 +78,25 @@ namespace lr::windows
         const int W = Item.rcItem.right - Item.rcItem.left;
         const int H = Item.rcItem.bottom - Item.rcItem.top;
         detail::GlassSurface Glass(Item.hDC, W, H, MicaActive, Colors.Chrome);
-        const float Radius = Scaled(7) * 0.5f;
-        const float Cy = H * 0.5f;
-        const auto DotColor = CanRetry ? Colors.Danger
-            : Ready                    ? (DarkTheme ? RGB(92, 207, 165) : RGB(15, 138, 95))
-                                       : Colors.Muted;
-        Glass.FillCircle(Radius + 1.0f, Cy, Radius, DotColor);
-        RECT TextRect{static_cast<LONG>(Radius * 2.0f) + Scaled(7), 0, W, H};
+        const bool Timing = Ready && ConnectedSince && !CanRetry && !Closing;
         wchar_t Text[40]{};
         GetWindowTextW(Status, Text, static_cast<int>(std::size(Text)));
-        Glass.RenderText(Window, CaptionFont ? CaptionFont : Font, Text, TextRect, Colors.Muted,
+        if (Timing && IconFont)
+        {
+            const auto ClockIcon = HasBundledIcons() ? L"\ue08b" : L"\uE917";
+            Glass.RenderText(Window, IconFont, ClockIcon, {0, 0, Scaled(18), H}, Colors.Accent,
+                DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
+        }
+        else
+        {
+            const auto Ink = CanRetry ? Colors.Danger : Timing ? Colors.Accent : Colors.Muted;
+            Glass.FillCircle(static_cast<float>(Scaled(8)), H * 0.5f, Scaled(6) * 0.5f, Ink);
+        }
+        const RECT TextRect{Scaled(24), 0, W - Scaled(5), H};
+        const auto Face = Timing && CaptionFont ? CaptionFont : SmallFont;
+        Glass.RenderText(Window, Face ? Face : Font, Text, TextRect, Timing ? Colors.Text : Colors.Muted,
             DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+        Glass.FillRoundRect({W - 1, Scaled(10), W, H - Scaled(10)}, 0, Colors.Muted, 48);
         Glass.BlitTo(Item.hDC, Item.rcItem.left, Item.rcItem.top);
     }
 
@@ -181,40 +189,34 @@ namespace lr::windows
     {
         const auto Mode =
             std::ranges::find(Displays, static_cast<unsigned>(Item.itemData), &DisplayMode::Id);
-        const auto Dc = Item.hDC;
-        const auto Saved = SaveDC(Dc);
-        auto Bounds = Item.rcItem;
-        detail::Fill(Dc, Bounds, Colors.Field);
+        const int W = Item.rcItem.right - Item.rcItem.left;
+        const int H = Item.rcItem.bottom - Item.rcItem.top;
+        detail::GlassSurface Canvas(Item.hDC, W, H, false, Colors.Field);
         if (Mode != Displays.end() && Item.itemID != static_cast<UINT>(-1))
         {
+            const bool Active = IsCurrentDisplay(*Mode);
             const bool Selected = (Item.itemState & ODS_SELECTED) != 0;
-            const auto Background = Selected ? Colors.Selection : Colors.Canvas;
-            Bounds.bottom -= Scaled(4);
-            detail::RoundedBox(Dc, Bounds, Scaled(7), Background,
-                (Item.itemState & ODS_FOCUS) ? Colors.Accent
-                    : Selected               ? Background
-                                             : Colors.Edge);
-            if (Font)
+            if (Selected)
             {
-                SelectObject(Dc, Font);
+                Canvas.FillRoundRect({0, 0, W, H - Scaled(2)}, static_cast<float>(Scaled(5)),
+                    DarkTheme ? RGB(255, 255, 255) : RGB(0, 0, 0), DarkTheme ? 26 : 15);
             }
-            SetBkMode(Dc, TRANSPARENT);
-            SetTextColor(Dc, Selected ? Colors.OnSelection : Colors.Text);
-            Bounds.left += Scaled(10);
-            Bounds.right -= Scaled(10);
-            const auto Label = DisplayName(*Mode) + (IsCurrentDisplay(*Mode) ? L" · 当前" : L"");
-            const auto Pixels = std::to_wstring(Mode->Width) + L" × " + std::to_wstring(Mode->Height) +
-                (Mode->Refresh >= 15 ? L" @" + std::to_wstring(Mode->Refresh) + L"Hz" : L"") +
+            if (Active)
+            {
+                Canvas.FillCircle(static_cast<float>(Scaled(18)), (H - Scaled(2)) * 0.5f,
+                    static_cast<float>(Scaled(2)), Colors.Text);
+            }
+            constexpr UINT Line = DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
+            const auto Pixels = SizeLabel({Mode->Width, Mode->Height}) +
+                (Mode->Refresh >= 15 ? L" · " + std::to_wstring(Mode->Refresh) + L" Hz" : L"") +
                 (Mode->Hdr ? L" · HDR" : L"");
-            RECT Title = Bounds;
-            Title.right = Bounds.left + (Bounds.right - Bounds.left) * 44 / 100;
-            constexpr UINT Flags = DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
-            DrawTextW(Dc, Label.c_str(), -1, &Title, Flags);
-            Bounds.left = Title.right;
-            SetTextColor(Dc, Colors.Muted);
-            DrawTextW(Dc, Pixels.c_str(), -1, &Bounds, Flags | DT_RIGHT);
+            const int Split = std::min(W / 2, Scaled(120));
+            Canvas.RenderText(LeafPanel, Font, DisplayName(*Mode).c_str(),
+                {Scaled(34), 0, Split, H - Scaled(2)}, Colors.Text, Line);
+            Canvas.RenderText(LeafPanel, SmallFont, Pixels.c_str(),
+                {Split + Scaled(4), 0, W - Scaled(10), H - Scaled(2)}, Colors.Muted, Line | DT_RIGHT);
         }
-        RestoreDC(Dc, Saved);
+        Canvas.BlitTo(Item.hDC, Item.rcItem.left, Item.rcItem.top);
     }
 
     auto SessionWindow::State::PopupGlassActive() const noexcept
@@ -292,11 +294,8 @@ namespace lr::windows
             RECT Card{Scaled(2), Top + Scaled(2), ContentW - Scaled(2), Bottom - Scaled(2)};
             if (Active)
             {
-                Canvas.FillRoundRect(Card, static_cast<float>(Scaled(6)),
-                    DarkTheme ? RGB(96, 205, 255) : RGB(0, 103, 192), DarkTheme ? 42 : 24);
-                RECT Pill{Card.left + Scaled(2), Card.top + Scaled(7), Card.left + Scaled(5),
-                    Card.bottom - Scaled(7)};
-                Canvas.FillRoundRect(Pill, static_cast<float>(Scaled(2)), Colors.Accent, 255);
+                Canvas.FillCircle(static_cast<float>(Scaled(18)), (Top + Bottom) * 0.5f,
+                    static_cast<float>(Scaled(2)), Colors.Text);
             }
             else if (Hover)
             {
@@ -304,12 +303,12 @@ namespace lr::windows
                     DarkTheme ? RGB(255, 255, 255) : RGB(0, 0, 0), DarkTheme ? 26 : 16);
             }
             const auto Label = SizeLabel(Size);
-            RECT TextBox{Card.left + Scaled(12), Card.top, Card.right - Scaled(52), Card.bottom};
+            RECT TextBox{Scaled(34), Card.top, Card.right - Scaled(52), Card.bottom};
             Canvas.RenderText(LeafPanel ? LeafPanel : Window, Font, Label.c_str(), TextBox,
-                Active ? Colors.OnSelection : Colors.Text, DT_VCENTER | DT_SINGLELINE | DT_LEFT | DT_NOPREFIX);
+                Colors.Text, DT_VCENTER | DT_SINGLELINE | DT_LEFT | DT_NOPREFIX);
             if (Active || NativeOrig)
             {
-                const wchar_t* Mark = Active ? L"✓ 当前" : L"原生";
+                const wchar_t* Mark = Active ? L"当前" : L"原生";
                 RECT MarkBox{Card.right - Scaled(54), Card.top, Card.right - Scaled(10), Card.bottom};
                 Canvas.RenderText(LeafPanel ? LeafPanel : Window, SmallFont ? SmallFont : Font, Mark, MarkBox,
                     Active ? Colors.Accent : Colors.Muted,
@@ -353,41 +352,46 @@ namespace lr::windows
     {
     }
 
-    auto SessionWindow::State::DrawBitrateSlider(const NMCUSTOMDRAW& Item) const
-        -> LRESULT
+    auto SessionWindow::State::BitrateRail(HWND Slider) const -> RECT
     {
-        if (Item.dwDrawStage != CDDS_PREPAINT)
-        {
-            return CDRF_DODEFAULT;
-        }
+        RECT Bounds{};
+        GetClientRect(Slider, &Bounds);
+        const int Inset = std::min(Scaled(11), std::max(0, (static_cast<int>(Bounds.right) - 1) / 2));
+        Bounds.left += Inset;
+        Bounds.right -= Inset;
+        return Bounds;
+    }
+
+    auto SessionWindow::State::DrawBitrateSlider(HWND Slider, HDC Dc) const -> void
+    {
         RECT Area{};
-        RECT Rail{};
-        RECT Thumb{};
-        GetClientRect(Item.hdr.hwndFrom, &Area);
-        SendMessageW(Item.hdr.hwndFrom, TBM_GETCHANNELRECT, 0, reinterpret_cast<LPARAM>(&Rail));
-        SendMessageW(Item.hdr.hwndFrom, TBM_GETTHUMBRECT, 0, reinterpret_cast<LPARAM>(&Thumb));
-        const LONG X = (Thumb.left + Thumb.right) / 2;
-        const LONG Y = (Area.top + Area.bottom) / 2;
-        const int Height = Scaled(2);
-        const int Radius = Scaled(5);
-        const bool Enabled = IsWindowEnabled(Item.hdr.hwndFrom);
-        const auto Accent = Enabled ? Colors.Accent : Colors.Disabled;
-        detail::Fill(Item.hdc, Area, Colors.Field);
-        detail::RoundedBox(Item.hdc, {Rail.left, Y - Height, Rail.right, Y + Height}, 2 * Height,
-            Colors.Edge, Colors.Edge);
+        GetClientRect(Slider, &Area);
+        if (Area.right <= 0 || Area.bottom <= 0)
+        {
+            return;
+        }
+        const auto Rail = BitrateRail(Slider);
+        const auto Limit = std::max(1, static_cast<int>(SendMessageW(Slider, TBM_GETRANGEMAX, 0, 0)));
+        const int Position = static_cast<int>(SendMessageW(Slider, TBM_GETPOS, 0, 0));
+        const int X = BitrateDragX < 0 ? Rail.left + MulDiv(Position, Rail.right - Rail.left, Limit)
+                                      : std::clamp(BitrateDragX, static_cast<int>(Rail.left), static_cast<int>(Rail.right));
+        const int Y = Area.bottom / 2;
+        const int Half = std::max(1, Scaled(2));
+        const int Radius = std::min(Scaled(8), std::max(1, Y - 1));
+        const auto Ink = IsWindowEnabled(Slider) ? Colors.Accent : Colors.Disabled;
+        detail::GlassSurface Canvas(Dc, Area.right, Area.bottom, false, Colors.Field);
+        Canvas.FillRoundRect({Rail.left, Y - Half, Rail.right, Y + Half}, static_cast<float>(Half),
+            Colors.Muted, 65);
         if (X > Rail.left)
         {
-            detail::RoundedBox(Item.hdc, {Rail.left, Y - Height, X, Y + Height}, 2 * Height, Accent, Accent);
+            Canvas.FillRoundRect({Rail.left, Y - Half, X, Y + Half}, static_cast<float>(Half), Ink, 255);
         }
-        if ((Item.uItemState & CDIS_FOCUS) || GetFocus() == Item.hdr.hwndFrom)
-        {
-            const int Ring = Radius + Scaled(3);
-            detail::RoundedBox(Item.hdc, {X - Ring, Y - Ring, X + Ring, Y + Ring}, 2 * Ring, Colors.Field,
-                Accent);
-        }
-        detail::RoundedBox(Item.hdc, {X - Radius, Y - Radius, X + Radius, Y + Radius}, 2 * Radius, Accent,
-            Accent);
-        return CDRF_SKIPDEFAULT;
+        const float Cx = static_cast<float>(X), Cy = static_cast<float>(Y);
+        const bool Focused = GetFocus() == Slider && !(SendMessageW(Slider, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS);
+        Canvas.FillCircle(Cx, Cy, static_cast<float>(Radius), Focused ? Ink : Colors.Edge);
+        Canvas.FillCircle(Cx, Cy, static_cast<float>(std::max(1, Radius - Scaled(1))), Colors.Field);
+        Canvas.FillCircle(Cx, Cy, Radius * (BitrateDragX >= 0 ? 0.72f : 0.58f), Ink);
+        Canvas.BlitTo(Dc, 0, 0);
     }
 
     auto SessionWindow::State::PaintPanelBackground(HWND Hwnd, HDC Dc) const
@@ -404,25 +408,40 @@ namespace lr::windows
         {
             detail::Fill(Dc, Area, Colors.Field);
         }
-        // 仅在 1 级菜单的「全屏」上方绘制 1px 柔和分组细线。
+        const auto Divider = [&](unsigned Id)
+        {
+            const auto Target = Control(Id);
+            RECT Bounds{};
+            if (!Target || GetParent(Target) != Hwnd || !IsWindowVisible(Target) || !GetWindowRect(Target, &Bounds))
+                return;
+            MapWindowPoints(nullptr, Hwnd, reinterpret_cast<LPPOINT>(&Bounds), 2);
+            if (Bounds.top > Scaled(12))
+            {
+                const int Y = Bounds.top - Scaled(5);
+                detail::Fill(Dc, {Scaled(12), Y, Area.right - Scaled(12), Y + 1}, Colors.Edge);
+            }
+        };
         if (Hwnd == Panel)
         {
-            if (const auto FullscreenBtn = Control(detail::FullscreenId);
-                FullscreenBtn && IsWindowVisible(FullscreenBtn))
+            Divider(detail::FullscreenId);
+        }
+        else if (Hwnd == SubPanel && Page == detail::PanelPage::Displays)
+        {
+            Divider(ScaleCount() ? detail::FirstScaleId : detail::ScaleTitleId);
+            Divider(IsWindowVisible(Control(detail::SwitchDisplayId)) ? detail::SwitchDisplayId
+                : IsWindowVisible(Control(detail::DetachId)) ? detail::DetachId : detail::DisplayOptionsId);
+        }
+        else if (Hwnd == SubPanel && Page == detail::PanelPage::Presets)
+        {
+            Divider(detail::FollowRateId);
+            if (Callbacks.TrueColor)
             {
-                RECT BtnRect{};
-                if (GetWindowRect(FullscreenBtn, &BtnRect))
-                {
-                    MapWindowPoints(nullptr, Hwnd, reinterpret_cast<LPPOINT>(&BtnRect), 2);
-                    const int SepY = BtnRect.top - Scaled(4);
-                    const int W = Area.right - Area.left;
-                    detail::GlassSurface LineSurf(Dc, W, 2, PopupGlassActive(), Colors.Field);
-                    RECT Line{Scaled(12), 0, W - Scaled(12), 1};
-                    LineSurf.FillRoundRect(Line, 0.0f, DarkTheme ? RGB(255, 255, 255) : RGB(0, 0, 0),
-                        DarkTheme ? 28 : 20);
-                    LineSurf.BlitTo(Dc, 0, SepY);
-                }
+                Divider(detail::TrueColorId);
             }
+        }
+        else if (Hwnd == LeafPanel && LeafPage == detail::PanelPage::CustomBitrate)
+        {
+            Divider(detail::FirstBitrateId);
         }
     }
 
@@ -461,13 +480,13 @@ namespace lr::windows
             SetBkMode(Dc, TRANSPARENT);
             return reinterpret_cast<LRESULT>(GetStockObject(NULL_BRUSH));
         }
-        const auto Fill = GetParent(Target) == Panel ? Colors.Field
+        const auto Fill = IsMenuPopup(GetParent(Target)) ? Colors.Field
             : Target == Notice                       ? Colors.Canvas
                                                      : Colors.Chrome;
         SetBkColor(Dc, Fill);
         SetTextColor(Dc,
             Target == Status || Target == Control(detail::ChoiceNoteId) ||
-                    Target == Control(detail::RateTitleId) || Target == Control(detail::BitrateTitleId)
+                    Target == Control(detail::BitrateTitleId)
                 ? Colors.Muted
                 : Colors.Text);
         SetDCBrushColor(Dc, Fill);
@@ -503,7 +522,7 @@ namespace lr::windows
             DrawDisplay(Item);
             return true;
         }
-        if (WParam == detail::RateTitleId || WParam == detail::BitrateTitleId ||
+        if (WParam == detail::BitrateTitleId ||
             WParam == detail::ScaleTitleId || WParam == detail::SubmenuTitleId ||
             WParam == detail::ChoiceNoteId)
         {
@@ -518,7 +537,7 @@ namespace lr::windows
         if (WParam == detail::ChartId)
         {
             Performance.DrawDashboard(SubPanel ? SubPanel : Hwnd, Item.hDC, Item.rcItem,
-                GetDpiForWindow(Hwnd), Font, SmallFont, HeadingFont, Colors, DarkTheme, DeviceName,
+                GetDpiForWindow(Hwnd), Font, SmallFont, MetricFont, Colors, DarkTheme, DeviceName,
                 LastStatus, VideoWidth, VideoHeight);
             return true;
         }

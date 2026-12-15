@@ -17,6 +17,63 @@ namespace lr::windows
     {
         auto& Self = *reinterpret_cast<State*>(Ref);
         const auto Lifetime = Self.shared_from_this();
+        if (GetDlgCtrlID(Target) == detail::BitrateSliderId)
+        {
+            switch (Message)
+            {
+            case WM_ERASEBKGND:
+                return TRUE;
+            case WM_PRINTCLIENT:
+                Self.DrawBitrateSlider(Target, reinterpret_cast<HDC>(WParam));
+                return 0;
+            case WM_PAINT:
+            {
+                PAINTSTRUCT Paint{};
+                const auto Dc = BeginPaint(Target, &Paint);
+                Self.DrawBitrateSlider(Target, Dc);
+                EndPaint(Target, &Paint);
+                return 0;
+            }
+            case WM_LBUTTONDBLCLK:
+            case WM_LBUTTONDOWN:
+            {
+                if (!IsWindowEnabled(Target) || !Self.PanelOpen || !Self.CanControl())
+                {
+                    return 0;
+                }
+                SetFocus(Target);
+                SetCapture(Target);
+                const auto Rail = Self.BitrateRail(Target);
+                const int Max = std::max(1, static_cast<int>(SendMessageW(Target, TBM_GETRANGEMAX, 0, 0)));
+                const int Value = static_cast<int>(SendMessageW(Target, TBM_GETPOS, 0, 0));
+                const int X = GET_X_LPARAM(LParam);
+                const int Delta = X - Rail.left - MulDiv(Value, Rail.right - Rail.left, Max);
+                Self.BitrateGrabOffset = std::abs(Delta) <= Self.Scaled(8) ? Delta : 0;
+                Self.AdjustingBitrate = true;
+                Self.TrackBitrate(Target, X, false);
+                return 0;
+            }
+            case WM_MOUSEMOVE:
+            case WM_LBUTTONUP:
+                if (Self.BitrateDragX >= 0 && GetCapture() == Target)
+                {
+                    Self.TrackBitrate(Target, GET_X_LPARAM(LParam), Message == WM_LBUTTONUP);
+                    return 0;
+                }
+                break;
+            case WM_CANCELMODE:
+            case WM_CAPTURECHANGED:
+                if (Self.BitrateDragX >= 0)
+                {
+                    Self.CancelBitrateDrag();
+                }
+                break;
+            case WM_KILLFOCUS:
+            case WM_SETFOCUS:
+                InvalidateRect(Target, nullptr, FALSE);
+                break;
+            }
+        }
         if (Message == WM_ERASEBKGND && (GetWindowLongPtrW(Target, GWL_STYLE) & BS_OWNERDRAW))
         {
             return TRUE;
@@ -281,6 +338,13 @@ namespace lr::windows
             return 0;
         case WM_ERASEBKGND:
             return TRUE;
+        case WM_PRINTCLIENT:
+        {
+            RECT Rc{};
+            GetClientRect(Hwnd, &Rc);
+            Self->PaintModeScroll(reinterpret_cast<HDC>(WParam), Rc.right, Rc.bottom);
+            return 0;
+        }
         case WM_PAINT:
         {
             PAINTSTRUCT Ps{};
@@ -422,13 +486,6 @@ namespace lr::windows
                 }
             }
             return 0;
-        case WM_NOTIFY:
-            if (const auto* Notice = reinterpret_cast<const NMHDR*>(LParam);
-                Self && Notice && Notice->code == NM_CUSTOMDRAW && Notice->idFrom == detail::BitrateSliderId)
-            {
-                return Self->DrawBitrateSlider(*reinterpret_cast<const NMCUSTOMDRAW*>(Notice));
-            }
-            break;
         case WM_HSCROLL:
             if (Self && reinterpret_cast<HWND>(LParam) == Self->Control(detail::BitrateSliderId))
             {

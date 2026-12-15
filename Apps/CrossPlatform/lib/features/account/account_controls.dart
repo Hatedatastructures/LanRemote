@@ -1,4 +1,3 @@
-import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
@@ -43,14 +42,10 @@ class AccountControls extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           WinUiSurface(
-            Background: Color.alphaBlend(
-              T.Accent.withValues(alpha: 0.045),
-              T.CardBg,
-            ),
-            BorderColor: T.Accent.withValues(alpha: 0.13),
+            Radius: 8,
             PaddingValue: const EdgeInsets.symmetric(
               horizontal: 18,
-              vertical: 16,
+              vertical: 14,
             ),
             Child: Row(
               children: [
@@ -58,16 +53,12 @@ class AccountControls extends StatelessWidget {
                   width: 42,
                   height: 42,
                   decoration: BoxDecoration(
-                    color: T.CardBg,
+                    color: T.AccentSubtle,
                     shape: BoxShape.circle,
                   ),
                   child: Center(
                     child: User.isEmpty
-                        ? Icon(
-                            fluent.FluentIcons.contact,
-                            size: 20,
-                            color: T.Accent,
-                          )
+                        ? Icon(WorkspaceSymbols.User, size: 20, color: T.Accent)
                         : Text(
                             User.characters.first.toUpperCase(),
                             style: TextStyle(
@@ -89,7 +80,9 @@ class AccountControls extends StatelessWidget {
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           Text(
-                            User.isEmpty ? '未登录' : User,
+                            User.isEmpty
+                                ? (HubEnabled ? '服务账号' : '局域网账号')
+                                : User,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -111,7 +104,15 @@ class AccountControls extends StatelessWidget {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        User.isEmpty && !Busy ? '登录后，自动发现同账号的电脑' : Description,
+                        Busy
+                            ? '正在同步账号信息…'
+                            : User.isEmpty
+                            ? (HubEnabled
+                                  ? '登录后自动同步同账号设备'
+                                  : '登录后可在局域网内免确认连接同账号设备')
+                            : HubEnabled
+                            ? '同账号设备可通过局域网或公网连接'
+                            : '已开启同账号设备免确认直连',
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 12, color: T.InkSecondary),
@@ -132,7 +133,7 @@ class AccountControls extends StatelessWidget {
                 else
                   WinUiButton(
                     Label: '退出登录',
-                    Danger: true,
+                    Subtle: true,
                     Compact: true,
                     OnPressed: Busy
                         ? null
@@ -156,10 +157,7 @@ class AccountControls extends StatelessWidget {
           decoration: WorkspacePanel(Context),
           child: ListTile(
             minVerticalPadding: 14,
-            leading: const WorkspaceGlyph(
-              Icons.person_outline_rounded,
-              SizeValue: 42,
-            ),
+            leading: const WorkspaceGlyph(WorkspaceSymbols.User, SizeValue: 42),
             title: Text(
               User.isEmpty ? '账号' : User,
               style: const TextStyle(fontWeight: FontWeight.w400),

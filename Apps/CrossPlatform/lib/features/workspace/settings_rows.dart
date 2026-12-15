@@ -5,7 +5,6 @@ import '../../winui3_controls.dart';
 import '../../workspace_controller.dart';
 import '../../workspace_icons.dart';
 import '../../workspace_widgets.dart';
-import 'file_limit_control.dart';
 import 'windows_settings_panel.dart';
 
 enum _Category { Network, Device, Account }
@@ -52,7 +51,10 @@ class SettingsRows extends StatelessWidget {
           subtitle: Detail == null ? null : Text(Detail),
           trailing: Open == null
               ? null
-              : const WorkspaceIcon(Icons.chevron_right, SizeValue: 18),
+              : const WorkspaceIcon(
+                  WorkspaceSymbols.ChevronRight,
+                  SizeValue: 18,
+                ),
           onTap: Open,
         );
 
@@ -82,8 +84,8 @@ class SettingsRows extends StatelessWidget {
           : '尚未启用';
       final QualityMode = View.Quality.Mode;
       final QualityDesc = switch (QualityMode) {
-        'performance' => '跟随远端分辨率，自动选择编码器',
-        'compatibility' => '使用 H.264 编码，优先保留原分辨率',
+        'performance' => '自动选择编码器，跟随远端分辨率',
+        'compatibility' => '使用 H.264，优先保留原分辨率',
         _ => '当前使用自定义画质 · ${View.Quality.Summary}',
       };
 
@@ -93,7 +95,7 @@ class SettingsRows extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             WinUiSettingsRow(
-              IconValue: fluent.FluentIcons.color,
+              IconValue: WorkspaceSymbols.Palette,
               Title: '界面主题',
               Description: '应用于主窗口和远控会话',
               Trailing: WinUiThemePicker(
@@ -114,7 +116,7 @@ class SettingsRows extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               WinUiSettingsRow(
-                IconValue: fluent.FluentIcons.this_p_c,
+                IconValue: WorkspaceSymbols.Image,
                 Title: '默认画质',
                 Description: QualityDesc,
                 Trailing: WinUiSegmentedControl<String?>(
@@ -142,19 +144,12 @@ class SettingsRows extends StatelessWidget {
               ),
             ],
           ),
-        if (View.FileLimitKbps case final Limit?)
-          FileLimitControl(
-            Model: Model,
-            Limit: Limit,
-            File: View.File,
-            Windowed: true,
-          ),
       ];
 
       final NetworkRows = <Widget>[
         if (View.SupportsHosting && View.Interfaces.isNotEmpty)
           WinUiSettingsRow(
-            IconValue: fluent.FluentIcons.network_tower,
+            IconValue: WorkspaceSymbols.Network,
             Title: '局域网接口',
             Description: View.Accepting ? '关闭本机接收后可更换接口' : '选择本机接收与发现使用的网卡',
             Trailing: ConstrainedBox(
@@ -196,7 +191,7 @@ class SettingsRows extends StatelessWidget {
           ),
         if (View.SupportsHub)
           WinUiSettingsRow(
-            IconValue: fluent.FluentIcons.globe,
+            IconValue: WorkspaceSymbols.Globe,
             Title: '自建服务',
             Description: '配置公网中继与跨网设备发现',
             Trailing: SettingsNavTrailing(
@@ -210,11 +205,13 @@ class SettingsRows extends StatelessWidget {
 
       final DeviceRows = <Widget>[
         WinUiSettingsRow(
-          IconValue: fluent.FluentIcons.this_p_c,
+          IconValue: WorkspaceSymbols.Monitor,
           Title: '设备名称',
           Description: View.Accepting ? '本机接收已开启' : '当前设备在局域网中的标识',
           Trailing: Text(
             View.Machine,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(
               fontSize: 13.5,
               fontWeight: FontWeight.w500,
@@ -224,14 +221,14 @@ class SettingsRows extends StatelessWidget {
         ),
         if (Pin != null && Pin.isNotEmpty)
           WinUiSettingsRow(
-            IconValue: fluent.FluentIcons.certificate,
+            IconValue: WorkspaceSymbols.ShieldCheck,
             Title: '本机证书',
             Description: View.SupportsHub ? '自建服务管理员登记时使用' : '查看此设备的证书指纹',
             Trailing: const SettingsNavTrailing(Label: '查看指纹'),
             OnTap: Certificate,
           ),
         WinUiSettingsRow(
-          IconValue: fluent.FluentIcons.diagnostic,
+          IconValue: WorkspaceSymbols.Activity,
           Title: '连接诊断',
           Description: '查看会话阶段和服务消息',
           Trailing: const SettingsNavTrailing(Label: '查看状态'),
@@ -240,7 +237,6 @@ class SettingsRows extends StatelessWidget {
       ];
 
       return WindowsSettingsPanel(
-        Account: Account,
         General: GeneralRows,
         Network: NetworkRows,
         Device: DeviceRows,
@@ -251,7 +247,7 @@ class SettingsRows extends StatelessWidget {
         <_Category, ({String Label, IconData Icon, List<Widget> Rows})>{
           _Category.Network: (
             Label: '网络',
-            Icon: Icons.lan_outlined,
+            Icon: WorkspaceSymbols.Network,
             Rows: [
               if (View.SupportsHosting && View.Interfaces.isNotEmpty)
                 Padding(
@@ -273,7 +269,7 @@ class SettingsRows extends StatelessWidget {
                 const Text('关闭本机接收后可更换接口。'),
               if (View.SupportsHub)
                 _Row(
-                  Icons.public,
+                  WorkspaceSymbols.Globe,
                   '自建服务',
                   View.Hub['online'] == true
                       ? '已注册'
@@ -283,24 +279,17 @@ class SettingsRows extends StatelessWidget {
                   Hub,
                 ),
               if (NetworkEditor != null) NetworkEditor,
-              if (View.FileLimitKbps case final Limit?)
-                FileLimitControl(Model: Model, Limit: Limit, File: View.File),
-              _Row(
-                Icons.monitor_heart_outlined,
-                '连接诊断',
-                '查看会话阶段和服务消息',
-                Technical,
-              ),
+              _Row(WorkspaceSymbols.Activity, '连接诊断', '查看会话阶段和服务消息', Technical),
             ],
           ),
           _Category.Device: (
             Label: '本机设备',
-            Icon: Icons.devices_outlined,
+            Icon: WorkspaceSymbols.MonitorSmartphone,
             Rows: [
-              _Row(Icons.laptop_windows_outlined, '设备名称', View.Machine, null),
+              _Row(WorkspaceSymbols.LaptopMinimal, '设备名称', View.Machine, null),
               if (Pin != null && Pin.isNotEmpty)
                 _Row(
-                  Icons.verified_user_outlined,
+                  WorkspaceSymbols.ShieldCheck,
                   '本机证书',
                   View.SupportsHub ? '自建服务管理员登记时使用' : '查看此设备的证书指纹',
                   Certificate,
@@ -310,7 +299,7 @@ class SettingsRows extends StatelessWidget {
           if (Account case final Content?)
             _Category.Account: (
               Label: '账号',
-              Icon: Icons.person_outline_rounded,
+              Icon: WorkspaceSymbols.User,
               Rows: [Content],
             ),
         };

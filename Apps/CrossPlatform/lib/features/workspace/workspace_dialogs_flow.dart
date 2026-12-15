@@ -45,6 +45,7 @@ mixin _WorkspaceDialogsFlow on State<WorkspaceScreen> {
     String Area = 'dialog',
     String? Panel,
     bool AllowHostControl = false,
+    bool Flyout = false,
   }) async {
     if (_DialogOpen || !mounted) return;
     _DialogOpen = true;
@@ -57,7 +58,34 @@ mixin _WorkspaceDialogsFlow on State<WorkspaceScreen> {
         await _Model.Bridge.Command('localDialog', {'engaged': true});
         Engaged = true;
       }
-      if (mounted) {
+      if (!mounted) return;
+      if (Flyout) {
+        await showGeneralDialog<void>(
+          context: context,
+          barrierDismissible: true,
+          barrierLabel: '关闭无线副屏',
+          barrierColor: Colors.transparent,
+          transitionDuration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : const Duration(milliseconds: 145),
+          pageBuilder: (Context, _, _) => Builder(Context),
+          transitionBuilder: (Context, AnimationValue, _, Child) {
+            final Curve = AnimationValue.drive(
+              CurveTween(curve: Curves.easeOutCubic),
+            );
+            return FadeTransition(
+              opacity: Curve,
+              child: SlideTransition(
+                position: Tween(
+                  begin: const Offset(0, -.012),
+                  end: Offset.zero,
+                ).animate(Curve),
+                child: Child,
+              ),
+            );
+          },
+        );
+      } else {
         await showDialog<bool>(
           context: context,
           barrierColor: MediaQuery.highContrastOf(context)
@@ -332,8 +360,8 @@ mixin _WorkspaceDialogsFlow on State<WorkspaceScreen> {
       Message,
       Error: Failed,
       IconValue: Code == 'paired'
-          ? Icons.check_circle_outline
-          : Icons.info_outline,
+          ? WorkspaceSymbols.CircleCheck
+          : WorkspaceSymbols.Info,
       ActionLabel: ActionLabel,
       Action: Action,
       Dismiss: () => setState(() => _DismissedNotice = Identity),

@@ -1,7 +1,66 @@
 import 'package:material_ui/material_ui.dart';
 
-/// The workspace uses the same stroke and optical bounds for navigation,
-/// device actions and settings. IconData remains the semantic component key.
+/// Lucide 0.468.0 的工作区子集。图标名称与上游 font/info.json 一致。
+abstract final class WorkspaceSymbols {
+  static const _Family = 'WorkspaceLucide';
+  static const Activity = IconData(0xe038, fontFamily: _Family);
+  static const ArrowDownLeft = IconData(0xe047, fontFamily: _Family);
+  static const ArrowLeft = IconData(0xe04c, fontFamily: _Family);
+  static const ArrowRight = IconData(0xe04d, fontFamily: _Family);
+  static const Check = IconData(0xe070, fontFamily: _Family);
+  static const ChevronRight = IconData(0xe073, fontFamily: _Family);
+  static const CircleAlert = IconData(0xe07b, fontFamily: _Family);
+  static const CircleCheck = IconData(0xe225, fontFamily: _Family);
+  static const Clipboard = IconData(0xe089, fontFamily: _Family);
+  static const ClipboardPaste = IconData(0xe3eb, fontFamily: _Family);
+  static const Copy = IconData(0xe0a2, fontFamily: _Family);
+  static const Ellipsis = IconData(0xe0ba, fontFamily: _Family);
+  static const EllipsisVertical = IconData(0xe0bb, fontFamily: _Family);
+  static const Eye = IconData(0xe0be, fontFamily: _Family);
+  static const EyeOff = IconData(0xe0bf, fontFamily: _Family);
+  static const File = IconData(0xe0c4, fontFamily: _Family);
+  static const FileDown = IconData(0xe31a, fontFamily: _Family);
+  static const FileUp = IconData(0xe32a, fontFamily: _Family);
+  static const Folder = IconData(0xe0dc, fontFamily: _Family);
+  static const FolderOpen = IconData(0xe246, fontFamily: _Family);
+  static const Gauge = IconData(0xe1be, fontFamily: _Family);
+  static const Globe = IconData(0xe0eb, fontFamily: _Family);
+  static const HandHeart = IconData(0xe5bd, fontFamily: _Family);
+  static const Image = IconData(0xe0f9, fontFamily: _Family);
+  static const Inbox = IconData(0xe0fa, fontFamily: _Family);
+  static const Info = IconData(0xe0fe, fontFamily: _Family);
+  static const KeyRound = IconData(0xe4a7, fontFamily: _Family);
+  static const Laptop = IconData(0xe1cc, fontFamily: _Family);
+  static const LaptopMinimal = IconData(0xe1d7, fontFamily: _Family);
+  static const LayoutGrid = IconData(0xe104, fontFamily: _Family);
+  static const LockKeyhole = IconData(0xe535, fontFamily: _Family);
+  static const Minus = IconData(0xe11f, fontFamily: _Family);
+  static const Monitor = IconData(0xe120, fontFamily: _Family);
+  static const MonitorCog = IconData(0xe607, fontFamily: _Family);
+  static const MonitorSmartphone = IconData(0xe3a5, fontFamily: _Family);
+  static const Network = IconData(0xe128, fontFamily: _Family);
+  static const Palette = IconData(0xe1dc, fontFamily: _Family);
+  static const Pencil = IconData(0xe1f8, fontFamily: _Family);
+  static const PictureInPicture2 = IconData(0xe3b2, fontFamily: _Family);
+  static const Pin = IconData(0xe258, fontFamily: _Family);
+  static const Plus = IconData(0xe140, fontFamily: _Family);
+  static const Power = IconData(0xe143, fontFamily: _Family);
+  static const QrCode = IconData(0xe1de, fontFamily: _Family);
+  static const RefreshCw = IconData(0xe148, fontFamily: _Family);
+  static const ScreenShare = IconData(0xe152, fontFamily: _Family);
+  static const Search = IconData(0xe154, fontFamily: _Family);
+  static const Send = IconData(0xe155, fontFamily: _Family);
+  static const Settings = IconData(0xe157, fontFamily: _Family);
+  static const ShieldCheck = IconData(0xe1fe, fontFamily: _Family);
+  static const SlidersHorizontal = IconData(0xe299, fontFamily: _Family);
+  static const Smartphone = IconData(0xe166, fontFamily: _Family);
+  static const SquareTerminal = IconData(0xe209, fontFamily: _Family);
+  static const Tablet = IconData(0xe181, fontFamily: _Family);
+  static const Ticket = IconData(0xe20e, fontFamily: _Family);
+  static const User = IconData(0xe19e, fontFamily: _Family);
+  static const X = IconData(0xe1b1, fontFamily: _Family);
+}
+
 class WorkspaceIcon extends StatelessWidget {
   const WorkspaceIcon(
     this.IconValue, {
@@ -14,205 +73,7 @@ class WorkspaceIcon extends StatelessWidget {
   final double SizeValue;
   final Color? ColorValue;
 
-  static const _Drawn = [
-    Icons.monitor_outlined,
-    Icons.devices_outlined,
-    Icons.laptop_windows_outlined,
-    Icons.screen_share_outlined,
-    Icons.handshake_outlined,
-    Icons.settings_outlined,
-    Icons.account_circle_outlined,
-    Icons.person_outline_rounded,
-    Icons.display_settings_outlined,
-    Icons.tune,
-    Icons.tune_outlined,
-    Icons.contrast_outlined,
-    Icons.lan_outlined,
-    Icons.public,
-    Icons.content_paste_outlined,
-    Icons.folder_outlined,
-    Icons.search,
-    Icons.refresh,
-    Icons.add,
-    Icons.chevron_right,
-    Icons.connected_tv_rounded,
-    Icons.view_sidebar_outlined,
-  ];
-
   @override
-  Widget build(BuildContext Context) {
-    final Ink =
-        ColorValue ??
-        IconTheme.of(Context).color ??
-        Theme.of(Context).colorScheme.onSurface;
-    // 统一采用自绘 1.7px 圆润现代几何矢量图标（Codex / 微信 4.0 风格），
-    // 不再在 Windows 上回退到老旧 Win10 Segoe MDL2 细线字形。
-    if (!_Drawn.contains(IconValue)) {
-      return Icon(IconValue, size: SizeValue, color: ColorValue);
-    }
-    return Center(
-      widthFactor: 1,
-      heightFactor: 1,
-      child: SizedBox.square(
-        dimension: SizeValue,
-        child: CustomPaint(painter: _WorkspaceIconPainter(IconValue, Ink)),
-      ),
-    );
-  }
-}
-
-class _WorkspaceIconPainter extends CustomPainter {
-  const _WorkspaceIconPainter(this.IconValue, this.ColorValue);
-
-  final IconData IconValue;
-  final Color ColorValue;
-
-  @override
-  void paint(Canvas CanvasValue, Size SizeValue) {
-    CanvasValue.save();
-    CanvasValue.scale(SizeValue.width / 24, SizeValue.height / 24);
-    final Stroke = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.65
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round
-      ..color = ColorValue;
-
-    void Outline(double X, double Y, double W, double H, [double R = 2]) =>
-        CanvasValue.drawRRect(
-          RRect.fromRectAndRadius(
-            Rect.fromLTWH(X, Y, W, H),
-            Radius.circular(R),
-          ),
-          Stroke,
-        );
-    void Circle(double X, double Y, double R) =>
-        CanvasValue.drawCircle(Offset(X, Y), R, Stroke);
-    void Line(List<Offset> Points) {
-      final PathValue = Path()..moveTo(Points.first.dx, Points.first.dy);
-      for (final Point in Points.skip(1)) {
-        PathValue.lineTo(Point.dx, Point.dy);
-      }
-      CanvasValue.drawPath(PathValue, Stroke);
-    }
-
-    switch (IconValue) {
-      case Icons.monitor_outlined:
-      case Icons.devices_outlined:
-      case Icons.laptop_windows_outlined:
-        Outline(2.5, 4, 19, 13);
-        Line(const [Offset(12, 17), Offset(12, 21)]);
-        Line(const [Offset(8, 21), Offset(16, 21)]);
-      case Icons.screen_share_outlined:
-        Outline(2.5, 4, 19, 14);
-        Line(const [Offset(8, 21), Offset(16, 21)]);
-        Line(const [Offset(8, 11), Offset(15, 11), Offset(12.5, 8.5)]);
-        Line(const [Offset(15, 11), Offset(12.5, 13.5)]);
-      case Icons.handshake_outlined:
-        Outline(3, 9, 4.5, 7, 1.5);
-        Outline(16.5, 9, 4.5, 7, 1.5);
-        CanvasValue.drawArc(
-          const Rect.fromLTWH(4.5, 3, 15, 15),
-          3.14,
-          3.14,
-          false,
-          Stroke,
-        );
-        Line(const [
-          Offset(19, 16),
-          Offset(19, 18),
-          Offset(17, 20),
-          Offset(12.5, 20),
-        ]);
-      case Icons.settings_outlined:
-      case Icons.display_settings_outlined:
-      case Icons.tune:
-      case Icons.tune_outlined:
-        Line(const [Offset(4, 6), Offset(8, 6)]);
-        Line(const [Offset(12, 6), Offset(20, 6)]);
-        Circle(10, 6, 2);
-        Line(const [Offset(4, 12), Offset(14, 12)]);
-        Line(const [Offset(18, 12), Offset(20, 12)]);
-        Circle(16, 12, 2);
-        Line(const [Offset(4, 18), Offset(7, 18)]);
-        Line(const [Offset(11, 18), Offset(20, 18)]);
-        Circle(9, 18, 2);
-      case Icons.account_circle_outlined:
-      case Icons.person_outline_rounded:
-        Circle(12, 7.5, 3.5);
-        CanvasValue.drawArc(
-          const Rect.fromLTWH(5, 13, 14, 13),
-          3.14,
-          3.14,
-          false,
-          Stroke,
-        );
-      case Icons.contrast_outlined:
-        Circle(12, 12, 8.5);
-        Line(const [Offset(12, 3.5), Offset(12, 20.5)]);
-        Line(const [Offset(12, 14), Offset(17, 9)]);
-      case Icons.lan_outlined:
-        Outline(9, 3, 6, 5, 1.2);
-        Outline(3, 17, 5, 4, 1.2);
-        Outline(16, 17, 5, 4, 1.2);
-        Line(const [
-          Offset(12, 8),
-          Offset(12, 13),
-          Offset(5.5, 13),
-          Offset(5.5, 17),
-        ]);
-        Line(const [Offset(12, 13), Offset(18.5, 13), Offset(18.5, 17)]);
-      case Icons.public:
-        Circle(12, 12, 9);
-        CanvasValue.drawOval(const Rect.fromLTWH(8, 3, 8, 18), Stroke);
-        Line(const [Offset(3, 12), Offset(21, 12)]);
-      case Icons.content_paste_outlined:
-        Outline(5, 5, 14, 16);
-        Outline(8.5, 3, 7, 3, 1.2);
-        Line(const [Offset(9, 11), Offset(15, 11)]);
-        Line(const [Offset(9, 15), Offset(13, 15)]);
-      case Icons.folder_outlined:
-        Line(const [
-          Offset(3, 19),
-          Offset(3, 5),
-          Offset(9, 5),
-          Offset(11, 8),
-          Offset(21, 8),
-          Offset(21, 19),
-          Offset(3, 19),
-        ]);
-      case Icons.search:
-        Circle(10.5, 10.5, 5.8);
-        Line(const [Offset(15, 15), Offset(20, 20)]);
-      case Icons.refresh:
-        CanvasValue.drawArc(
-          const Rect.fromLTWH(5, 5, 14, 14),
-          -0.6,
-          5.3,
-          false,
-          Stroke,
-        );
-        Line(const [Offset(19, 5), Offset(19, 9), Offset(15, 9)]);
-      case Icons.add:
-        Line(const [Offset(5, 12), Offset(19, 12)]);
-        Line(const [Offset(12, 5), Offset(12, 19)]);
-      case Icons.chevron_right:
-        Line(const [Offset(9, 6), Offset(15, 12), Offset(9, 18)]);
-      case Icons.connected_tv_rounded:
-        Outline(2.5, 4, 14, 11, 2.3);
-        Line(const [Offset(9.5, 15), Offset(9.5, 19), Offset(5.5, 19)]);
-        Outline(15, 10, 6.5, 10, 1.6);
-        Line(const [Offset(17.5, 16.5), Offset(19, 16.5)]);
-      case Icons.view_sidebar_outlined:
-        Outline(3, 4, 18, 16);
-        Line(const [Offset(9, 4), Offset(9, 20)]);
-      default:
-        break;
-    }
-    CanvasValue.restore();
-  }
-
-  @override
-  bool shouldRepaint(covariant _WorkspaceIconPainter Old) =>
-      IconValue != Old.IconValue || ColorValue != Old.ColorValue;
+  Widget build(BuildContext Context) =>
+      Icon(IconValue, size: SizeValue, color: ColorValue);
 }

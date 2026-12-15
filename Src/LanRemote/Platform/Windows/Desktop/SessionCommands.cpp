@@ -66,16 +66,28 @@ namespace lr::windows
         }
     }
 
+    auto SessionWindow::State::ScaleCount() const -> unsigned
+    {
+        return ScaleOptions ? static_cast<unsigned>(std::min(ScaleOptions->Values.size(), detail::ScaleIds.size())) : 0;
+    }
+
+    auto SessionWindow::State::ScaleValue(unsigned Id) const -> unsigned
+    {
+        const auto It = std::ranges::find(detail::ScaleIds, Id);
+        const auto Index = static_cast<unsigned>(It - detail::ScaleIds.begin());
+        return Index < ScaleCount() ? ScaleOptions->Values[Index] : 0;
+    }
+
     auto SessionWindow::State::HandleIndexedPanelCommand(unsigned Id)
         -> void
     {
-        if (Page == detail::PanelPage::Displays && Callbacks.ScreenScale && Id >= detail::FirstScaleId &&
-            Id - detail::FirstScaleId < detail::ScreenScaleSteps.size() && IsWindowEnabled(Control(Id)))
+        if (const auto Scale = ScaleValue(Id); Scale && Page == detail::PanelPage::Displays &&
+            Callbacks.ScreenScale && IsWindowVisible(Control(Id)) && IsWindowEnabled(Control(Id)))
         {
             DismissPanel();
             if (CanControl())
             {
-                Callbacks.ScreenScale(detail::ScreenScaleSteps[Id - detail::FirstScaleId]);
+                Callbacks.ScreenScale(Scale);
             }
             return;
         }
@@ -124,7 +136,9 @@ namespace lr::windows
             }
             else if (!FrameRate && Value <= MaxBitrateMbps * 1000u && Value != ConfiguredKbps)
             {
-                SendMessageW(Control(detail::BitrateSliderId), TBM_SETPOS, TRUE, Value / 1000);
+                const auto Slider = Control(detail::BitrateSliderId);
+                SendMessageW(Slider, TBM_SETPOS, FALSE, Value / 1000);
+                InvalidateRect(Slider, nullptr, FALSE);
                 AdjustBitrate(TB_ENDTRACK);
             }
             return;
@@ -207,7 +221,62 @@ namespace lr::windows
         -> void
     {
         const auto Label = Mbps ? L"码率 · " + std::to_wstring(Mbps) + L" Mbps" : L"码率 · 自动";
-        SetWindowTextW(Control(detail::BitrateTitleId), Label.c_str());
+        const auto Title = Control(detail::BitrateTitleId);
+        wchar_t Previous[64]{};
+        GetWindowTextW(Title, Previous, static_cast<int>(std::size(Previous)));
+        if (Label != Previous)
+        {
+            SetWindowTextW(Title, Label.c_str());
+        }
+    }
+
+    // 指针按物理像素移动，整数 Mbps 仅用于标签与最终提交。
+    auto SessionWindow::State::TrackBitrate(HWND Slider, int PointerX, bool Commit) -> void
+    {
+        const auto Rail = BitrateRail(Slider);
+        const int Span = std::max(1L, Rail.right - Rail.left);
+        const int Limit = std::max(1, static_cast<int>(SendMessageW(Slider, TBM_GETRANGEMAX, 0, 0)));
+        const int Offset = std::clamp(PointerX - BitrateGrabOffset - static_cast<int>(Rail.left), 0, Span);
+        const int Position = MulDiv(Offset, Limit, Span);
+        if (!Commit && BitrateDragX == Rail.left + Offset)
+        {
+            return;
+        }
+        BitrateDragX = Commit ? -1 : Rail.left + Offset;
+        const bool Changed = Position != SendMessageW(Slider, TBM_GETPOS, 0, 0);
+        if (Changed)
+        {
+            SendMessageW(Slider, TBM_SETPOS, FALSE, Position);
+        }
+        InvalidateRect(Slider, nullptr, FALSE);
+        if (Commit && GetCapture() == Slider)
+        {
+            ReleaseCapture();
+        }
+        if (Changed || Commit)
+        {
+            AdjustBitrate(Commit ? TB_ENDTRACK : TB_THUMBTRACK);
+        }
+    }
+
+    auto SessionWindow::State::CancelBitrateDrag() -> void
+    {
+        AdjustingBitrate = false;
+        if (std::exchange(BitrateDragX, -1) < 0)
+        {
+            return;
+        }
+        const auto Slider = Control(detail::BitrateSliderId);
+        if (Slider && GetCapture() == Slider)
+        {
+            ReleaseCapture();
+        }
+        if (Slider)
+        {
+            SendMessageW(Slider, TBM_SETPOS, FALSE, ConfiguredBitrateMbps());
+            SetBitrateLabel(ConfiguredBitrateMbps());
+            InvalidateRect(Slider, nullptr, FALSE);
+        }
     }
 
     auto SessionWindow::State::AdjustBitrate(unsigned Action)
@@ -215,6 +284,7 @@ namespace lr::windows
     {
         if (!PanelOpen || Page != detail::PanelPage::Presets || !Callbacks.QuickQuality || !CanControl())
         {
+            CancelBitrateDrag();
             return;
         }
         const auto Position =
@@ -235,9 +305,8 @@ namespace lr::windows
             return;
         }
         EnableWindow(Control(detail::QualityId),
-            Ready &&
-                (Callbacks.Configure || Callbacks.Quality || Callbacks.QualityProfile ||
-                    Callbacks.QuickQuality));
+            Ready && (Callbacks.Quality || Callbacks.QualityProfile || Callbacks.QuickQuality ||
+                         Callbacks.StreamPerformance || Callbacks.TrueColor));
         EnableWindow(Control(detail::DisplayId),
             Ready && (Callbacks.CreateExtendedDisplay || Callbacks.OpenDisplays ||
                          (!Displays.empty() && Callbacks.SelectDisplay)));
@@ -263,7 +332,8 @@ namespace lr::windows
             Ready && Callbacks.ScreenResolution && (LocalPhysicalMatch || Callbacks.OpenDisplays));
         EnableWindow(Control(detail::ScreenSizesId),
             Ready && Callbacks.ScreenResolution && ModeOptions && !ModeOptions->Sizes.empty());
-        EnableWindow(Control(detail::QualityOptionsId), Ready && Callbacks.Configure);
+        EnableWindow(Control(detail::CustomBitrateId), Ready && Callbacks.QuickQuality);
+        EnableWindow(Control(detail::SwitchDisplayId), Ready && !Displays.empty() && Callbacks.SelectDisplay);
         EnableWindow(Control(detail::FollowRateId), Ready && Callbacks.QuickQuality);
         for (unsigned Index = 0; Index < 4; ++Index)
         {
@@ -281,8 +351,13 @@ namespace lr::windows
         if (Slider && !AdjustingBitrate)
         {
             const auto Position = std::min(ConfiguredBitrateMbps(), SafeMaxBitrate);
-            SendMessageW(Slider, TBM_SETRANGEMAX, TRUE, SafeMaxBitrate);
-            SendMessageW(Slider, TBM_SETPOS, TRUE, Position);
+            if (SendMessageW(Slider, TBM_GETRANGEMAX, 0, 0) != SafeMaxBitrate ||
+                SendMessageW(Slider, TBM_GETPOS, 0, 0) != Position)
+            {
+                SendMessageW(Slider, TBM_SETRANGEMAX, FALSE, SafeMaxBitrate);
+                SendMessageW(Slider, TBM_SETPOS, FALSE, Position);
+                InvalidateRect(Slider, nullptr, FALSE);
+            }
             SetBitrateLabel(Position);
         }
         for (unsigned Index = 0; Index < detail::Bitrates.size(); ++Index)
@@ -290,16 +365,21 @@ namespace lr::windows
             EnableWindow(Control(detail::FirstBitrateId + Index),
                 Ready && Callbacks.QuickQuality && detail::Bitrates[Index] <= SafeMaxBitrate * 1000u);
         }
-        for (unsigned Index = 0; Index < detail::ScreenScaleSteps.size(); ++Index)
+        for (const auto Id : detail::ScaleIds)
         {
-            EnableWindow(Control(detail::FirstScaleId + Index),
-                Ready && Callbacks.ScreenScale && ScaleOptions &&
-                    std::ranges::find(ScaleOptions->Values, detail::ScreenScaleSteps[Index]) !=
-                        ScaleOptions->Values.end());
+            const auto Value = ScaleValue(Id);
+            EnableWindow(Control(Id), Ready && Callbacks.ScreenScale && Value);
+            if (Value)
+            {
+                const auto Label = L"缩放 " + std::to_wstring(Value) +
+                    (ScaleOptions->Recommended == Value ? L"%（推荐）" : L"%");
+                SetWindowTextW(Control(Id), Label.c_str());
+            }
         }
-        SetWindowTextW(Control(detail::ScaleTitleId),
-            ScaleOptions ? (L"缩放 · 推荐 " + std::to_wstring(ScaleOptions->Recommended) + L"%").c_str()
-                         : L"缩放 · 需被控端允许");
+        EnableWindow(Control(detail::MoreScalesId), Ready && Callbacks.ScreenScale &&
+            ScaleCount() > detail::InlineScales);
+        SetWindowTextW(Control(detail::ScaleTitleId), L"缩放需被控端允许");
+        SetWindowTextW(Control(detail::MaximizeId), IsZoomed(Window) ? L"还原窗口" : L"最大化窗口");
         EnableWindow(Control(detail::DisplayApplyId), Ready && !Displays.empty() && Callbacks.SelectDisplay);
         EnableWindow(Control(detail::AudioId), Ready);
         EnableWindow(Control(detail::MuteId), Ready && AudioShared && Callbacks.MuteAudio);
@@ -322,10 +402,7 @@ namespace lr::windows
         EnableWindow(Control(detail::RecordId), Ready && Callbacks.ToggleRecording);
         SetWindowTextW(Control(detail::RecordId), Recording ? L"停止录屏 (MP4)" : L"本地录屏");
         EnableWindow(Control(detail::TrueColorId), Ready && Callbacks.TrueColor);
-        SetWindowTextW(Control(detail::TrueColorId),
-            TrueColor ? L"真彩 4:4:4 · 已开启" : L"真彩 4:4:4 (无损文字)");
         EnableWindow(Control(detail::FullFpsId), Ready && Callbacks.StreamPerformance);
-        SetWindowTextW(Control(detail::FullFpsId), FullFps ? L"帧率实时打满 · 已开启" : L"帧率实时打满");
         EnableWindow(Control(detail::ToolsId), Ready);
         EnableWindow(Control(detail::ClipboardId), Ready);
         EnableWindow(Control(detail::FilesId), Ready && FilesAvailable && Callbacks.Files);
@@ -376,10 +453,6 @@ namespace lr::windows
         {
             return;
         }
-        if (Id == detail::QualityOptionsId && Page == detail::PanelPage::Presets && Callbacks.Configure)
-        {
-            Callbacks.Configure();
-        }
         if (Id == detail::DisplayOptionsId && Page == detail::PanelPage::Displays)
         {
             const unsigned ActiveId = ActiveEmbeddedDisplay ? ActiveEmbeddedDisplay : Display;
@@ -401,6 +474,7 @@ namespace lr::windows
             }
             else if (Callbacks.OpenDisplays)
             {
+                ToolRequested = true;
                 Callbacks.OpenDisplays();
             }
         }
@@ -540,10 +614,21 @@ namespace lr::windows
         case detail::DisplayId:
             ShowPanel(detail::PanelPage::Displays);
             break;
-        case detail::QualityOptionsId:
         case detail::DisplayOptionsId:
             // 设置视图会接管焦点并隐藏该按钮，延迟至点击结束后再打开。
             PostMessageW(Window, detail::OpenSessionOptionsMessage, Id, static_cast<LPARAM>(SessionRevision));
+            break;
+        case detail::CustomBitrateId:
+            if (Page == detail::PanelPage::Presets && Callbacks.QuickQuality)
+            {
+                ShowLeafPanel(detail::PanelPage::CustomBitrate);
+            }
+            break;
+        case detail::SwitchDisplayId:
+            if (Page == detail::PanelPage::Displays && !Displays.empty() && Callbacks.SelectDisplay)
+            {
+                ShowLeafPanel(detail::PanelPage::ChooseDisplay);
+            }
             break;
         case detail::FollowRateId:
             if (Page == detail::PanelPage::Presets && Callbacks.QuickQuality)
@@ -578,6 +663,12 @@ namespace lr::windows
                 {
                     Callbacks.ScreenResolution(Size);
                 }
+            }
+            break;
+        case detail::MoreScalesId:
+            if (Page == detail::PanelPage::Displays && ScaleCount() > detail::InlineScales)
+            {
+                ShowPanel(detail::PanelPage::MoreScales);
             }
             break;
         case detail::ScreenSizesId:

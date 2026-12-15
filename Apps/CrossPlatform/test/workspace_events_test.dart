@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart' show SvgAssetLoader, SvgPicture;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lanremote_workspace/main.dart' as Application;
 import 'package:lanremote_workspace/workspace.dart';
@@ -86,6 +87,8 @@ class Host {
         Application.LanRemoteApp(ReceiverOnly: ReceiverOnly),
       );
     } else {
+      // 先进入当前测试的帧时钟，避免启动动画沿用上个变体的时间。
+      await Tester.pump();
       Application.main(LaunchArguments);
       await Tester.pump();
     }
@@ -133,69 +136,219 @@ Future<void> Fill(WidgetTester Tester, String Label, String Value) async {
 }
 
 void main() {
-  testWidgets('extension results apply to the reported size and refresh only', (
-    Tester,
-  ) async {
-    final HostValue = Host(
-      Live({
-        ...Session,
-        'managedDisplays': true,
-        'displayStatus': WorkspaceDisplayStatus.Available.index,
-        'activeDisplay': 1,
-        'displayModes': [
-          {
-            'id': 1,
-            'width': 1920,
-            'height': 1080,
-            'refresh': 60,
-            'primary': true,
-          },
-        ],
-        'extensionAttempts': [
-          {'width': 2560, 'height': 1440, 'refresh': 60, 'confirmed': false},
-          {'width': 3840, 'height': 2160, 'refresh': 60, 'confirmed': true},
-        ],
-      }),
-    );
-    await HostValue.Start(
-      Tester,
-      SizeValue: const Size(500, 660),
-      LaunchArguments: ['--display-window=${Session['generation']}'],
-    );
-    expect(find.text('主显示器'), findsOneWidget);
-    expect(find.text('当前 · 1920 × 1080 · 60 Hz'), findsOneWidget);
-    expect(find.text('4K · 已确认'), findsOneWidget);
-    await Tap(Tester, find.text('2K QHD · 上次未通过'));
-    await Tap(Tester, find.text('竖屏'));
-    expect(find.text('2K QHD · 上次未通过'), findsNothing);
-    expect(find.text('1440 × 2560 · 60 Hz · 创建时确认'), findsOneWidget);
-    await Tap(Tester, find.text('横屏'));
-    await Tap(Tester, find.text('60 Hz'));
-    await Tap(Tester, find.text('30 Hz').last);
-    expect(find.text('2K QHD · 上次未通过'), findsNothing);
-    expect(find.text('2560 × 1440 · 30 Hz · 创建时确认'), findsOneWidget);
-    await Tap(Tester, find.text('创建虚拟屏'));
-    expect(HostValue.Args('displayCreate'), [
-      {
-        'generation': Session['generation'],
-        'width': 2560,
-        'height': 1440,
-        'refresh': 30,
-      },
-    ]);
-    await HostValue.Push(
-      Tester,
-      Live({
-        ...Session,
-        'managedDisplays': true,
-        'displayStatus': WorkspaceDisplayStatus.DriverMissing.index,
-      }),
-    );
-    expect(find.textContaining('未检测到兼容的 SudoVDA 0.2'), findsOneWidget);
-    expect(find.text('创建虚拟屏').hitTestable(), findsNothing);
-    expect(HostValue.Args('displayCreate'), hasLength(1));
-    await HostValue.Stop(Tester);
+  test('Android names keep aliases and model numbers for matching', () {
+    final Peer = (SnapshotValue()['devices'] as List<Snapshot>).single;
+    RemoteDevice Phone(String Name, {bool Alias = false, String? Model}) =>
+        RemoteDevice({
+          ...Peer,
+          'system': 'Android',
+          'phoneHost': true,
+          'name': Name,
+          'hasAlias': Alias,
+          if (Model != null) 'phoneModel': Model,
+        });
+    expect(Phone('OnePlus PHP110').Name, '一加 Ace 2V');
+    expect(Phone('oneplus pjd110').Name, '一加 12');
+    expect(Phone('OnePlus CPH2581').Name, '一加 12');
+    expect(Phone('Xiaomi 23046RP50C').Name, '小米平板 6 Pro');
+    expect(Phone('Xiaomi Pad 6 Pro').Name, '小米平板 6 Pro');
+    expect(Phone('OnePlus PJD110', Alias: true).Name, 'OnePlus PJD110');
+    expect(Phone('OnePlus PJD110-1').Name, 'OnePlus PJD110-1');
+    expect(Phone('Unknown Model').Name, 'Unknown Model');
+    expect(RemoteDevice({...Peer, 'name': 'PJD110'}).Name, 'PJD110');
+    final Tablet = Phone('客厅平板', Alias: true, Model: 'Xiaomi 23046RP50C');
+    expect(Tablet.Name, '客厅平板');
+    expect(Tablet.ActivationName, 'Xiaomi 23046RP50C');
+    expect(Tablet.MatchesSearch('23046rp50c'), isTrue);
+    expect(Phone('OnePlus PHP110').ActivationName, 'OnePlus PHP110');
   });
+
+  testWidgets(
+    'Windows shows Android market names and searches by the original model',
+    (Tester) async {
+      final Peer = (SnapshotValue()['devices'] as List<Snapshot>).single;
+      final HostValue = Host(
+        Live({
+          'devices': [
+            for (final (Id, Name) in [
+              ('phone', 'OnePlus PHP110'),
+              ('pad', 'Xiaomi 23046RP50C'),
+            ])
+              {
+                ...Peer,
+                'id': Id,
+                'system': 'Android',
+                'phoneHost': true,
+                'nearby': true,
+                'name': Name,
+                'phoneModel': Name,
+              },
+          ],
+        }),
+      );
+      await HostValue.Start(Tester, SizeValue: const Size(848, 584));
+      expect(find.text('一加 Ace 2V'), findsWidgets);
+      expect(find.text('OnePlus PHP110'), findsNothing);
+      final PadName = find.descendant(
+        of: find.byKey(const ValueKey('device-row-pad')),
+        matching: find.text('小米平板 6 Pro'),
+      );
+      expect(Tester.getSize(PadName).width, greaterThanOrEqualTo(100));
+      await Tap(Tester, PadName);
+      expect(find.text('连接平板'), findsOneWidget);
+      expect(find.textContaining('真息屏引擎'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('android-device-cover')),
+        findsOneWidget,
+      );
+      final Activation = find.byKey(const ValueKey('phone-activation-menu'));
+      expect(
+        Tester.getRect(Activation).bottom,
+        lessThan(
+          Tester.getRect(find.byKey(const ValueKey('device-cover-action'))).top,
+        ),
+      );
+      await Tap(Tester, Activation);
+      expect(find.text('息屏待激活'), findsOneWidget);
+      expect(HostValue.Args('activatePhoneHost'), isEmpty);
+      await Tap(Tester, find.text('通过 USB 激活'));
+      expect(HostValue.Args('activatePhoneHost').single, {
+        'id': 'pad',
+        'address': Peer['address'],
+        'name': 'Xiaomi 23046RP50C',
+      });
+      await Tap(Tester, find.bySemanticsLabel('全部设备'));
+      await Tester.enterText(
+        find.byKey(const ValueKey('directory-search')),
+        '23046RP50C',
+      );
+      await Tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('directory-pad')), findsOneWidget);
+      expect(find.byKey(const ValueKey('directory-phone')), findsNothing);
+      expect(find.text('小米平板 6 Pro'), findsWidgets);
+      expect(Tester.takeException(), isNull);
+      await HostValue.Stop(Tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Windows session quality menu supports single-row editing, apply and cancel',
+    (Tester) async {
+      final HostValue = Host(
+        Live({
+          ...Session,
+          'qualityCodecs': ['h264', 'hevc', 'av1'],
+          'hostAv1': true,
+          'sessionQuality': {
+            'sizeMode': 'fixed',
+            'adaptSize': true,
+            'adaptFps': true,
+            'adaptBitrate': false,
+            'maxKbps': 0,
+            'codec': 'hevc',
+          },
+        }),
+      );
+      await HostValue.Start(
+        Tester,
+        SizeValue: const Size(300, 492),
+        LaunchArguments: ['--quality-window=${Session["generation"]}'],
+      );
+      expect(find.text('高级参数'), findsNothing);
+      expect(find.text('视频编码'), findsOneWidget);
+      await Tap(Tester, find.text('分辨率'));
+      await Tap(Tester, find.text('1280 × 720'));
+      await Tap(Tester, find.text('帧率上限'));
+      await Tap(Tester, find.text('30 帧/秒'));
+      await Tap(Tester, find.text('自动调整帧率'));
+      await Tap(Tester, find.text('限制网络速率'));
+      expect(find.text('网络上限'), findsOneWidget);
+      expect(HostValue.Args('quality'), isEmpty);
+      await Tap(Tester, find.text('应用到本次会话'));
+      final Changes = HostValue.Args('quality').single as Map;
+      expect(Changes['generation'], Session['generation']);
+      expect(Changes['width'], 1280);
+      expect(Changes['fps'], 30);
+      expect(Changes['adaptFps'], false);
+      expect(Changes['maxKbps'], 100000);
+      expect(HostValue.Args('close'), hasLength(1));
+      await Tap(Tester, find.text('取消'));
+      expect(HostValue.Args('quality'), hasLength(1));
+      expect(HostValue.Args('close'), hasLength(2));
+      await HostValue.Stop(Tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'extension results apply to the reported size and refresh only',
+    (Tester) async {
+      final HostValue = Host(
+        Live({
+          ...Session,
+          'managedDisplays': true,
+          'displayStatus': WorkspaceDisplayStatus.Available.index,
+          'activeDisplay': 1,
+          'displayModes': [
+            {
+              'id': 1,
+              'width': 1920,
+              'height': 1080,
+              'refresh': 60,
+              'primary': true,
+            },
+          ],
+          'extensionAttempts': [
+            {'width': 2560, 'height': 1440, 'refresh': 60, 'confirmed': false},
+            {'width': 3840, 'height': 2160, 'refresh': 60, 'confirmed': true},
+          ],
+        }),
+      );
+      await HostValue.Start(
+        Tester,
+        SizeValue: const Size(500, 660),
+        LaunchArguments: ['--display-window=${Session['generation']}'],
+      );
+      expect(find.text('主显示器'), findsOneWidget);
+      expect(find.text('当前 · 1920 × 1080 · 60 Hz'), findsOneWidget);
+      expect(find.text('4K · 已确认'), findsOneWidget);
+      await Tap(Tester, find.text('2K QHD · 上次未通过'));
+      await Tap(Tester, find.text('竖屏'));
+      expect(find.text('2K QHD · 上次未通过'), findsNothing);
+      expect(find.text('1440 × 2560 · 60 Hz · 创建时确认'), findsOneWidget);
+      await Tap(Tester, find.text('横屏'));
+      await Tap(Tester, find.text('60 Hz'));
+      await Tap(Tester, find.text('30 Hz').last);
+      expect(find.text('2K QHD · 上次未通过'), findsNothing);
+      expect(find.text('2560 × 1440 · 30 Hz · 创建时确认'), findsOneWidget);
+      await Tap(Tester, find.text('创建虚拟屏'));
+      expect(HostValue.Args('displayCreate'), [
+        {
+          'generation': Session['generation'],
+          'width': 2560,
+          'height': 1440,
+          'refresh': 30,
+        },
+      ]);
+      await HostValue.Push(
+        Tester,
+        Live({
+          ...Session,
+          'managedDisplays': true,
+          'displayStatus': WorkspaceDisplayStatus.DriverMissing.index,
+        }),
+      );
+      expect(find.textContaining('未检测到兼容的 SudoVDA 0.2'), findsOneWidget);
+      expect(find.text('创建虚拟屏').hitTestable(), findsNothing);
+      expect(HostValue.Args('displayCreate'), hasLength(1));
+      await HostValue.Stop(Tester);
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.windows,
+    }),
+  );
 
   testWidgets(
     'assistance submits the chosen consent workflow on a narrow window',
@@ -379,7 +532,7 @@ void main() {
       await HostValue.Start(Tester, SizeValue: const Size(848, 584));
       expect(find.byKey(const ValueKey('all-devices')), findsNothing);
       expect(find.text('添加设备').hitTestable(), findsOneWidget);
-      expect(find.text('管理本机接收').hitTestable(), findsOneWidget);
+      expect(find.text('管理本机接收'), findsNothing);
       await Tap(Tester, find.byKey(const ValueKey(3)));
       expect(find.text('邀请对方协助'), findsOneWidget);
       await Tap(Tester, find.text('协助别人'));
@@ -437,7 +590,10 @@ void main() {
         find.byKey(const ValueKey('selected-device-pc-0')),
         findsOneWidget,
       );
-      expect(find.text('连接桌面').hitTestable(), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('device-cover-action')).hitTestable(),
+        findsOneWidget,
+      );
       await HostValue.Stop(Tester);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.windows),
@@ -488,7 +644,7 @@ void main() {
         'account': {},
         'assistance': {},
         'quality': {'mode': 'performance'},
-        'fileLimitKbps': 0,
+        'fileLimitKbps': 512,
         'network': {'routeMode': 'auto'},
       });
       final HostValue = Host(Ready);
@@ -512,6 +668,7 @@ void main() {
             reason: 'page $Page at ${Width}x$Height / $Scale',
           );
         }
+        expect(find.text('文件传输限速'), findsNothing);
         await Tap(Tester, find.text('网络与服务'));
         await Tap(Tester, find.text('网络偏好'));
         await Tap(Tester, find.text('仅中继'));
@@ -1349,5 +1506,623 @@ void main() {
       await Tap(Tester, InDialog('关闭'));
       await HostValue.Stop(Tester);
     },
+  );
+
+  testWidgets(
+    'Windows account and add actions are confined to the title bar and directory',
+    (Tester) async {
+      final Peer = (SnapshotValue()['devices'] as List<Snapshot>).single;
+      final HostValue = Host(
+        Live({
+          'account': {'user': '', 'online': false},
+          'devices': [
+            {...Peer, 'nearby': true, 'trustedLanDirect': true},
+          ],
+        }),
+      );
+      await HostValue.Start(Tester, SizeValue: const Size(848, 584));
+      expect(find.text('在线'), findsNothing);
+      expect(find.bySemanticsLabel('刷新设备'), findsNothing);
+      expect(find.text('添加设备'), findsNothing);
+      await Tap(Tester, find.bySemanticsLabel('账号'));
+      expect(InDialog('登录局域网账号'), findsOneWidget);
+      await Tap(Tester, InDialog('取消'));
+      await Tap(Tester, find.byKey(const ValueKey('all-devices')));
+      expect(find.text('添加设备'), findsOneWidget);
+      expect(find.byKey(const ValueKey('directory-search')), findsOneWidget);
+      await Tap(Tester, find.text('添加设备'));
+      expect(find.byKey(const ValueKey('pair-code')), findsOneWidget);
+      await Tap(Tester, InDialog('取消'));
+      await HostValue.Push(
+        Tester,
+        Live({
+          ...Session,
+          'account': {'user': '林', 'online': true},
+        }),
+      );
+      expect(find.text('添加设备'), findsNothing);
+      await Tap(Tester, find.bySemanticsLabel('账号'));
+      await Tap(Tester, InDialog('退出登录'));
+      expect(HostValue.Args('accountLogout'), hasLength(1));
+      await HostValue.Stop(Tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Windows wireless display receives a mobile extension independently of a desktop session',
+    (Tester) async {
+      final Peer = (SnapshotValue()['devices'] as List<Snapshot>).single;
+      final Devices = [
+        Peer,
+        {...Peer, 'id': 'mobile', 'system': 'Android', 'name': '测试平板'},
+      ];
+      final HostValue = Host(Live({'devices': Devices}));
+      await HostValue.Start(Tester, SizeValue: const Size(848, 584));
+      expect(find.text('测试平板'), findsNothing);
+      await Tap(Tester, find.bySemanticsLabel('无线副屏'));
+      final Panel = find.byKey(const ValueKey('wireless-display-flyout'));
+      expect(find.text('前往本机接收'), findsOneWidget);
+      expect(find.text('测试平板'), findsOneWidget);
+      expect(find.byKey(const ValueKey('device-cover-action')), findsOneWidget);
+      expect(
+        find.descendant(of: Panel, matching: find.text('书房工作站')),
+        findsNothing,
+      );
+      expect(Tester.getRect(Panel).top, greaterThanOrEqualTo(44));
+      expect(Tester.getRect(Panel).right, lessThanOrEqualTo(710));
+      await Tap(Tester, find.text('其他设备'));
+      expect(find.text('测试平板'), findsNothing);
+      await Tap(Tester, find.text('其他设备'));
+      await Tap(Tester, find.bySemanticsLabel('刷新移动设备'));
+      expect(HostValue.Args('discover'), hasLength(1));
+      await HostValue.Push(
+        Tester,
+        Live({'devices': Devices, 'accepting': true}),
+      );
+      await Tap(Tester, find.text('测试平板'));
+      expect(find.textContaining('在「测试平板」打开'), findsOneWidget);
+      await Tap(Tester, find.text('配对手机或平板'));
+      expect(HostValue.Args('makeCode'), [
+        {'public': false, 'durationSeconds': 120, 'reusable': false},
+      ]);
+      await HostValue.Push(Tester, Live(Session));
+      expect(find.text('无线副屏已连接'), findsNothing);
+      expect(find.text('配对手机或平板'), findsNothing);
+      await HostValue.Push(
+        Tester,
+        Live({
+          ...Session,
+          'hosting': true,
+          'wirelessDisplay': true,
+          'session': '接收 · 测试平板',
+        }),
+      );
+      expect(find.text('已扩展到移动设备'), findsOneWidget);
+      await Tap(Tester, find.text('布局方向'));
+      expect(HostValue.Args('displayLayout'), hasLength(1));
+      expect(Panel, findsNothing);
+      expect(find.byKey(const ValueKey('device-cover-action')), findsNothing);
+      expect(HostValue.Args('openSessionDisplays'), isEmpty);
+      expect(HostValue.Args('displayCreate'), isEmpty);
+      expect(HostValue.Args('connect'), isEmpty);
+      expect(Tester.takeException(), isNull);
+      await HostValue.Stop(Tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Windows wireless flyout fits a small window and dismisses without changing the workspace',
+    (Tester) async {
+      final Peer = (SnapshotValue()['devices'] as List<Snapshot>).single;
+      final Mobile = Live({
+        'accepting': true,
+        'devices': [
+          Peer,
+          for (var I = 0; I < 12; I++)
+            {
+              ...Peer,
+              'name': '平板电脑 $I',
+              'id': 'tablet-$I',
+              'system': 'Android',
+              'nearby': true,
+            },
+        ],
+      });
+      final HostValue = Host(Mobile);
+      await HostValue.Start(Tester, SizeValue: const Size(500, 410));
+      Tester.binding.platformDispatcher.textScaleFactorTestValue = 1.5;
+      addTearDown(
+        Tester.binding.platformDispatcher.clearTextScaleFactorTestValue,
+      );
+      final Panel = find.byKey(const ValueKey('wireless-display-flyout'));
+      final Button = find.bySemanticsLabel('无线副屏');
+      await Tap(Tester, Button);
+      expect(Tester.getRect(Panel).bottom, lessThanOrEqualTo(410));
+      expect(
+        find.descendant(of: Panel, matching: find.text('平板电脑 11')),
+        findsOneWidget,
+      );
+      await Tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await Tester.pumpAndSettle();
+      expect(Panel, findsNothing);
+      await Tap(Tester, Button);
+      await Tester.tapAt(const Offset(450, 320));
+      await Tester.pumpAndSettle();
+      expect(Panel, findsNothing);
+      await Tap(Tester, Button);
+      await Tap(Tester, find.text('配对手机或平板'));
+      await HostValue.Push(Tester, {
+        ...Mobile,
+        'pairingCode': '12345678',
+        'pairingSeconds': 90,
+      });
+      expect(find.text('12345678'), findsOneWidget);
+      await HostValue.Push(Tester, {
+        ...Mobile,
+        'approval': {
+          'id': 12,
+          'pairing': true,
+          'name': '平板电脑',
+          'fingerprint': 'fixture',
+        },
+      });
+      expect(Panel, findsNothing);
+      expect(HostValue.Args('localDialog').last, {'engaged': false});
+      expect(Tester.takeException(), isNull);
+      await HostValue.Stop(Tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Windows directory keeps filtering and device actions reachable with large text',
+    (Tester) async {
+      final Device = (SnapshotValue()['devices'] as List<Snapshot>).single;
+      final HostValue = Host(
+        Live({
+          'devices': [
+            Device,
+            {
+              ...Device,
+              'name': '开发电脑',
+              'id': 'ubuntu',
+              'system': 'Ubuntu Linux',
+            },
+            {
+              ...Device,
+              'name': '移动设备',
+              'id': 'tablet',
+              'system': 'Android',
+              'phoneHost': true,
+              'nearby': true,
+              'account': true,
+            },
+          ],
+        }),
+      );
+      await HostValue.Start(Tester, SizeValue: const Size(500, 410));
+      addTearDown(
+        Tester.binding.platformDispatcher.clearTextScaleFactorTestValue,
+      );
+      Tester.binding.platformDispatcher.textScaleFactorTestValue = 1.5;
+      await Tester.pumpAndSettle();
+      await Tap(Tester, find.bySemanticsLabel('全部设备'));
+      await Tester.enterText(
+        find.byKey(const ValueKey('directory-search')),
+        'ubuntu',
+      );
+      await Tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('directory-ubuntu')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('directory-trusted-peer')),
+        findsNothing,
+      );
+      await Tester.enterText(
+        find.byKey(const ValueKey('directory-search')),
+        'not-found',
+      );
+      await Tester.pumpAndSettle();
+      await Tap(Tester, find.text('显示全部'));
+      expect(find.byKey(const ValueKey('directory-tablet')), findsOneWidget);
+      expect(Tester.takeException(), isNull);
+      await HostValue.Stop(Tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Android cover switches between light and dark vector assets in place',
+    (Tester) async {
+      final Peer = (SnapshotValue()['devices'] as List<Snapshot>).single;
+      final HostValue = Host(
+        Live({
+          'devices': [
+            {
+              ...Peer,
+              'id': 'phone',
+              'system': 'Android',
+              'phoneHost': true,
+              'nearby': true,
+            },
+          ],
+        }),
+      );
+      const Channel = MethodChannel('lanremote/appearance');
+      final Messenger = Tester.binding.defaultBinaryMessenger;
+      Messenger.setMockMethodCallHandler(Channel, (Call) async {
+        return Call.method == 'read' ? 'system' : null;
+      });
+      final Platform = Tester.binding.platformDispatcher;
+      addTearDown(Platform.clearPlatformBrightnessTestValue);
+      await HostValue.Start(Tester, SizeValue: const Size(848, 584));
+      final Cover = find.byKey(const ValueKey('android-device-cover'));
+      Future<void> CheckTheme(String Mode) async {
+        final Picture = Tester.widget<SvgPicture>(Cover);
+        final Asset = (Picture.bytesLoader as SvgAssetLoader).assetName;
+        expect(Asset, 'assets/desktop/android-cover-$Mode.svg');
+        expect(Picture.fit, BoxFit.cover);
+        final Source = await rootBundle.loadString(Asset);
+        expect(Source, contains('<path '));
+        expect(Source, isNot(contains('<image')));
+      }
+
+      await CheckTheme('light');
+      Platform.platformBrightnessTestValue = Brightness.dark;
+      await Tester.pumpAndSettle();
+      await CheckTheme('dark');
+      Platform.platformBrightnessTestValue = Brightness.light;
+      await Tester.pumpAndSettle();
+      await CheckTheme('light');
+      for (final (ThemeName, Mode) in [('深色', 'dark'), ('浅色', 'light')]) {
+        await Tap(Tester, find.text('设置').hitTestable());
+        await Tap(Tester, find.text(ThemeName).hitTestable());
+        await Tap(Tester, find.byKey(const ValueKey('device-row-phone')));
+        await CheckTheme(Mode);
+      }
+      expect(HostValue.Args('connect'), isEmpty);
+      await HostValue.Stop(Tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Windows phone connection sits at the bottom center with the whole cover tappable',
+    (Tester) async {
+      final Peer = (SnapshotValue()['devices'] as List<Snapshot>).single;
+      final HostValue = Host(
+        Live({
+          'devices': [
+            {
+              ...Peer,
+              'id': 'phone',
+              'system': 'Android',
+              'phoneHost': true,
+              'phoneReady': true,
+              'name': '测试手机',
+              'nearby': true,
+            },
+          ],
+        }),
+      );
+      await HostValue.Start(Tester, SizeValue: const Size(848, 584));
+      final Cover = find.byKey(const ValueKey('device-cover-action'));
+      final Label = find.byKey(const ValueKey('cover-connect-label'));
+      for (final SizeValue in [const Size(848, 584), const Size(500, 410)]) {
+        Tester.view.physicalSize = SizeValue;
+        await Tester.pumpAndSettle();
+        final Box = Tester.getRect(Cover);
+        final Hint = Tester.getRect(Label);
+        expect(Hint.center.dx, closeTo(Box.center.dx, 0.5));
+        expect(Box.bottom - Hint.bottom, closeTo(20, 0.5));
+        expect(find.text('连接手机'), findsOneWidget);
+        expect(Tester.widget(Label), isA<Row>());
+        expect(
+          find.byKey(const ValueKey('android-device-cover')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('真息屏引擎'), findsNothing);
+        expect(find.text('重新激活'), findsNothing);
+        await Tap(Tester, find.byKey(const ValueKey('phone-activation-menu')));
+        expect(find.text('息屏已就绪'), findsOneWidget);
+        expect(find.text('重新激活'), findsOneWidget);
+        await Tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await Tester.pumpAndSettle();
+        expect(HostValue.Args('activatePhoneHost'), isEmpty);
+        expect(HostValue.Args('connect'), isEmpty);
+      }
+      await Tester.tapAt(Tester.getTopLeft(Cover) + const Offset(20, 20));
+      await Tester.pumpAndSettle();
+      expect(HostValue.Args('connect'), [
+        {'id': 'phone'},
+      ]);
+      expect(Tester.takeException(), isNull);
+      await HostValue.Stop(Tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Windows cover activates across the image and keeps pairing and disabled states',
+    (Tester) async {
+      final HostValue = Host(Live());
+      await HostValue.Start(Tester, SizeValue: const Size(848, 584));
+      final Cover = find.byKey(const ValueKey('device-cover-action'));
+      expect(find.bySemanticsLabel('进入桌面，书房工作站'), findsOneWidget);
+      expect(find.byKey(const ValueKey('android-device-cover')), findsNothing);
+      expect(find.byKey(const ValueKey('phone-activation-menu')), findsNothing);
+      final Bounds = Tester.getRect(Cover);
+      expect(Bounds.width, greaterThan(550));
+      expect(Bounds.height, greaterThan(300));
+      final Label = find.byKey(const ValueKey('cover-connect-label'));
+      expect(Tester.widget(Label), isA<Row>());
+      expect(Tester.getCenter(Label).dx, closeTo(Bounds.center.dx, 0.5));
+      expect(Bounds.bottom - Tester.getRect(Label).bottom, closeTo(20, 0.5));
+      await Tester.tapAt(Bounds.bottomRight - const Offset(24, 24));
+      await Tester.pumpAndSettle();
+      expect(HostValue.Args('connect'), [
+        {'id': 'trusted-peer'},
+      ]);
+
+      final Peer = (SnapshotValue()['devices'] as List<Snapshot>).single;
+      await HostValue.Push(
+        Tester,
+        Live({
+          'devices': [
+            {...Peer, 'trusted': false, 'nearby': true},
+          ],
+        }),
+      );
+      await Tester.tapAt(Tester.getCenter(Cover));
+      await Tester.pumpAndSettle();
+      expect(InDialog('配对 书房工作站'), findsOneWidget);
+      await Tap(Tester, InDialog('取消'));
+      await HostValue.Push(
+        Tester,
+        Live({
+          'devices': [
+            {
+              ...Peer,
+              'trusted': false,
+              'account': true,
+              'accountOnline': false,
+            },
+          ],
+        }),
+      );
+      await Tester.tapAt(Tester.getCenter(Cover));
+      await Tester.pumpAndSettle();
+      expect(HostValue.Args('connect'), hasLength(1));
+      expect(HostValue.Args('pair'), isEmpty);
+      expect(find.byType(AlertDialog), findsNothing);
+      await HostValue.Stop(Tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Windows cover supports keyboard activation without reaching the small caption',
+    (Tester) async {
+      final HostValue = Host(Live());
+      await HostValue.Start(Tester, SizeValue: const Size(848, 584));
+      final Cover = find.byKey(const ValueKey('device-cover-action'));
+      final FocusTarget = find.descendant(
+        of: Cover,
+        matching: find.byType(FocusableActionDetector),
+      );
+      Tester.widget<FocusableActionDetector>(
+        FocusTarget,
+      ).focusNode!.requestFocus();
+      await Tester.pumpAndSettle();
+      await Tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await Tester.pumpAndSettle();
+      expect(HostValue.Args('connect'), [
+        {'id': 'trusted-peer'},
+      ]);
+      await HostValue.Stop(Tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Windows file offers use the matching generation and never reconnect from the cover',
+    (Tester) async {
+      final HostValue = Host(Live({...Session, 'file': Transfer('incoming')}));
+      await HostValue.Start(Tester, SizeValue: const Size(848, 584));
+      final Pane = find.byKey(const ValueKey('selected-device-trusted-peer'));
+      expect(find.byKey(const ValueKey('device-cover-action')), findsNothing);
+      await Tester.tapAt(Tester.getCenter(Pane));
+      await Tester.pumpAndSettle();
+      expect(HostValue.Args('connect'), isEmpty);
+      expect(HostValue.Args('disconnect'), isEmpty);
+      expect(HostValue.Args('receiveFile'), isEmpty);
+      expect(find.text('断开').hitTestable(), findsOneWidget);
+      expect(find.text('管理本机接收'), findsNothing);
+      await Tap(Tester, find.text('拒绝文件'));
+      await HostValue.Push(
+        Tester,
+        Live({...Session, 'file': Transfer('incoming', Id: 8589934600)}),
+      );
+      Tester.view.physicalSize = const Size(500, 465);
+      Tester.binding.platformDispatcher.textScaleFactorTestValue = 1.5;
+      addTearDown(
+        Tester.binding.platformDispatcher.clearTextScaleFactorTestValue,
+      );
+      await Tester.pumpAndSettle();
+      await Tap(Tester, find.text('接收文件'));
+      expect(HostValue.Args('receiveFile'), [
+        {'generation': Session['generation'], 'id': 8589934599, 'allow': false},
+        {'generation': Session['generation'], 'id': 8589934600, 'allow': true},
+      ]);
+      expect(Tester.takeException(), isNull);
+      await HostValue.Stop(Tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Windows keeps local receiver details off remote devices and retains sidebar navigation',
+    (Tester) async {
+      final HostValue = Host(Live());
+      await HostValue.Start(Tester, SizeValue: const Size(848, 584));
+      expect(find.text('本机 · 测试工作站'), findsNothing);
+      expect(find.text('管理本机接收'), findsNothing);
+      await Tap(Tester, find.byKey(const ValueKey(1)).hitTestable());
+      expect(find.text('允许远控').hitTestable(), findsOneWidget);
+      await HostValue.Stop(Tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Windows shows real byte progress for both directions on the device page',
+    (Tester) async {
+      final HostValue = Host(Live({...Session, 'file': Transfer('incoming')}));
+      await HostValue.Start(Tester, SizeValue: const Size(848, 584));
+      expect(find.textContaining('接收时选择保存位置'), findsNothing);
+      expect(find.text('50%'), findsNothing);
+      expect(
+        Tester.widget<Text>(find.text('笔记.txt')).style?.fontWeight,
+        FontWeight.w400,
+      );
+      expect(HostValue.Args('receiveFile'), isEmpty);
+      await HostValue.Push(
+        Tester,
+        Live({...Session, 'file': Transfer('receiving')}),
+      );
+      expect(find.text('4.0 KiB / 8.0 KiB'), findsOneWidget);
+      expect(find.text('50%').hitTestable(), findsOneWidget);
+      expect(
+        Tester.widget<LinearProgressIndicator>(
+          find.byType(LinearProgressIndicator),
+        ).value,
+        0.5,
+      );
+      expect(find.text('接收文件'), findsNothing);
+      expect(find.text('正在远控'), findsOneWidget);
+      expect(find.text('管理本机接收'), findsNothing);
+      await HostValue.Push(
+        Tester,
+        Live({
+          ...Session,
+          'file': {...Transfer('sending', Id: 8589934601), 'completed': 6144},
+        }),
+      );
+      expect(find.text('75%'), findsOneWidget);
+      expect(find.text('6.0 KiB / 8.0 KiB'), findsOneWidget);
+      await Tap(Tester, find.text('取消传输'));
+      expect(HostValue.Args('cancelFile'), [
+        {'generation': Session['generation'], 'id': 8589934601},
+      ]);
+      await HostValue.Push(
+        Tester,
+        Live({...Session, 'file': Transfer('cancelled')}),
+      );
+      expect(find.text('75%'), findsNothing);
+      expect(find.text('传输已取消'), findsOneWidget);
+      await HostValue.Push(Tester, Live(Session));
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(find.text('笔记.txt'), findsNothing);
+      await HostValue.Stop(Tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Windows groups active session actions and restores connect on disconnect',
+    (Tester) async {
+      final HostValue = Host(Live(Session));
+      await HostValue.Start(Tester, SizeValue: const Size(848, 584));
+      expect(find.text('远控会话中'), findsNothing);
+      expect(find.text('正在远控'), findsOneWidget);
+      final Peer = (SnapshotValue()['devices'] as List<Snapshot>).single;
+      await HostValue.Push(
+        Tester,
+        Live({
+          ...Session,
+          'devices': [
+            Peer,
+            {...Peer, 'id': 'another-peer'},
+          ],
+        }),
+      );
+      expect(find.text('正在远控 · 书房工作站'), findsOneWidget);
+      expect(find.text('断开').hitTestable(), findsOneWidget);
+      await HostValue.Push(Tester, Live(Session));
+      expect(find.text('进入桌面'), findsNothing);
+      final Files = find.text('文件传输').hitTestable();
+      final Disconnect = find.text('断开').hitTestable();
+      expect(
+        Tester.getCenter(Files).dy,
+        closeTo(Tester.getCenter(Disconnect).dy, 2),
+      );
+      await Tap(Tester, Files);
+      expect(InDialog('会话文件传输'), findsOneWidget);
+      await Tap(Tester, InDialog('关闭'));
+      await HostValue.Push(
+        Tester,
+        Live({...Session, 'hosting': true, 'file': Transfer('incoming')}),
+      );
+      expect(find.text('正在被远控'), findsOneWidget);
+      expect(find.text('接收文件').hitTestable(), findsOneWidget);
+      expect(find.text('拒绝文件').hitTestable(), findsOneWidget);
+      await Tap(Tester, Disconnect);
+      expect(HostValue.Args('disconnect'), hasLength(1));
+      await HostValue.Push(Tester, Live());
+      expect(find.text('正在被远控'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('device-cover-action')).hitTestable(),
+        findsOneWidget,
+      );
+      await HostValue.Stop(Tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Windows login separates local and service accounts and preserves registration fields',
+    (Tester) async {
+      final StateValue = Live({
+        'account': {'user': '', 'online': false},
+      });
+      final HostValue = Host(StateValue);
+      await HostValue.Start(Tester, SizeValue: const Size(848, 584));
+      await Tap(Tester, find.text('设置').hitTestable());
+      expect(find.text('局域网账号'), findsNothing);
+      expect(find.text('登录'), findsNothing);
+      expect(find.text('文件传输限速'), findsNothing);
+      await Tap(Tester, find.bySemanticsLabel('账号'));
+      expect(InDialog('登录局域网账号'), findsOneWidget);
+      expect(find.text('使用邀请码注册'), findsNothing);
+      final Password = find.byKey(const Key('account-password'));
+      expect(Tester.widget<TextField>(Password).obscureText, isTrue);
+      await Tap(Tester, find.byTooltip('显示密码'));
+      expect(Tester.widget<TextField>(Password).obscureText, isFalse);
+      await Tap(Tester, InDialog('取消'));
+      await HostValue.Push(Tester, {
+        ...StateValue,
+        'hub': {'enabled': true},
+      });
+      await Tap(Tester, find.bySemanticsLabel('账号'));
+      expect(InDialog('登录服务账号'), findsOneWidget);
+      expect(Tester.widget<TextField>(Password).obscureText, isTrue);
+      await Tester.enterText(find.byKey(const Key('account-user')), 'test');
+      await Tester.enterText(Password, 'sample-input');
+      await Tap(Tester, find.text('使用邀请码注册'));
+      await Tap(Tester, InDialog('注册并登录'));
+      expect(find.text('请填写注册邀请码。'), findsOneWidget);
+      expect(HostValue.Args('accountLogin'), isEmpty);
+      await Tester.enterText(
+        find.byKey(const Key('account-invite')),
+        'example',
+      );
+      await Tap(Tester, InDialog('注册并登录'));
+      expect(HostValue.Args('accountLogin'), [
+        {'user': 'test', 'password': 'sample-input', 'invite': 'example'},
+      ]);
+      await HostValue.Stop(Tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
 }

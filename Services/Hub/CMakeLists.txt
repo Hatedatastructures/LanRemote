@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(lanremote_hub VERSION 0.6.7 LANGUAGES CXX)
+project(lanremote_hub VERSION 0.6.52 LANGUAGES CXX)
 
 find_path(HUB_BOOST_INCLUDE_DIR boost/asio.hpp HINTS ${BOOST_ROOT} ${Boost_ROOT} ENV BOOST_ROOT PATH_SUFFIXES include REQUIRED)
 find_package(OpenSSL 3.0 REQUIRED COMPONENTS SSL Crypto)

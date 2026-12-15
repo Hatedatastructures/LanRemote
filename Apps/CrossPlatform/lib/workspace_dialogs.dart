@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'winui3_controls.dart';
 import 'workspace.dart';
 import 'workspace_controller.dart';
 import 'workspace_widgets.dart';
@@ -12,11 +13,12 @@ class CommandDialog extends StatefulWidget {
     required this.Action,
     required this.FieldsValue,
     required this.Submit,
-    this.IconValue = Icons.tune_outlined,
+    this.IconValue = WorkspaceSymbols.SlidersHorizontal,
     this.Description,
     this.SendingAction,
     this.Unavailable,
     this.Width = 430,
+    this.WinUiActions = false,
     this.OnClose,
     this.Inline = false,
   });
@@ -27,6 +29,7 @@ class CommandDialog extends StatefulWidget {
   final Future<String?> Function() Submit;
   final String? Unavailable;
   final double Width;
+  final bool WinUiActions;
   final VoidCallback? OnClose;
   final bool Inline;
 
@@ -65,6 +68,33 @@ class _CommandDialogState extends State<CommandDialog> {
     }
   }
 
+  List<Widget> _Actions(BuildContext Context) {
+    final Cancel = _Sending
+        ? null
+        : widget.OnClose ?? () => Navigator.pop(Context);
+    final Confirm = _Sending || widget.Unavailable != null ? null : _Submit;
+    final Label = _Sending
+        ? widget.SendingAction ?? widget.Action
+        : widget.Action;
+    if (widget.WinUiActions) {
+      final Width = (widget.Width - 8) / 2;
+      return [
+        SizedBox(
+          width: Width,
+          child: WinUiButton(Label: Label, Accent: true, OnPressed: Confirm),
+        ),
+        SizedBox(
+          width: Width,
+          child: WinUiButton(Label: '取消', OnPressed: Cancel),
+        ),
+      ];
+    }
+    return [
+      TextButton(onPressed: Cancel, child: const Text('取消')),
+      FilledButton(onPressed: Confirm, child: Text(Label)),
+    ];
+  }
+
   @override
   Widget build(BuildContext Context) => CallbackShortcuts(
     bindings: {
@@ -94,20 +124,7 @@ class _CommandDialogState extends State<CommandDialog> {
               ),
           ],
         ),
-        Actions: [
-          TextButton(
-            onPressed: _Sending
-                ? null
-                : widget.OnClose ?? () => Navigator.pop(Context),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: _Sending || widget.Unavailable != null ? null : _Submit,
-            child: Text(
-              _Sending ? widget.SendingAction ?? widget.Action : widget.Action,
-            ),
-          ),
-        ],
+        Actions: _Actions(Context),
       ),
     ),
   );
@@ -118,7 +135,7 @@ class InfoDialog extends StatelessWidget {
     this.Title,
     this.Content, {
     super.key,
-    this.IconValue = Icons.info_outline,
+    this.IconValue = WorkspaceSymbols.Info,
   });
   final String Title;
   final Widget Content;
@@ -217,7 +234,7 @@ class _AddDeviceDialogState extends State<AddDeviceDialog> {
   @override
   Widget build(BuildContext Context) => CommandDialog(
     Title: widget.Device == null ? '添加设备' : '配对 ${widget.Device!.Name}',
-    IconValue: Icons.devices_outlined,
+    IconValue: WorkspaceSymbols.MonitorSmartphone,
     Description: widget.Device == null
         ? '输入或粘贴被控电脑生成的添加码'
         : widget.Device!.Address,
@@ -240,7 +257,7 @@ class _AddDeviceDialogState extends State<AddDeviceDialog> {
             suffixIcon: IconButton(
               tooltip: '粘贴添加码',
               onPressed: _Paste,
-              icon: const Icon(Icons.content_paste_outlined, size: 17),
+              icon: const Icon(WorkspaceSymbols.Clipboard, size: 17),
             ),
           ),
         ),
@@ -346,7 +363,7 @@ class _HubDialogState extends State<HubDialog> {
   @override
   Widget build(BuildContext Context) => CommandDialog(
     Title: '连接中转服务',
-    IconValue: Icons.public,
+    IconValue: WorkspaceSymbols.Globe,
     Action: !_HasSaved || (_Enabled && _Replacing) ? '验证并连接' : '保存',
     SendingAction: '正在验证连接…',
     Submit: _Save,
@@ -392,7 +409,7 @@ class _HubDialogState extends State<HubDialog> {
             alignment: Alignment.centerLeft,
             child: TextButton.icon(
               onPressed: _Paste,
-              icon: const Icon(Icons.content_paste),
+              icon: const Icon(WorkspaceSymbols.ClipboardPaste),
               label: const Text('粘贴连接码'),
             ),
           ),

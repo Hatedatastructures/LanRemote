@@ -348,7 +348,7 @@ Win32Window* Win32Window::GetThisFromHandle(HWND const Window) noexcept
     return reinterpret_cast<Win32Window*>(GetWindowLongPtr(Window, GWLP_USERDATA));
 }
 
-void Win32Window::SetChildContent(HWND Content)
+void Win32Window::SetChildContent(HWND Content, bool TakeFocus)
 {
     ChildContent = Content;
     if (!Content)
@@ -358,7 +358,8 @@ void Win32Window::SetChildContent(HWND Content)
 
     MoveWindow(Content, Frame.left, Frame.top, Frame.right - Frame.left, Frame.bottom - Frame.top, true);
 
-    SetFocus(ChildContent);
+    if (TakeFocus)
+        SetFocus(ChildContent);
 }
 
 RECT Win32Window::GetClientArea()

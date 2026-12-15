@@ -140,17 +140,26 @@ auto WorkspaceBridge::State::Devices(const win::DesktopState& Current) const
 {
     std::vector<workspace::DeviceRow> Rows;
     const auto Discovered = Discovery_->Devices();
+    const auto SetPhoneName = [](workspace::DeviceRow& Row, const win::DiscoveredDevice& Device)
+    {
+        Row.PhoneModel = Device.Name;
+        if (!Row.HasAlias && Device.System == "Android")
+        {
+            Row.Name = Device.MarketName.empty() ? Device.Name : Device.MarketName;
+        }
+    };
     for (const auto& Peer : Current.Peers)
     {
         const auto Known = FindNearby(Discovered, Peer.Fingerprint,
             Peer.HubCertificate ? std::nullopt : std::optional(Peer.Address));
         const auto Saved = Preferences_.find(Peer.Fingerprint);
         const auto Prefs = Saved == Preferences_.end() ? win::DevicePreference{} : Saved->second;
-        const auto FallbackSystem = Peer.Name == "LanRemote Mobile" ? "Mobile" : "Windows";
+        const auto FallbackSystem = Peer.Name.starts_with("LanRemote Mobile") ? "Mobile" : "Windows";
         Rows.push_back({lr::Hex(Peer.Fingerprint), Prefs.Alias.empty() ? Peer.Name : Prefs.Alias,
             Known == Discovered.end() ? FallbackSystem : Known->System,
             Known == Discovered.end() ? Peer.Address : Known->Address, true, Known != Discovered.end(),
             Peer.HubCertificate.has_value(), Prefs.Pinned, Peer.Direct, Prefs.LastConnected});
+        Rows.back().HasAlias = !Prefs.Alias.empty();
     }
     for (const auto& Device : Current.Account.Devices)
     {
@@ -175,10 +184,13 @@ auto WorkspaceBridge::State::Devices(const win::DesktopState& Current) const
         {
             const auto Saved = Preferences_.find(Device.Fingerprint);
             const auto Prefs = Saved == Preferences_.end() ? win::DevicePreference{} : Saved->second;
-            Rows.push_back({Id, Prefs.Alias.empty() ? Device.Name : Prefs.Alias, "Windows",
+            const auto System = Nearby != Discovered.end() ? Nearby->System
+                : Device.Name.starts_with("LanRemote Mobile") ? "Mobile" : "Windows";
+            Rows.push_back({Id, Prefs.Alias.empty() ? Device.Name : Prefs.Alias, System,
                 Nearby == Discovered.end() ? lr::Address{} : Nearby->Address, false,
                 Nearby != Discovered.end(), false, Prefs.Pinned, false, Prefs.LastConnected, true,
                 Device.Online});
+            Rows.back().HasAlias = !Prefs.Alias.empty();
         }
     }
     for (const auto& Device : Discovered)
@@ -206,6 +218,7 @@ auto WorkspaceBridge::State::Devices(const win::DesktopState& Current) const
             {
                 Existing->System = Device.System;
                 Existing->PhoneHost = true;
+                SetPhoneName(*Existing, Device);
                 Existing->LanShare = Existing->LanShare || Device.LanShare;
                 Existing->PhoneReady = Device.PhoneReady;
             }
@@ -231,6 +244,8 @@ auto WorkspaceBridge::State::Devices(const win::DesktopState& Current) const
                 Device.System, Device.Address, false, true, false, Prefs.Pinned, false,
                 Prefs.LastConnected, SameAccountLan, SameAccountLan, Device.TrustedLanDirect, true,
                 Device.LanShare, Device.PhoneReady});
+            Rows.back().HasAlias = !Prefs.Alias.empty();
+            SetPhoneName(Rows.back(), Device);
             continue;
         }
         if (SameAccountLan || (Device.TrustedLanDirect && Device.Fingerprint.has_value()))
@@ -240,6 +255,7 @@ auto WorkspaceBridge::State::Devices(const win::DesktopState& Current) const
             Rows.push_back({lr::Hex(*Device.Fingerprint), Prefs.Alias.empty() ? Device.Name : Prefs.Alias,
                 Device.System, Device.Address, false, true, false, Prefs.Pinned, false,
                 Prefs.LastConnected, SameAccountLan, SameAccountLan, Device.TrustedLanDirect});
+            Rows.back().HasAlias = !Prefs.Alias.empty();
         }
         else
         {
@@ -354,7 +370,7 @@ auto WorkspaceBridge::State::WorkspaceSnapshot(const win::DesktopState& Current)
         {Value("sessionQuality"),
             workspace::EncodeQuality(Session.ConfiguredVideo, Session.ConfiguredPolicy)},
         {Value("localQualityPath"), Value(Session.LocalQualityPath)},
-        {Value("fileLimitKbps"), Value(static_cast<int>(FileLimitKbps_))},
+        {Value("wirelessDisplay"), Value(Session.Hosting && Session.WirelessDisplay)},
         {Value("clipboardItem"),
             Value(ClipboardPreviewGeneration_ == Session.Generation ? ClipboardPreview_ : std::string{})},
         {Value("automaticAdjustment"), Value(Session.AutomaticAdjustment)},

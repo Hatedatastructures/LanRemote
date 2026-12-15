@@ -27,7 +27,7 @@ SessionQualityWindow::~SessionQualityWindow()
 
 bool SessionQualityWindow::Open()
 {
-    return CreatePopup(Displays ? L"虚拟屏设置" : L"详细画质", Owner, {420, 440});
+    return CreatePopup(Displays ? L"虚拟屏设置" : L"详细画质", Owner, {Displays ? 420u : 300u, Displays ? 440u : 492u});
 }
 
 void SessionQualityWindow::Focus()
@@ -38,6 +38,9 @@ void SessionQualityWindow::Focus()
 
 bool SessionQualityWindow::OnCreate()
 {
+    // CreatePopup 会先清理旧窗口。每次创建单独持有首帧标记，旧回调不能唤起新窗口。
+    Closing_ = false;
+    Alive_ = std::make_shared<std::atomic_bool>(true);
     Tool = GetHandle();
     // 与远控窗口 1/2/3 级弹出菜单完全一致的 Win11 实底圆角材质与边框，杜绝两套视觉材质割裂。
     const BOOL Dark = DarkTheme ? TRUE : FALSE;
@@ -116,7 +119,8 @@ bool SessionQualityWindow::OnCreate()
             return {};
         }));
 
-    SetChildContent(Controller->view()->GetNativeWindow());
+    // 未显示的子视图提前抢焦点，会触发远控窗口的 WA_INACTIVE 并关闭控制中心。
+    SetChildContent(Controller->view()->GetNativeWindow(), false);
     PanelEngaged = true;
     if (SetLocalPanel)
         SetLocalPanel(Tool, false);
@@ -147,6 +151,8 @@ void SessionQualityWindow::Publish()
 
 void SessionQualityWindow::OnDestroy()
 {
+    if (!Tool)
+        return;
     Alive_->store(false, std::memory_order_release);
     Closing_ = true;
     const bool Restore = Tool && GetActiveWindow() == Owner;
@@ -200,7 +206,7 @@ LRESULT SessionQualityWindow::MessageHandler(HWND Window, UINT Message, WPARAM W
     {
         const auto Dpi = GetDpiForWindow(Window);
         auto* Limits = reinterpret_cast<MINMAXINFO*>(Lparam);
-        Limits->ptMinTrackSize = {MulDiv(410, Dpi ? Dpi : 96, 96), MulDiv(360, Dpi ? Dpi : 96, 96)};
+        Limits->ptMinTrackSize = {MulDiv(Displays ? 410 : 280, Dpi ? Dpi : 96, 96), MulDiv(360, Dpi ? Dpi : 96, 96)};
         return 0;
     }
     if (Controller && Message != WM_DESTROY)

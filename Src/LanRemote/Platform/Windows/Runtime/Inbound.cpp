@@ -461,7 +461,7 @@ namespace lr::windows
                             }
                             // 仅在主机明确禁用或根本未安装 SudoVDA 驱动时提前回退；
                             // 若驱动短暂处于 DriverBusy（如移动端刚切换分辨率重连），交由 Host() 内 3 秒重试循环等待释放，绝不误杀虚拟屏。
-                            if (MobileVideo.VirtualDisplay && AllowPhysicalFallback &&
+                            if (!ExtendSecondScreen && MobileVideo.VirtualDisplay && AllowPhysicalFallback &&
                                 (!Options.AllowVirtualDisplay ||
                                     ProbeVirtualDisplay() == DisplayStatus::DriverMissing))
                             {

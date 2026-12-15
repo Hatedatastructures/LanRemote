@@ -14,11 +14,8 @@ List<RemoteDevice> FilterDesktopDevices(
   String Query,
 ) => Query.isEmpty
     ? Devices
-    : Devices.where(
-        (Device) => '${Device.Name} ${Device.Address} ${Device.System}'
-            .toLowerCase()
-            .contains(Query),
-      ).toList(growable: false);
+    : Devices.where((Device) => Device.MatchesSearch(Query))
+          .toList(growable: false);
 
 /// 搜索与快捷列表只收录可控电脑。移动主控在接收页管理。
 class WindowsDeviceEntries extends StatelessWidget {
@@ -59,7 +56,7 @@ class WindowsDeviceEntries extends StatelessWidget {
             ? Filtered.single
             : null;
         return Padding(
-          padding: const EdgeInsets.fromLTRB(6, 6, 0, 8),
+          padding: const EdgeInsets.symmetric(vertical: 6),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -166,17 +163,17 @@ class WindowsDeviceEntries extends StatelessWidget {
                         ),
                       ),
                     Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      padding: const EdgeInsets.fromLTRB(8, 0, 6, 0),
                       child: Row(
                         children: [
                           if (IsAll) ...[
-                            const SizedBox(width: 11),
+                            const SizedBox(width: 12),
                             FluentLineIcon(
-                              FluentLineGlyph.AllDevices,
-                              SizeValue: 15,
+                              WorkspaceSymbols.LayoutGrid,
+                              SizeValue: 17,
                               Active: Selected,
                             ),
-                            const SizedBox(width: 10),
+                            const SizedBox(width: 7),
                           ] else ...[
                             Container(
                               width: 6,
@@ -189,8 +186,14 @@ class WindowsDeviceEntries extends StatelessWidget {
                                     : T.InkTertiary.withValues(alpha: 0.45),
                               ),
                             ),
-                            OsDeviceIcon(System, SizeValue: 15),
-                            const SizedBox(width: 9),
+                            OsDeviceIcon(
+                              System,
+                              SizeValue: 17,
+                              ColorOverride: Selected
+                                  ? T.Accent
+                                  : T.InkSecondary,
+                            ),
+                            const SizedBox(width: 7),
                           ],
                           Expanded(
                             child: Text(
@@ -209,7 +212,7 @@ class WindowsDeviceEntries extends StatelessWidget {
                           if (Pinned) ...[
                             const SizedBox(width: 4),
                             Icon(
-                              fluent.FluentIcons.pinned,
+                              WorkspaceSymbols.Pin,
                               size: 10,
                               color: T.InkTertiary,
                             ),
@@ -226,20 +229,6 @@ class WindowsDeviceEntries extends StatelessWidget {
       ),
     );
   }
-}
-
-class WorkbenchSignInButton extends StatelessWidget {
-  const WorkbenchSignInButton({super.key, required this.OnPressed});
-
-  final VoidCallback? OnPressed;
-
-  @override
-  Widget build(BuildContext Context) => WinUiButton(
-    Label: '登录查看同账号设备',
-    Hyperlink: true,
-    Compact: true,
-    OnPressed: OnPressed,
-  );
 }
 
 class WorkbenchAddDeviceButton extends StatelessWidget {
@@ -265,98 +254,12 @@ class WorkbenchAddDeviceButton extends StatelessWidget {
     Child: const Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(fluent.FluentIcons.add, size: 13),
+        Icon(WorkspaceSymbols.Plus, size: 17),
         SizedBox(width: 8),
         Text('添加设备'),
       ],
     ),
   );
-}
-
-class LocalHostStrip extends StatelessWidget {
-  const LocalHostStrip({
-    super.key,
-    required this.View,
-    required this.Receive,
-  });
-
-  final WorkspaceSnapshot View;
-  final VoidCallback Receive;
-
-  @override
-  Widget build(BuildContext Context) {
-    final T = FluentTokens.FromContext(Context);
-    return WinUiSurface(
-      PaddingValue: const EdgeInsets.symmetric(horizontal: 18, vertical: 15),
-      Child: LayoutBuilder(
-        builder: (Context, Bounds) {
-          final Small =
-              Bounds.maxWidth <
-              368 * MediaQuery.textScalerOf(Context).scale(1);
-          return Row(
-            children: [
-              if (!Small) ...[
-                Icon(
-                  fluent.FluentIcons.this_p_c,
-                  size: 22,
-                  color: T.InkSecondary,
-                ),
-                const SizedBox(width: 14),
-              ],
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '本机 · ${View.Machine}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: T.Ink,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    WinUiStatusBadge(
-                      Label: View.Accepting ? '接收已开启' : '未开启接收',
-                      Active: View.Accepting,
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              if (Small)
-                WinUiIconButton(
-                  Label: '管理本机接收',
-                  IconValue: fluent.FluentIcons.chevron_right,
-                  OnPressed: Receive,
-                )
-              else
-                WinUiButton(
-                  Label: '管理本机接收',
-                  Subtle: true,
-                  Compact: true,
-                  OnPressed: Receive,
-                  Child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Text('管理本机接收'),
-                      const SizedBox(width: 10),
-                      Icon(
-                        fluent.FluentIcons.chevron_right,
-                        size: 10,
-                        color: T.InkSecondary,
-                      ),
-                    ],
-                  ),
-                ),
-            ],
-          );
-        },
-      ),
-    );
-  }
 }
 
 class DeviceConnectButton extends StatelessWidget {
@@ -391,7 +294,7 @@ class DeviceConnectButton extends StatelessWidget {
     final Label = Paired ? '连接' : '配对';
     return WinUiButton(
       Label: Label,
-      Accent: Paired,
+      Accent: false,
       Compact: true,
       OnPressed: CanConnect ? () => Manage(Device, 'connect') : null,
     );
@@ -415,7 +318,7 @@ class DeviceActionMenu extends StatelessWidget {
     final T = FluentTokens.FromContext(Context);
     return PopupMenuButton<String>(
       tooltip: '管理 ${Device.Name}',
-      icon: Icon(fluent.FluentIcons.more, size: 15, color: T.InkSecondary),
+      icon: Icon(WorkspaceSymbols.EllipsisVertical, size: 18, color: T.Ink),
       style: IconButton.styleFrom(
         minimumSize: const Size(32, 32),
         padding: EdgeInsets.zero,
@@ -459,7 +362,8 @@ class DeviceDirectoryView extends StatelessWidget {
     required this.OnFilterChanged,
     required this.Select,
     required this.Manage,
-    this.SignIn,
+    required this.Search,
+    required this.FocusValue,
   });
 
   final WorkspaceController Model;
@@ -469,7 +373,8 @@ class DeviceDirectoryView extends StatelessWidget {
   final ValueChanged<WorkbenchDirectoryFilter> OnFilterChanged;
   final ValueChanged<RemoteDevice> Select;
   final DeviceAction Manage;
-  final VoidCallback? SignIn;
+  final TextEditingController Search;
+  final FocusNode FocusValue;
 
   @override
   Widget build(BuildContext Context) {
@@ -487,177 +392,262 @@ class DeviceDirectoryView extends StatelessWidget {
       (Device) => Device.Nearby || Device.AccountOnline,
     ).length;
 
+    final Filters = WinUiSegmentedControl<WorkbenchDirectoryFilter>(
+      Selected: Filter,
+      OnChanged: OnFilterChanged,
+      Segments: [
+        (
+          Value: WorkbenchDirectoryFilter.All,
+          Label: '全部 ${Devices.length}',
+          Icon: null,
+        ),
+        (
+          Value: WorkbenchDirectoryFilter.Online,
+          Label: '在线 $OnlineCount',
+          Icon: null,
+        ),
+        (Value: WorkbenchDirectoryFilter.Lan, Label: '局域网', Icon: null),
+        (Value: WorkbenchDirectoryFilter.Pinned, Label: '置顶', Icon: null),
+      ],
+    );
+    final SearchBox = fluent.TextBox(
+      key: const ValueKey('directory-search'),
+      controller: Search,
+      focusNode: FocusValue,
+      placeholder: '搜索名称、系统或 IP',
+      prefix: Padding(
+        padding: const EdgeInsets.only(left: 10),
+        child: Icon(WorkspaceSymbols.Search, size: 16, color: T.InkSecondary),
+      ),
+      suffix: Search.text.isEmpty
+          ? null
+          : WinUiIconButton(
+              Label: '清空搜索',
+              IconValue: WorkspaceSymbols.X,
+              OnPressed: Search.clear,
+              SizeValue: 28,
+            ),
+      style: TextStyle(fontSize: 13, color: T.Ink),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            Expanded(
-              child: WinUiSelectorBar<WorkbenchDirectoryFilter>(
-                Selected: Filter,
-                OnChanged: OnFilterChanged,
-                ShowDivider: false,
-                Segments: [
-                  (
-                    Value: WorkbenchDirectoryFilter.All,
-                    Label: '全部 (${Devices.length})',
-                    Icon: null,
-                  ),
-                  (
-                    Value: WorkbenchDirectoryFilter.Online,
-                    Label: '在线 ($OnlineCount)',
-                    Icon: null,
-                  ),
-                  (
-                    Value: WorkbenchDirectoryFilter.Lan,
-                    Label: '局域网',
-                    Icon: null,
-                  ),
-                  (
-                    Value: WorkbenchDirectoryFilter.Pinned,
-                    Label: '已置顶',
-                    Icon: null,
-                  ),
+        LayoutBuilder(
+          builder: (Context, Bounds) {
+            final Scale = MediaQuery.textScalerOf(Context).scale(1);
+            if (Bounds.maxWidth < 530 * Scale)
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SearchBox,
+                  const SizedBox(height: 10),
+                  Align(alignment: Alignment.centerLeft, child: Filters),
                 ],
-              ),
-            ),
-            if (SignIn != null) WorkbenchSignInButton(OnPressed: SignIn),
-          ],
+              );
+            return Row(
+              children: [
+                Filters,
+                const Spacer(),
+                SizedBox(width: 205, child: SearchBox),
+              ],
+            );
+          },
         ),
-        Container(height: 1, color: T.DividerStroke),
-        const SizedBox(height: 12),
+        const SizedBox(height: 18),
         if (Filtered.isEmpty)
           WinUiSurface(
-            Elevated: false,
-            PaddingValue: const EdgeInsets.all(18),
-            Child: Row(
+            PaddingValue: const EdgeInsets.symmetric(
+              vertical: 36,
+              horizontal: 20,
+            ),
+            Child: Column(
               children: [
-                Expanded(
-                  child: Text(
-                    '当前筛选条件下没有电脑。',
-                    style: TextStyle(color: T.InkSecondary),
-                  ),
+                Icon(WorkspaceSymbols.Search, color: T.InkTertiary, size: 25),
+                const SizedBox(height: 12),
+                Text(
+                  Search.text.isEmpty ? '此分类暂无设备' : '没有匹配的设备',
+                  style: TextStyle(color: T.InkSecondary),
                 ),
+                const SizedBox(height: 8),
                 WinUiButton(
                   Label: '显示全部',
-                  Compact: true,
-                  OnPressed: () => OnFilterChanged(WorkbenchDirectoryFilter.All),
+                  Hyperlink: true,
+                  OnPressed: () {
+                    Search.clear();
+                    OnFilterChanged(WorkbenchDirectoryFilter.All);
+                  },
                 ),
               ],
             ),
           )
         else
-          WinUiSurface(
-            Elevated: false,
-            Child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                for (var I = 0; I < Filtered.length; I++) ...[
-                  if (I > 0) Container(height: 1, color: T.DividerStroke),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 4,
-                    ),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: ListTile(
-                            dense: true,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(6),
+          for (final Device in Filtered) ...[
+            _DeviceRow(
+              key: ValueKey('directory-${Device.Id}'),
+              Device: Device,
+              View: View,
+              Model: Model,
+              Manage: Manage,
+              Select: Select,
+            ),
+            CommandIssue(Model, 'phoneActivate-${Device.Id}'),
+            CommandIssue(Model, 'device-${Device.Id}'),
+            const SizedBox(height: 8),
+          ],
+      ],
+    );
+  }
+}
+
+class _DeviceRow extends StatelessWidget {
+  const _DeviceRow({
+    super.key,
+    required this.Device,
+    required this.View,
+    required this.Model,
+    required this.Manage,
+    required this.Select,
+  });
+  final RemoteDevice Device;
+  final WorkspaceSnapshot View;
+  final WorkspaceController Model;
+  final DeviceAction Manage;
+  final ValueChanged<RemoteDevice> Select;
+
+  @override
+  Widget build(BuildContext Context) {
+    final T = FluentTokens.FromContext(Context);
+    final Detail = [
+      if (Device.System.isNotEmpty) Device.System,
+      Device.Availability,
+      if (Device.Address.isNotEmpty) Device.Address,
+    ].join('  ·  ');
+    final Info = InkWell(
+      onTap: () => Select(Device),
+      borderRadius: BorderRadius.circular(8),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 8, 14),
+        child: Row(
+          children: [
+            Container(
+              width: 42,
+              height: 42,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: T.SubCard,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: OsDeviceIcon(Device.System, SizeValue: 24),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Tooltip(
+                          message: Device.Name,
+                          excludeFromSemantics: true,
+                          child: Text(
+                            Device.Name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: T.Ink,
                             ),
-                            horizontalTitleGap: 12,
-                            leading: OsDeviceIcon(
-                              Filtered[I].System,
-                              SizeValue: 20,
-                            ),
-                            title: Row(
-                              children: [
-                                Flexible(
-                                  child: Text(
-                                    Filtered[I].Name,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.w400,
-                                      fontSize: 14,
-                                      color: T.Ink,
-                                    ),
-                                  ),
-                                ),
-                                if (Filtered[I].Pinned) ...[
-                                  const SizedBox(width: 6),
-                                  Icon(
-                                    fluent.FluentIcons.pinned,
-                                    size: 11,
-                                    color: T.InkTertiary,
-                                  ),
-                                ],
-                              ],
-                            ),
-                            subtitle: Text(
-                              [
-                                Filtered[I].Availability,
-                                Filtered[I].System,
-                                if (Filtered[I].Address.isNotEmpty)
-                                  Filtered[I].Address,
-                              ].join(' · '),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: T.InkSecondary,
-                              ),
-                            ),
-                            onTap: () => Select(Filtered[I]),
                           ),
                         ),
-                        const SizedBox(width: 8),
-                        if (Filtered[I].PhoneHost && !Filtered[I].PhoneReady) ...[
-                          WinUiButton(
-                            Label: Model.Busy('phoneActivate-${Filtered[I].Id}')
-                                ? '激活中…'
-                                : '一键激活',
-                            Accent: true,
-                            Compact: true,
-                            OnPressed: Model.Busy('phoneActivate-${Filtered[I].Id}')
-                                ? null
-                                : () => Model.Run(
-                                    'phoneActivate-${Filtered[I].Id}',
-                                    'activatePhoneHost',
-                                    {
-                                      'id': Filtered[I].Id,
-                                      'address': Filtered[I].Address,
-                                      'name': Filtered[I].Name,
-                                    },
-                                  ),
-                          ),
-                          const SizedBox(width: 6),
-                        ],
-                        DeviceConnectButton(
-                          Model: Model,
-                          View: View,
-                          Device: Filtered[I],
-                          Manage: Manage,
-                        ),
-                        const SizedBox(width: 2),
-                        DeviceActionMenu(
-                          View: View,
-                          Device: Filtered[I],
-                          Manage: Manage,
-                        ),
+                      ),
+                      if (Device.Pinned) ...[
+                        const SizedBox(width: 6),
+                        Icon(WorkspaceSymbols.Pin, size: 13, color: T.Accent),
                       ],
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Tooltip(
+                    message: Detail,
+                    excludeFromSemantics: true,
+                    child: Text(
+                      Detail,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12, color: T.InkSecondary),
                     ),
                   ),
-                  CommandIssue(Model, 'phoneActivate-${Filtered[I].Id}'),
-                  CommandIssue(Model, 'device-${Filtered[I].Id}'),
                 ],
-              ],
+              ),
             ),
+          ],
+        ),
+      ),
+    );
+    final Busy = Model.Busy('phoneActivate-${Device.Id}');
+    final Activate = Device.PhoneHost && !Device.PhoneReady;
+    final Actions = Wrap(
+      spacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        if (Activate)
+          WinUiButton(
+            Label: Busy ? '激活中…' : '一键激活',
+            Compact: true,
+            OnPressed: Busy
+                ? null
+                : () => Model.Run(
+                    'phoneActivate-${Device.Id}',
+                    'activatePhoneHost',
+                    {
+                      'id': Device.Id,
+                      'address': Device.Address,
+                      'name': Device.ActivationName,
+                    },
+                  ),
           ),
+        DeviceConnectButton(
+          Model: Model,
+          View: View,
+          Device: Device,
+          Manage: Manage,
+        ),
+        DeviceActionMenu(View: View, Device: Device, Manage: Manage),
       ],
+    );
+    return WinUiSurface(
+      Radius: 9,
+      Child: LayoutBuilder(
+        builder: (Context, Bounds) {
+          final Narrow =
+              Bounds.maxWidth <
+              (Activate ? 540 : 390) *
+                  MediaQuery.textScalerOf(Context).scale(1);
+          if (Narrow)
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Info,
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: Actions,
+                  ),
+                ),
+              ],
+            );
+          return Row(
+            children: [
+              Expanded(child: Info),
+              Actions,
+              const SizedBox(width: 10),
+            ],
+          );
+        },
+      ),
     );
   }
 }

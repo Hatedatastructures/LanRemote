@@ -1,10 +1,10 @@
-import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:material_ui/material_ui.dart';
 
 import '../../winui3_controls.dart';
 import '../../workspace.dart';
 import '../../workspace_controller.dart';
 import '../../workspace_pages.dart';
+import '../../workspace_session.dart';
 import '../../workspace_widgets.dart';
 import 'device_cards.dart';
 import 'device_detail_pane.dart';
@@ -23,9 +23,7 @@ class WindowsDevicesWorkbench extends StatefulWidget {
     required this.Select,
     required this.ShowDirectory,
     required this.Add,
-    required this.Receive,
     required this.Manage,
-    this.SignIn,
     this.SessionBanner,
     this.FeedbackBanner,
     this.ConnectionIssueBanner,
@@ -37,10 +35,10 @@ class WindowsDevicesWorkbench extends StatefulWidget {
   final String? SelectedId;
   final bool Browse, DeviceRail;
   final ValueChanged<RemoteDevice> Select;
-  final VoidCallback ShowDirectory, Add, Receive;
-  final VoidCallback? SignIn;
+  final VoidCallback ShowDirectory, Add;
   final DeviceAction Manage;
-  final Widget? SessionBanner, FeedbackBanner, ConnectionIssueBanner;
+  final SessionArea? SessionBanner;
+  final Widget? FeedbackBanner, ConnectionIssueBanner;
 
   @override
   State<WindowsDevicesWorkbench> createState() =>
@@ -71,6 +69,15 @@ class _WindowsDevicesWorkbenchState extends State<WindowsDevicesWorkbench> {
             final Scale = MediaQuery.textScalerOf(Context).scale(1);
             final Wide = Bounds.maxWidth >= 600 * Scale;
             final Horizontal = WinUiPage.Gutter(Context);
+            // 给标题和会话操作留出空间。
+            final MaxContentWidth = ((Bounds.maxHeight - 116) * 16 / 9).clamp(
+              WinUiPage.MaxWidth,
+              1920.0,
+            );
+            final Embed =
+                Selected != null &&
+                Bounds.maxWidth >= 480 * Scale &&
+                widget.SessionBanner?.CanEmbed(Selected) == true;
             return SingleChildScrollView(
               primary: false,
               padding: EdgeInsets.fromLTRB(
@@ -81,9 +88,7 @@ class _WindowsDevicesWorkbenchState extends State<WindowsDevicesWorkbench> {
               ),
               child: Center(
                 child: ConstrainedBox(
-                  constraints: const BoxConstraints(
-                    maxWidth: WinUiPage.MaxWidth,
-                  ),
+                  constraints: BoxConstraints(maxWidth: MaxContentWidth),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -94,7 +99,24 @@ class _WindowsDevicesWorkbenchState extends State<WindowsDevicesWorkbench> {
                           padding: const EdgeInsets.only(bottom: 10),
                           child: Banner,
                         ),
-                      if (widget.SessionBanner case final Banner?) Banner,
+                      if (!Embed && widget.SessionBanner != null)
+                        widget.SessionBanner!,
+                      if (Embed && View.File.Stage != 'idle')
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: WinUiSurface(
+                            Radius: 8,
+                            PaddingValue: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 12,
+                            ),
+                            Child: FileControls(
+                              widget.Model,
+                              View.Generation,
+                              InlineTransfer: true,
+                            ),
+                          ),
+                        ),
                       if (widget.FeedbackBanner case final Banner?) Banner,
                       CommandIssue(widget.Model, 'devices'),
                       AnimatedSwitcher(
@@ -104,26 +126,30 @@ class _WindowsDevicesWorkbenchState extends State<WindowsDevicesWorkbench> {
                         layoutBuilder: (Current, Previous) => Stack(
                           alignment: Alignment.topCenter,
                           children: [
-                            ...Previous,
+                            for (final Child in Previous)
+                              IgnorePointer(child: ExcludeFocus(child: Child)),
                             if (Current != null) Current,
                           ],
                         ),
-                        transitionBuilder: (Child, Anim) => FadeTransition(
-                          opacity: Anim,
-                          child: Child,
-                        ),
+                        transitionBuilder: (Child, Anim) =>
+                            FadeTransition(opacity: Anim, child: Child),
                         child: Selected != null
                             ? KeyedSubtree(
                                 key: const ValueKey('workbench-centerpiece'),
                                 child: DeviceCenterpiecePane(
+                                  key: ValueKey(
+                                    'selected-device-${Selected.Id}',
+                                  ),
                                   Model: widget.Model,
                                   View: View,
                                   Device: Selected,
+                                  Session: Embed
+                                      ? widget.SessionBanner!.OnDeviceCover()
+                                      : null,
                                   Manage: widget.Manage,
-                                  Receive: widget.Receive,
                                 ),
                               )
-                            : Filtered.isNotEmpty
+                            : Desktops.isNotEmpty
                             ? KeyedSubtree(
                                 key: const ValueKey('workbench-directory'),
                                 child: DeviceDirectoryView(
@@ -135,14 +161,8 @@ class _WindowsDevicesWorkbenchState extends State<WindowsDevicesWorkbench> {
                                       setState(() => _Filter = Next),
                                   Select: widget.Select,
                                   Manage: widget.Manage,
-                                  SignIn: widget.SignIn,
-                                ),
-                              )
-                            : Query.isNotEmpty
-                            ? KeyedSubtree(
-                                key: const ValueKey('workbench-empty-search'),
-                                child: EmptySearchState(
-                                  OnClear: widget.Search.clear,
+                                  Search: widget.Search,
+                                  FocusValue: widget.FocusValue,
                                 ),
                               )
                             : KeyedSubtree(
@@ -151,7 +171,6 @@ class _WindowsDevicesWorkbenchState extends State<WindowsDevicesWorkbench> {
                                   View: View,
                                   PageHeight: Bounds.maxHeight,
                                   Add: widget.Add,
-                                  Receive: widget.Receive,
                                 ),
                               ),
                       ),
@@ -172,95 +191,64 @@ class _WindowsDevicesWorkbenchState extends State<WindowsDevicesWorkbench> {
     RemoteDevice? Device,
     bool Wide,
   ) {
-    final Online = Device != null && (Device.Nearby || Device.AccountOnline);
     final Title = Device?.Name ?? (Desktops.isEmpty ? '我的设备' : '全部设备');
-    final ShowSignIn = Desktops.isEmpty && widget.SignIn != null;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    return Row(
       children: [
-        Row(
-          children: [
-            if (!widget.DeviceRail && Desktops.isNotEmpty) ...[
-              WinUiIconButton(
-                Label: '全部设备',
-                IconValue: fluent.FluentIcons.view_all,
-                OnPressed: widget.ShowDirectory,
-              ),
-              const SizedBox(width: 8),
-            ],
-            Expanded(
-              child: Row(
-                children: [
-                  if (Device != null && Wide) ...[
-                    OsDeviceIcon(Device.System, SizeValue: 20),
-                    const SizedBox(width: 10),
-                  ],
-                  Flexible(
-                    child: Tooltip(
-                      message: Title,
-                      excludeFromSemantics: true,
-                      child: WinUiPage.Title(context, Title),
-                    ),
-                  ),
-                  if (Device != null) ...[
-                    if (Wide) ...[
-                      const SizedBox(width: 12),
-                      WinUiStatusBadge(
-                        Label: Device.Availability,
-                        Active: Online,
-                      ),
-                    ],
-                    const SizedBox(width: 4),
-                    DeviceActionMenu(
-                      View: View,
-                      Device: Device,
-                      Manage: widget.Manage,
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            if (ShowSignIn && Wide)
-              WorkbenchSignInButton(OnPressed: widget.SignIn),
-            const SizedBox(width: 8),
-            WinUiIconButton(
-              Label: '刷新设备',
-              IconValue: fluent.FluentIcons.refresh,
-              IconSize: 16,
-              OnPressed: widget.Model.Busy('devices')
-                  ? null
-                  : () => widget.Model.Run('devices', 'discover'),
-            ),
-            if (Desktops.isNotEmpty) ...[
-              const SizedBox(width: 8),
-              if (MediaQuery.sizeOf(context).width < 540 &&
-                  MediaQuery.textScalerOf(context).scale(1) > 1.25)
-                WinUiIconButton(
-                  Label: '添加设备',
-                  IconValue: fluent.FluentIcons.add,
-                  OnPressed: View.CanConnect ? widget.Add : null,
-                )
-              else
-                WorkbenchAddDeviceButton(
-                  View: View,
-                  Add: widget.Add,
-                  Accent: Device == null,
-                  Compact: !Wide,
+        if (!widget.DeviceRail && Device != null) ...[
+          WinUiIconButton(
+            Label: '全部设备',
+            IconValue: WorkspaceSymbols.LayoutGrid,
+            OnPressed: widget.ShowDirectory,
+          ),
+          const SizedBox(width: 8),
+        ],
+        Expanded(
+          child: Row(
+            children: [
+              Flexible(
+                child: Tooltip(
+                  message: Device == null
+                      ? Title
+                      : '$Title · ${Device.Availability}',
+                  excludeFromSemantics: true,
+                  child: WinUiPage.Title(context, Title),
                 ),
+              ),
+              if (Device != null) ...[
+                const SizedBox(width: 6),
+                DeviceActionMenu(
+                  View: View,
+                  Device: Device,
+                  Manage: widget.Manage,
+                ),
+              ],
             ],
-          ],
+          ),
         ),
-        if (ShowSignIn && !Wide)
-          Align(
-            alignment: Alignment.centerLeft,
-            child: WorkbenchSignInButton(OnPressed: widget.SignIn),
+        if (Device != null && Device.PhoneHost) ...[
+          const SizedBox(width: 6),
+          PhoneActivationButton(
+            key: ValueKey('phone-button-${Device.Id}'),
+            Model: widget.Model,
+            Device: Device,
+            Compact: !Wide,
           ),
-        if (!Wide && Device != null) ...[
-          const SizedBox(height: 6),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: WinUiStatusBadge(Label: Device.Availability, Active: Online),
-          ),
+        ],
+        if (Device == null && Desktops.isNotEmpty && View.CanConnect) ...[
+          const SizedBox(width: 8),
+          if (MediaQuery.sizeOf(context).width < 540 &&
+              MediaQuery.textScalerOf(context).scale(1) > 1.25)
+            WinUiIconButton(
+              Label: '添加设备',
+              IconValue: WorkspaceSymbols.Plus,
+              OnPressed: widget.Add,
+            )
+          else
+            WorkbenchAddDeviceButton(
+              View: View,
+              Add: widget.Add,
+              Compact: !Wide,
+            ),
         ],
       ],
     );

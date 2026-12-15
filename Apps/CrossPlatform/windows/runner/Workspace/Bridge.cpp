@@ -142,11 +142,6 @@ auto WorkspaceBridge::State::LoadPersistedSettings()
     {
         SessionUi_ = {};
     }
-    std::ifstream(Profile_ / L"file-speed.txt") >> FileLimitKbps_;
-    if (FileLimitKbps_ && (FileLimitKbps_ < 32 || FileLimitKbps_ > lr::MaxNetworkKbps))
-    {
-        FileLimitKbps_ = 0;
-    }
     // 被控端默认始终共享系统声音，由主控端决定是否收听或静音。
     HostAudio_ = true;
     VirtualAllowed_ = true;
@@ -198,7 +193,6 @@ auto WorkspaceBridge::State::BuildDesktopOptions()
     Options.ListDisplays = true;
     Options.FileTransfer = !Receiver_;
     Options.AdaptiveFallback = true;
-    Options.FileLimitKbps = FileLimitKbps_;
     Options.AllowVirtualDisplay = !Receiver_ && VirtualAllowed_;
     Options.AllowScreenModes = !Receiver_ && ScreenModesAllowed_;
     Options.AllowScreenScaling = !Receiver_ && ScreenScalingAllowed_;

@@ -15,11 +15,35 @@ class SessionArea extends StatelessWidget {
     required this.OpenFiles,
     required this.Fingerprint,
     this.Windowed = false,
+    this.OnCover = false,
   });
   final WorkspaceController Model;
   final VoidCallback OpenFiles;
   final ValueChanged<String> Fingerprint;
-  final bool Windowed;
+  final bool Windowed, OnCover;
+
+  // 匹配唯一的主控会话，文件进度单独显示在封面外。
+  bool CanEmbed(RemoteDevice Device) {
+    final View = Model.View!;
+    final Name = _PeerName(View);
+    return Windowed &&
+        View.Ready &&
+        !View.Hosting &&
+        !View.Adding &&
+        View.Approval == null &&
+        Model.Issue('session') == null &&
+        Name.isNotEmpty &&
+        Device.Name == Name &&
+        View.DesktopDevices.where((Item) => Item.Name == Name).length == 1;
+  }
+
+  SessionArea OnDeviceCover() => SessionArea(
+    Model,
+    Windowed: Windowed,
+    OpenFiles: OpenFiles,
+    Fingerprint: Fingerprint,
+    OnCover: true,
+  );
 
   @override
   Widget build(BuildContext Context) {
@@ -41,6 +65,7 @@ class SessionArea extends StatelessWidget {
             'confirmation' => View.Hosting ? '等待本机确认' : '等待对方确认',
             'negotiating' => '正在建立远控连接',
             'reconnecting' => '正在重新连接',
+            'streaming' when View.WirelessDisplay && View.Hosting => '无线副屏已连接',
             'streaming' when View.FilesOnly => '文件会话已连接',
             'streaming' when View.ViewOnly => '对方正在查看本机画面',
             'streaming' => View.Hosting ? '对方正在控制本机' : '正在远控',
@@ -49,6 +74,7 @@ class SessionArea extends StatelessWidget {
     final Cancel =
         View.Adding ||
         (View.SupportsEvents && !View.Hosting && View.Phase != 'streaming');
+    final Compact = Windowed && View.Ready && !View.Adding && Approval == null;
     final Content = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -56,7 +82,7 @@ class SessionArea extends StatelessWidget {
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const WorkspaceGlyph(Icons.verified_user_outlined),
+              const WorkspaceGlyph(WorkspaceSymbols.ShieldCheck),
               const SizedBox(width: 11),
               Expanded(
                 child: Semantics(
@@ -68,9 +94,12 @@ class SessionArea extends StatelessWidget {
                       Text(
                         Approval['pairing'] == true
                             ? '允许 ${Approval['name']} 配对？'
-                            : Approval['filesOnly'] == true ? '允许 ${Approval['name']} 与本机收发文件？'
-                            : Approval['viewOnly'] == true ? '允许 ${Approval['name']} 查看本机画面？'
-                            : Approval['terminalOnly'] == true ? '允许 ${Approval['name']} 操作 PowerShell？'
+                            : Approval['filesOnly'] == true
+                            ? '允许 ${Approval['name']} 与本机收发文件？'
+                            : Approval['viewOnly'] == true
+                            ? '允许 ${Approval['name']} 查看本机画面？'
+                            : Approval['terminalOnly'] == true
+                            ? '允许 ${Approval['name']} 操作 PowerShell？'
                             : '允许 ${Approval['name']} 控制本机？',
                         style: ThemeValue.textTheme.titleMedium?.copyWith(
                           fontWeight: FontWeight.w400,
@@ -79,10 +108,13 @@ class SessionArea extends StatelessWidget {
                       Text(
                         Approval['pairing'] == true
                             ? '确认是你的设备后，才允许配对。'
-                            : Approval['filesOnly'] == true ? '双方逐个确认文件及保存位置。'
-                            : Approval['viewOnly'] == true ? '仅共享画面，键鼠由本机用户操作。'
-                            : Approval['terminalOnly'] == true ? '允许后，对方可以用当前登录用户的权限运行命令。在本机接收页可随时结束。'
-                                '${(Approval['directory'] as String? ?? '').isEmpty ? '' : '\n项目目录：${Approval['directory']}'}'
+                            : Approval['filesOnly'] == true
+                            ? '双方逐个确认文件及保存位置。'
+                            : Approval['viewOnly'] == true
+                            ? '仅共享画面，键鼠由本机用户操作。'
+                            : Approval['terminalOnly'] == true
+                            ? '允许后，对方可以用当前登录用户的权限运行命令。在本机接收页可随时结束。'
+                                  '${(Approval['directory'] as String? ?? '').isEmpty ? '' : '\n项目目录：${Approval['directory']}'}'
                             : Approval['assistance'] == true
                             ? '仅允许本次协助。结束后，对方需重新请求。'
                             : '允许后，对方可以查看并操作本机桌面。',
@@ -108,10 +140,17 @@ class SessionArea extends StatelessWidget {
                         'id': Approval['id'],
                         'allow': true,
                       }),
-                child: Text(Approval['pairing'] == true ? '允许配对' :
-                    Approval['filesOnly'] == true ? '允许收发文件' :
-                    Approval['terminalOnly'] == true ? '允许访问终端' :
-                    Approval['viewOnly'] == true ? '允许查看' : '允许本次远控'),
+                child: Text(
+                  Approval['pairing'] == true
+                      ? '允许配对'
+                      : Approval['filesOnly'] == true
+                      ? '允许收发文件'
+                      : Approval['terminalOnly'] == true
+                      ? '允许访问终端'
+                      : Approval['viewOnly'] == true
+                      ? '允许查看'
+                      : '允许本次远控',
+                ),
               ),
               OutlinedButton(
                 onPressed: Model.Busy('approval')
@@ -132,63 +171,83 @@ class SessionArea extends StatelessWidget {
           if (View.Adding || View.Active) const Divider(height: 17),
         ],
         if (View.Adding || View.Active) ...[
-          Row(
-            children: [
-              WorkspaceGlyph(
-                View.Hosting
-                    ? Icons.call_received_rounded
-                    : Icons.desktop_windows_outlined,
-                SizeValue: 32,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Semantics(
-                  liveRegion: true,
-                  child: Text(
-                    View.Adding || Peer.isEmpty ? Title : '$Title · $Peer',
-                    style: ThemeValue.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w400,
+          if (Compact)
+            _SessionStrip(
+              Model: Model,
+              Title: OnCover || Peer.isEmpty ? Title : '$Title · $Peer',
+              OnCover: OnCover,
+              OpenFiles: OpenFiles,
+            )
+          else
+            Row(
+              children: [
+                WorkspaceGlyph(
+                  View.Hosting
+                      ? WorkspaceSymbols.ArrowDownLeft
+                      : WorkspaceSymbols.Monitor,
+                  SizeValue: 32,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      View.Adding || Peer.isEmpty ? Title : '$Title · $Peer',
+                      style: ThemeValue.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w400,
+                      ),
                     ),
                   ),
                 ),
-              ),
-              TextButton(
-                onPressed: Model.Busy('session')
-                    ? null
-                    : () => Model.Run(
-                        'session',
-                        Cancel ? 'cancelConnect' : 'disconnect',
-                      ),
-                child: Text(
-                  View.Adding
-                      ? '取消配对'
-                      : Cancel
-                      ? '取消连接'
-                      : '断开',
+                TextButton(
+                  onPressed: Model.Busy('session')
+                      ? null
+                      : () => Model.Run(
+                          'session',
+                          Cancel ? 'cancelConnect' : 'disconnect',
+                        ),
+                  child: Text(
+                    View.Adding
+                        ? '取消配对'
+                        : Cancel
+                        ? '取消连接'
+                        : '断开',
+                  ),
                 ),
-              ),
-            ],
-          ),
+              ],
+            ),
           CommandIssue(Model, 'session'),
-          if (View.Ready && (View.FileEnabled || View.File.Stage != 'idle'))
-            if (View.File.Offered)
+          if (!OnCover &&
+              View.Ready &&
+              (View.FileEnabled || View.File.Stage != 'idle'))
+            if (View.File.Offered || (Windowed && View.File.Stage != 'idle'))
               Padding(
                 padding: const EdgeInsets.only(top: 8),
-                child: FileControls(Model, View.Generation),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (Compact) const Divider(height: 12),
+                    FileControls(
+                      Model,
+                      View.Generation,
+                      InlineTransfer: Windowed,
+                    ),
+                  ],
+                ),
               )
-            else
+            else if (!Compact)
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 dense: true,
                 leading: const WorkspaceGlyph(
-                  Icons.folder_outlined,
+                  WorkspaceSymbols.Folder,
                   SizeValue: 32,
                 ),
                 title: const Text('文件传输'),
                 subtitle: View.File.Stage == 'idle'
                     ? null
                     : Text('${_FileStatus(View.File)} · ${View.File.Name}'),
-                trailing: const Icon(Icons.chevron_right),
+                trailing: const Icon(WorkspaceSymbols.ChevronRight),
                 onTap: OpenFiles,
               ),
         ],
@@ -196,25 +255,154 @@ class SessionArea extends StatelessWidget {
       ],
     );
     if (!Windowed) return Content;
+    if (OnCover)
+      return Material(type: MaterialType.transparency, child: Content);
     final T = FluentTokens.FromContext(Context);
-    final Highlight = Approval != null || View.Ready;
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: WinUiSurface(
-        Background: Approval != null
-            ? T.AccentSubtle
-            : View.Ready
-            ? T.SuccessBg
-            : T.CardBg,
-        BorderColor: Approval != null
-            ? T.AccentBorder
-            : View.Ready
-            ? T.SuccessStroke
-            : T.CardStroke,
-        Elevated: Highlight,
-        PaddingValue: const EdgeInsets.all(14),
+        Background: Approval != null ? T.AccentSubtle : T.CardBg,
+        BorderColor: Approval != null ? T.AccentBorder : T.CardStroke,
+        Elevated: Approval != null,
+        PaddingValue: Compact
+            ? const EdgeInsets.fromLTRB(14, 8, 10, 8)
+            : const EdgeInsets.all(14),
         Child: Material(type: MaterialType.transparency, child: Content),
       ),
+    );
+  }
+}
+
+class _SessionStrip extends StatelessWidget {
+  const _SessionStrip({
+    required this.Model,
+    required this.Title,
+    required this.OnCover,
+    required this.OpenFiles,
+  });
+
+  final WorkspaceController Model;
+  final String Title;
+  final bool OnCover;
+  final VoidCallback OpenFiles;
+
+  @override
+  Widget build(BuildContext Context) {
+    final T = FluentTokens.FromContext(Context);
+    final View = Model.View!;
+    final File = View.File;
+    final Summary = Row(
+      children: [
+        if (OnCover)
+          Container(
+            width: 7,
+            height: 7,
+            margin: const EdgeInsets.all(5),
+            decoration: const BoxDecoration(
+              shape: BoxShape.circle,
+              color: Color(0xff67f1c0),
+              boxShadow: [BoxShadow(color: Color(0x3367f1c0), spreadRadius: 4)],
+            ),
+          )
+        else
+          Icon(
+            View.FilesOnly
+                ? WorkspaceSymbols.Folder
+                : View.Hosting
+                ? WorkspaceSymbols.ArrowDownLeft
+                : WorkspaceSymbols.Monitor,
+            size: 18,
+            color: T.Accent,
+          ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Semantics(
+            liveRegion: true,
+            child: Tooltip(
+              message: Title,
+              excludeFromSemantics: true,
+              child: Text(
+                Title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: OnCover ? Colors.white : T.Ink,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+    Widget Action(
+      String Label,
+      IconData Glyph,
+      VoidCallback? Press, {
+      bool Exit = false,
+    }) {
+      if (!OnCover)
+        return WinUiButton(
+          Label: Label,
+          OnPressed: Press,
+          Compact: true,
+          Subtle: !Exit,
+          Danger: Exit,
+        );
+      return TextButton.icon(
+        style: TextButton.styleFrom(
+          minimumSize: const Size(0, 34),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+          foregroundColor: Exit ? Colors.white : const Color(0xff152340),
+          backgroundColor: Exit ? const Color(0x33242c4b) : Colors.white,
+          overlayColor: Exit ? const Color(0xffff7474) : T.Accent,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(6),
+            side: Exit
+                ? const BorderSide(color: Colors.white38)
+                : BorderSide.none,
+          ),
+        ),
+        icon: Icon(Glyph, size: 16),
+        label: Text(Label),
+        onPressed: Press,
+      );
+    }
+
+    final Actions = Wrap(
+      alignment: WrapAlignment.end,
+      spacing: 10,
+      runSpacing: 4,
+      children: [
+        if (!File.Offered && (View.FileEnabled || File.Stage != 'idle'))
+          Action('文件传输', WorkspaceSymbols.FolderOpen, OpenFiles),
+        Action(
+          '断开',
+          WorkspaceSymbols.Power,
+          Model.Busy('session')
+              ? null
+              : () => Model.Run('session', 'disconnect'),
+          Exit: true,
+        ),
+      ],
+    );
+    return LayoutBuilder(
+      builder: (Context, Bounds) {
+        if (Bounds.maxWidth < 360 * MediaQuery.textScalerOf(Context).scale(1)) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [Summary, const SizedBox(height: 8), Actions],
+          );
+        }
+        return Row(
+          children: [
+            Expanded(child: Summary),
+            const SizedBox(width: 8),
+            Actions,
+          ],
+        );
+      },
     );
   }
 }
@@ -252,7 +440,7 @@ class FileTransferDialog extends StatelessWidget {
     return WorkspaceDialog(
       Title: '会话文件传输',
       Description: Peer.isEmpty ? null : '与 $Peer 传输文件',
-      IconValue: Icons.folder_outlined,
+      IconValue: WorkspaceSymbols.Folder,
       Content: FileControls(Model, Generation),
       Actions: [
         TextButton(
@@ -265,7 +453,13 @@ class FileTransferDialog extends StatelessWidget {
 }
 
 class FileControls extends StatelessWidget {
-  const FileControls(this.Model, this.Generation, {super.key});
+  const FileControls(
+    this.Model,
+    this.Generation, {
+    super.key,
+    this.InlineTransfer = false,
+  });
+  final bool InlineTransfer;
   final WorkspaceController Model;
   final int Generation;
 
@@ -278,6 +472,8 @@ class FileControls extends StatelessWidget {
         return const InlineNotice('本次会话已结束或正在重新连接。');
       }
       final File = View.File;
+      if (InlineTransfer && File.Stage == 'idle')
+        return const SizedBox.shrink();
       final Busy = Model.Busy('file');
       final Available = View.FileEnabled && !Busy;
       final Id = File.Id;
@@ -305,45 +501,58 @@ class FileControls extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          _TransferCard(File: File, Available: View.FileEnabled),
+          if (InlineTransfer)
+            _WorkspaceTransferRow(
+              File: File,
+              Decide: Available && File.Offered && Id > 0
+                  ? (Allow) => Act('receiveFile', Allow: Allow)
+                  : null,
+              Cancel: Available && File.Cancellable && Id > 0
+                  ? () => Act('cancelFile')
+                  : null,
+            )
+          else
+            _TransferCard(File: File, Available: View.FileEnabled),
           if (File.Message.isNotEmpty)
             InlineNotice(File.Message, Error: File.Stage == 'failed'),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 4,
-            children: [
-              if (File.Offered) ...[
-                FilledButton(
-                  onPressed: Available && Id > 0
-                      ? () => Act('receiveFile', Allow: true)
-                      : null,
-                  child: const Text('接收文件'),
-                ),
-                OutlinedButton(
-                  onPressed: Available && Id > 0
-                      ? () => Act('receiveFile', Allow: false)
-                      : null,
-                  child: const Text('拒绝文件'),
-                ),
-              ] else if (File.Cancellable)
-                OutlinedButton(
-                  onPressed: Available && Id > 0
-                      ? () => Act('cancelFile')
-                      : null,
-                  child: const Text('取消传输'),
-                )
-              else
-                FilledButton.icon(
-                  onPressed: Available && File.CanSend
-                      ? () => Act('sendFile')
-                      : null,
-                  icon: const Icon(Icons.file_upload_outlined, size: 18),
-                  label: const Text('发送文件'),
-                ),
-            ],
-          ),
-          if (Busy)
+          if (!InlineTransfer) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                if (File.Offered) ...[
+                  FilledButton(
+                    onPressed: Available && Id > 0
+                        ? () => Act('receiveFile', Allow: true)
+                        : null,
+                    child: const Text('接收文件'),
+                  ),
+                  OutlinedButton(
+                    onPressed: Available && Id > 0
+                        ? () => Act('receiveFile', Allow: false)
+                        : null,
+                    child: const Text('拒绝文件'),
+                  ),
+                ] else if (File.Cancellable)
+                  OutlinedButton(
+                    onPressed: Available && Id > 0
+                        ? () => Act('cancelFile')
+                        : null,
+                    child: const Text('取消传输'),
+                  )
+                else
+                  FilledButton.icon(
+                    onPressed: Available && File.CanSend
+                        ? () => Act('sendFile')
+                        : null,
+                    icon: const Icon(WorkspaceSymbols.FileUp, size: 18),
+                    label: const Text('发送文件'),
+                  ),
+              ],
+            ),
+          ],
+          if (Busy && !File.Moving)
             const Padding(
               padding: EdgeInsets.only(top: 8),
               child: LinearProgressIndicator(semanticsLabel: '正在处理文件请求'),
@@ -353,6 +562,163 @@ class FileControls extends StatelessWidget {
       );
     },
   );
+}
+
+/// 进度来自原生传输快照，等待确认时只显示文件信息和决定按钮。
+class _WorkspaceTransferRow extends StatelessWidget {
+  const _WorkspaceTransferRow({
+    required this.File,
+    required this.Decide,
+    required this.Cancel,
+  });
+  final WorkspaceFile File;
+  final ValueChanged<bool>? Decide;
+  final VoidCallback? Cancel;
+
+  @override
+  Widget build(BuildContext Context) {
+    final T = FluentTokens.FromContext(Context);
+    final ThemeValue = Theme.of(Context).textTheme;
+    final Secondary = ThemeValue.bodySmall?.copyWith(
+      color: T.InkSecondary,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+    final Moving = File.Moving;
+    final Choose = Decide;
+    final Actions = Wrap(
+      alignment: WrapAlignment.end,
+      spacing: 8,
+      runSpacing: 6,
+      children: [
+        if (File.Offered) ...[
+          WinUiButton(
+            Label: '接收文件',
+            Accent: true,
+            Compact: true,
+            OnPressed: Choose == null ? null : () => Choose(true),
+          ),
+          WinUiButton(
+            Label: '拒绝文件',
+            Compact: true,
+            OnPressed: Choose == null ? null : () => Choose(false),
+          ),
+        ] else if (File.Cancellable)
+          WinUiButton(Label: '取消传输', Compact: true, OnPressed: Cancel),
+      ],
+    );
+    final Info = Row(
+      children: [
+        Icon(
+          File.Offered || File.Stage == 'receiving'
+              ? WorkspaceSymbols.FileDown
+              : File.Cancellable
+              ? WorkspaceSymbols.FileUp
+              : WorkspaceSymbols.File,
+          size: 18,
+          color: T.Accent,
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Flexible(
+                    flex: 3,
+                    child: Tooltip(
+                      message: File.Name,
+                      excludeFromSemantics: true,
+                      child: Text(
+                        File.Name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: ThemeValue.bodyMedium?.copyWith(
+                          color: T.Ink,
+                          fontWeight: FontWeight.w400,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Flexible(
+                    flex: 2,
+                    child: Text(
+                      Moving
+                          ? '${_Bytes(File.Completed)} / ${_Bytes(File.SizeValue)}'
+                          : _Bytes(File.SizeValue),
+                      style: Secondary,
+                    ),
+                  ),
+                ],
+              ),
+              if (Moving) ...[
+                const SizedBox(height: 4),
+                _TransferProgress(File: File),
+              ] else if (!File.Offered)
+                Text(_FileStatus(File), style: Secondary),
+            ],
+          ),
+        ),
+      ],
+    );
+    if (!File.Cancellable && !File.Offered) return Info;
+    return LayoutBuilder(
+      builder: (Context, Bounds) {
+        final Narrow =
+            Bounds.maxWidth < 460 * MediaQuery.textScalerOf(Context).scale(1);
+        if (Narrow) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [Info, const SizedBox(height: 10), Actions],
+          );
+        }
+        return Row(
+          children: [
+            Expanded(child: Info),
+            const SizedBox(width: 16),
+            Actions,
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _TransferProgress extends StatelessWidget {
+  const _TransferProgress({required this.File});
+  final WorkspaceFile File;
+
+  @override
+  Widget build(BuildContext Context) {
+    final Fraction = File.SizeValue > 0
+        ? (File.Completed / File.SizeValue).clamp(0.0, 1.0)
+        : null;
+    return Row(
+      children: [
+        Expanded(
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(2),
+            child: LinearProgressIndicator(
+              value: Fraction,
+              minHeight: 4,
+              semanticsLabel: File.Incoming ? '接收进度' : '发送进度',
+            ),
+          ),
+        ),
+        if (Fraction != null) ...[
+          const SizedBox(width: 10),
+          Text(
+            '${(Fraction * 100).round().clamp(0, Fraction == 1 ? 100 : 99)}%',
+            style: Theme.of(Context).textTheme.bodySmall?.copyWith(
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
 }
 
 class _TransferCard extends StatelessWidget {
@@ -369,12 +735,9 @@ class _TransferCard extends StatelessWidget {
       color: ColorsValue.onSurfaceVariant,
     );
     final Idle = File.Stage == 'idle';
-    final Fraction = File.SizeValue > 0
-        ? (File.Completed / File.SizeValue).clamp(0.0, 1.0)
-        : 0.0;
     final Detail = switch (File.Stage) {
       'idle' => Available ? '由对方确认后开始传输。' : '本次会话的文件通道尚未就绪。',
-      'incoming' => '${_Bytes(File.SizeValue)} · 接收时选择保存位置',
+      'incoming' => _Bytes(File.SizeValue),
       _ when File.Moving =>
         '${_Bytes(File.Completed)} / ${_Bytes(File.SizeValue)}',
       _ => '${File.Incoming ? '接收' : '发送'} · ${_Bytes(File.SizeValue)}',
@@ -393,10 +756,10 @@ class _TransferCard extends StatelessWidget {
               children: [
                 WorkspaceGlyph(
                   Idle
-                      ? Icons.folder_outlined
+                      ? WorkspaceSymbols.Folder
                       : File.Incoming
-                      ? Icons.file_download_outlined
-                      : Icons.file_upload_outlined,
+                      ? WorkspaceSymbols.FileDown
+                      : WorkspaceSymbols.FileUp,
                   SizeValue: 34,
                 ),
                 const SizedBox(width: 10),
@@ -418,7 +781,7 @@ class _TransferCard extends StatelessWidget {
                           Idle ? '选择要发送的文件' : File.Name,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
-                          style: ThemeValue.textTheme.titleMedium,
+                          style: ThemeValue.textTheme.bodyMedium,
                         ),
                       ),
                       Text(Detail, style: Small),
@@ -429,22 +792,7 @@ class _TransferCard extends StatelessWidget {
             ),
             if (File.Moving) ...[
               const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(4),
-                      child: LinearProgressIndicator(
-                        value: Fraction,
-                        minHeight: 6,
-                        semanticsLabel: File.Incoming ? '接收进度' : '发送进度',
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Text('${(Fraction * 100).round()}%', style: Small),
-                ],
-              ),
+              _TransferProgress(File: File),
             ],
           ],
         ),

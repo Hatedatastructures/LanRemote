@@ -1,6 +1,7 @@
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:material_ui/material_ui.dart';
 
+import '../../workspace_icons.dart';
 import 'tokens.dart';
 
 /// 主题选择器以工作区的实际左右分栏展示浅色、深色和跟随系统。
@@ -75,7 +76,7 @@ class WinUiThemePicker extends StatelessWidget {
                         radius: 7,
                         backgroundColor: T.Accent,
                         child: Icon(
-                          fluent.FluentIcons.check_mark,
+                          WorkspaceSymbols.Check,
                           size: 8,
                           color: T.OnAccent,
                         ),
@@ -325,7 +326,7 @@ class WinUiSettingsCard extends StatelessWidget {
         (OnTap == null
             ? null
             : Icon(
-                fluent.FluentIcons.chevron_right,
+                WorkspaceSymbols.ChevronRight,
                 size: 11,
                 color: T.InkSecondary,
               ));

@@ -1,4 +1,7 @@
 #include "PhoneWire.hpp"
+#include "PhoneMirror.hpp"
+#include <array>
+#include "PhoneVideoQueue.hpp"
 
 #include <windows.h>
 #include <d3d11.h>
@@ -71,6 +74,18 @@ namespace lr::phone::detail
                 std::chrono::steady_clock::now().time_since_epoch()).count());
         }
 
+        auto PacingBudgetUs()
+            -> unsigned
+        {
+            static const unsigned Budget = []()
+            {
+                wchar_t Buf[12]{};
+                const auto Length = GetEnvironmentVariableW(L"LR_PHONE_PACE_MS", Buf, 12);
+                return Length && Length < 12 ? std::clamp(_wtoi(Buf), 0, 24) * 1000u : 11000u;
+            }();
+            return Budget;
+        }
+
         auto ComputeFitRect(int ClientW, int ClientH, int SrcW, int SrcH) noexcept
             -> RECT
         {
@@ -88,15 +103,11 @@ namespace lr::phone::detail
             return {X, Y, X + FitW, Y + FitH};
         }
 
-        /**
-         * @brief 零 VSync / 零翻转排队原生 DXGI 直显器（FLIP_DISCARD + ALLOW_TEARING + Present(0)）：
-         *        直接在 VRAM 内通过 ID3D11VideoProcessor 完成 NV12/BGRA -> BGRA 缩放并 0ms 呈现，
-         *        消除 d3d11videosink 的 VSync 等待、2-3 帧 DWM 队列与子窗口焦点抢占。
-         */
-        class ZeroQueueDxgiPresenter
+        /** @brief 使用 D3D11 视频处理器缩放。按手机时间戳安排提交，不在解码线程等待。 */
+        class PhonePresenter
         {
         public:
-            ZeroQueueDxgiPresenter(GstElement* AppSink, HWND Window) noexcept
+            PhonePresenter(GstElement* AppSink, HWND Window) noexcept
                 : AppSink_(AppSink ? GST_ELEMENT(gst_object_ref(AppSink)) : nullptr)
                 , Window_(Window)
             {
@@ -104,18 +115,40 @@ namespace lr::phone::detail
                 {
                     return;
                 }
+                Timer_ = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                    TIMER_MODIFY_STATE | SYNCHRONIZE);
                 GstAppSinkCallbacks Cb{};
                 Cb.new_sample = &OnNewSample;
                 gst_app_sink_set_callbacks(GST_APP_SINK(AppSink_), &Cb, this, nullptr);
             }
 
-            ~ZeroQueueDxgiPresenter()
+            ~PhonePresenter()
             {
                 Stop();
+                if (Timer_)
+                {
+                    CloseHandle(Timer_);
+                }
             }
 
-            ZeroQueueDxgiPresenter(const ZeroQueueDxgiPresenter&) = delete;
-            auto operator=(const ZeroQueueDxgiPresenter&) -> ZeroQueueDxgiPresenter& = delete;
+            PhonePresenter(const PhonePresenter&) = delete;
+            auto operator=(const PhonePresenter&) -> PhonePresenter& = delete;
+
+            auto Schedule(std::uint64_t SourceUs, std::uint64_t ArrivalUs, PhonePacing Pacing)
+                -> void
+            {
+                const unsigned Budget = Pacing == PhonePacing::Press ? 0u :
+                    (Pacing == PhonePacing::PanelOff ? std::min(4000u, PacingBudgetUs()) : PacingBudgetUs());
+                const auto Due = Pacer_.Deadline(SourceUs, ArrivalUs, Budget);
+                std::scoped_lock Lock(PlanMutex_);
+                Plans_[NextPlan_++ % Plans_.size()] = {ArrivalUs, Due};
+            }
+
+            auto TakePresents() noexcept
+                -> int
+            {
+                return Presents_.exchange(0, std::memory_order_relaxed);
+            }
 
             auto Expose() noexcept
                 -> void
@@ -127,7 +160,7 @@ namespace lr::phone::detail
                 std::scoped_lock Lock(Mutex_);
                 if (LastSample_)
                 {
-                    PresentSampleLocked(LastSample_);
+                    PresentSampleLocked(LastSample_, false);
                 }
             }
 
@@ -161,7 +194,7 @@ namespace lr::phone::detail
             static auto OnNewSample(GstAppSink* Sink, gpointer UserData) noexcept
                 -> GstFlowReturn
             {
-                auto* Self = static_cast<ZeroQueueDxgiPresenter*>(UserData);
+                auto* Self = static_cast<PhonePresenter*>(UserData);
                 if (!Self || Self->Stopped_.load(std::memory_order_acquire))
                 {
                     return GST_FLOW_EOS;
@@ -177,23 +210,41 @@ namespace lr::phone::detail
                     gst_sample_unref(Sample);
                     Sample = Newer;
                 }
-                if (LatencyLogEnabled())
+                const auto Ready = NowMicros();
+                auto* Frame = gst_sample_get_buffer(Sample);
+                if (Frame && GST_BUFFER_PTS_IS_VALID(Frame))
                 {
-                    if (GstBuffer* Buf = gst_sample_get_buffer(Sample))
+                    const auto Arrival = GST_BUFFER_PTS(Frame) / 1000ull;
+                    Plan Timing;
                     {
-                        static std::atomic<int> Count{0};
-                        const int Idx = ++Count;
-                        if (GST_BUFFER_PTS_IS_VALID(Buf) && (Idx <= 12 || (Idx % 40) == 0))
+                        std::scoped_lock Lock(Self->PlanMutex_);
+                        for (std::size_t Index = 0; Index < Self->Plans_.size(); ++Index)
                         {
-                            const std::uint64_t NowUs = NowMicros();
-                            const std::uint64_t PushUs = GST_BUFFER_PTS(Buf) / 1000ull;
-                            const double Ms = NowUs >= PushUs ? static_cast<double>(NowUs - PushUs) / 1000.0 : -1.0;
-                            std::printf("[PHONE-DEC-LAT] frame=%d parse+dec+present_entry=%.2f ms (DXGI-ZeroQueue)\n",
-                                Idx, Ms);
-                            std::fflush(stdout);
+                            const auto Slot = (Self->NextPlan_ - 1 - Index) % Self->Plans_.size();
+                            if (Self->Plans_[Slot].Arrival == Arrival)
+                            {
+                                Timing = Self->Plans_[Slot];
+                                break;
+                            }
+                        }
+                    }
+                    const auto Now = NowMicros();
+                    if (Timing.Due > Now && Timing.Due - Now <= PacingBudgetUs())
+                    {
+                        const auto Delay = Timing.Due - Now;
+                        LARGE_INTEGER Relative{};
+                        Relative.QuadPart = -static_cast<LONGLONG>(Delay * 10);
+                        if (Self->Timer_ && SetWaitableTimer(Self->Timer_, &Relative, 0, nullptr, nullptr, FALSE))
+                        {
+                            WaitForSingleObject(Self->Timer_, static_cast<DWORD>(Delay / 1000 + 2));
+                        }
+                        else
+                        {
+                            Sleep(static_cast<DWORD>(Delay / 1000));
                         }
                     }
                 }
+                const auto Render = NowMicros();
                 {
                     std::scoped_lock Lock(Self->Mutex_);
                     if (!Self->Stopped_.load(std::memory_order_acquire))
@@ -203,11 +254,39 @@ namespace lr::phone::detail
                             gst_sample_unref(Self->LastSample_);
                         }
                         Self->LastSample_ = gst_sample_ref(Sample);
-                        Self->PresentSampleLocked(Sample);
+                        Self->PresentSampleLocked(Sample, true);
+                        if (LatencyLogEnabled() && Frame && GST_BUFFER_PTS_IS_VALID(Frame))
+                        {
+                            const auto Arrival = GST_BUFFER_PTS(Frame) / 1000ull;
+                            if (Ready >= Arrival)
+                            {
+                                Self->LogIntervals(Ready - Arrival, Render - Ready, NowMicros() - Render);
+                            }
+                        }
                     }
                 }
                 gst_sample_unref(Sample);
                 return GST_FLOW_OK;
+            }
+
+            // 指标按每 240 个样本独立汇总，不记录画面内容。Present 返回不代表显示器已扫出。
+            auto LogIntervals(std::uint64_t Decode, std::uint64_t Pace, std::uint64_t Submit)
+                -> void
+            {
+                DecodeUs_[Samples_] = Decode;
+                PaceUs_[Samples_] = Pace;
+                SubmitUs_[Samples_] = Submit;
+                if (++Samples_ == DecodeUs_.size())
+                {
+                    const auto P95 = [](auto& Values)
+                    {
+                        std::sort(Values.begin(), Values.end());
+                        return Values[Values.size() * 95 / 100 - 1];
+                    };
+                    std::printf("[PHONE-P95-US] receiveToReady=%llu pacing=%llu submit=%llu\n",
+                        P95(DecodeUs_), P95(PaceUs_), P95(SubmitUs_));
+                    Samples_ = 0;
+                }
             }
 
             auto ResetGpuLocked() noexcept
@@ -232,8 +311,6 @@ namespace lr::phone::detail
                 SwapH_ = 0;
                 SrcW_ = 0;
                 SrcH_ = 0;
-                SwapFlags_ = 0;
-                TearingSupported_ = false;
             }
 
             auto EnsureOutputViewLocked() noexcept
@@ -284,6 +361,11 @@ namespace lr::phone::detail
                         return false;
                     }
                     GstDevice_ = static_cast<GstD3D11Device*>(gst_object_ref(IncomingDev));
+                    ComPtr<IDXGIDevice1> Dxgi;
+                    if (SUCCEEDED(RawDev->QueryInterface(IID_PPV_ARGS(Dxgi.GetAddressOf()))))
+                    {
+                        (void)Dxgi->SetMaximumFrameLatency(1);
+                    }
                     Device_ = RawDev;
                     Context_ = RawCtx;
                     VideoDevice_ = std::move(VidDev);
@@ -298,16 +380,6 @@ namespace lr::phone::detail
                     {
                         return false;
                     }
-                    BOOL AllowTearing = FALSE;
-                    ComPtr<IDXGIFactory5> Factory5;
-                    if (SUCCEEDED(Factory2.As(&Factory5)))
-                    {
-                        (void)Factory5->CheckFeatureSupport(
-                            DXGI_FEATURE_PRESENT_ALLOW_TEARING, &AllowTearing, sizeof(AllowTearing));
-                    }
-                    TearingSupported_ = AllowTearing != FALSE;
-                    SwapFlags_ = TearingSupported_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
-
                     DXGI_SWAP_CHAIN_DESC1 Desc{};
                     Desc.Width = ClientW;
                     Desc.Height = ClientH;
@@ -319,19 +391,11 @@ namespace lr::phone::detail
                     Desc.Scaling = DXGI_SCALING_STRETCH;
                     Desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
                     Desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
-                    Desc.Flags = SwapFlags_;
 
                     if (FAILED(Factory2->CreateSwapChainForHwnd(
                             Device_.Get(), Window_, &Desc, nullptr, nullptr, SwapChain_.ReleaseAndGetAddressOf())))
                     {
-                        TearingSupported_ = false;
-                        SwapFlags_ = 0u;
-                        Desc.Flags = 0u;
-                        if (FAILED(Factory2->CreateSwapChainForHwnd(
-                                Device_.Get(), Window_, &Desc, nullptr, nullptr, SwapChain_.ReleaseAndGetAddressOf())))
-                        {
-                            return false;
-                        }
+                        return false;
                     }
                     (void)Factory2->MakeWindowAssociation(Window_, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES);
                     SwapW_ = ClientW;
@@ -340,7 +404,7 @@ namespace lr::phone::detail
                 else if (SwapW_ != ClientW || SwapH_ != ClientH)
                 {
                     OutputView_.Reset();
-                    if (FAILED(SwapChain_->ResizeBuffers(0, ClientW, ClientH, DXGI_FORMAT_UNKNOWN, SwapFlags_)))
+                    if (FAILED(SwapChain_->ResizeBuffers(0, ClientW, ClientH, DXGI_FORMAT_UNKNOWN, 0)))
                     {
                         ResetGpuLocked();
                         return false;
@@ -374,7 +438,7 @@ namespace lr::phone::detail
                 return EnsureOutputViewLocked();
             }
 
-            auto PresentSampleLocked(GstSample* Sample) noexcept
+            auto PresentSampleLocked(GstSample* Sample, bool NewFrame) noexcept
                 -> void
             {
                 if (Stopped_.load(std::memory_order_acquire) || !Sample || !Window_ || !IsWindow(Window_))
@@ -508,17 +572,35 @@ namespace lr::phone::detail
                 {
                     return;
                 }
-                const UINT PresentFlags = TearingSupported_ ? DXGI_PRESENT_ALLOW_TEARING : 0u;
-                const HRESULT Hr = SwapChain_->Present(0, PresentFlags);
+                const HRESULT Hr = SwapChain_->Present(0, 0);
+                if (NewFrame && Hr == S_OK)
+                {
+                    Presents_.fetch_add(1, std::memory_order_relaxed);
+                }
                 if (Hr == DXGI_ERROR_DEVICE_REMOVED || Hr == DXGI_ERROR_DEVICE_RESET)
                 {
                     ResetGpuLocked();
                 }
             }
 
+            struct Plan
+            {
+                std::uint64_t Arrival = 0;
+                std::uint64_t Due = 0;
+            };
+            std::array<std::uint64_t, 240> DecodeUs_{};
+            std::array<std::uint64_t, 240> PaceUs_{};
+            std::array<std::uint64_t, 240> SubmitUs_{};
+            std::size_t Samples_ = 0;
+            PhonePacer Pacer_;
+            std::mutex PlanMutex_;
+            std::array<Plan, 32> Plans_{};
+            std::size_t NextPlan_ = 0;
+            HANDLE Timer_ = nullptr;
             GstElement* AppSink_ = nullptr;
             HWND Window_ = nullptr;
             std::atomic_bool Stopped_{false};
+            std::atomic<int> Presents_{0};
             std::mutex Mutex_;
 
             GstD3D11Device* GstDevice_ = nullptr;
@@ -534,21 +616,14 @@ namespace lr::phone::detail
 
             UINT SwapW_ = 0;
             UINT SwapH_ = 0;
-            UINT SwapFlags_ = 0;
             UINT SrcW_ = 0;
             UINT SrcH_ = 0;
             DXGI_FORMAT FallbackFmt_ = DXGI_FORMAT_UNKNOWN;
-            bool TearingSupported_ = false;
             GstSample* LastSample_ = nullptr;
         };
     } // namespace
 
-    /**
-     * @brief 极速零重排硬件解码器：
-     *        - 每帧附加 GST_BUFFER_FLAG_MARKER 消除 h265parse/h264parse 等下一帧起始码的 1 帧延迟；
-     *        - 优先 NVDEC (max-display-delay=0) + d3d11convert + 零 VSync DXGI FLIP_DISCARD Present(0)；
-     *        - 次选 D3D11VA + 零 VSync DXGI FLIP_DISCARD Present(0)；兜底 d3d11videosink。
-     */
+    /** @brief 优先用 D3D11 解码并提交给手机窗口，设备不兼容时回退到视频覆盖层。 */
     class PhoneVideoDecoder
     {
     public:
@@ -564,7 +639,7 @@ namespace lr::phone::detail
         }
 
         auto PushFrame(void* TargetHwnd, bool IsHevc, bool IsConfig, unsigned Width, unsigned Height,
-            std::uint64_t /*PtsUs*/, std::span<const std::uint8_t> AnnexB)
+            std::uint64_t PtsUs, std::span<const std::uint8_t> AnnexB, PhonePacing Pacing)
             -> void
         {
             if (!TargetHwnd || AnnexB.empty() || Width < 64 || Height < 64)
@@ -590,7 +665,14 @@ namespace lr::phone::detail
             {
                 return;
             }
-            PushRawLocked(AnnexB, IsConfig);
+            PushRawLocked(AnnexB, IsConfig, PtsUs, Pacing);
+        }
+
+        auto TakePresents()
+            -> int
+        {
+            std::scoped_lock Lock(Mutex_);
+            return Presenter_ ? Presenter_->TakePresents() : -1;
         }
 
         auto Expose()
@@ -617,7 +699,8 @@ namespace lr::phone::detail
         }
 
     private:
-        auto PushRawLocked(std::span<const std::uint8_t> Data, bool IsConfig)
+        auto PushRawLocked(std::span<const std::uint8_t> Data, bool IsConfig, std::uint64_t PtsUs = 0,
+            PhonePacing Pacing = PhonePacing::Normal)
             -> void
         {
             GstBuffer* Buf = gst_buffer_new_allocate(nullptr, Data.size(), nullptr);
@@ -626,9 +709,12 @@ namespace lr::phone::detail
                 return;
             }
             gst_buffer_fill(Buf, 0, Data.data(), Data.size());
-            GST_BUFFER_PTS(Buf) = (!IsConfig && LatencyLogEnabled())
-                ? static_cast<GstClockTime>(NowMicros() * 1000ull)
-                : GST_CLOCK_TIME_NONE;
+            const auto Arrival = NowMicros();
+            if (Presenter_ && !IsConfig)
+            {
+                Presenter_->Schedule(PtsUs, Arrival, Pacing);
+            }
+            GST_BUFFER_PTS(Buf) = IsConfig ? GST_CLOCK_TIME_NONE : Arrival * 1000ull;
             GST_BUFFER_DTS(Buf) = GST_CLOCK_TIME_NONE;
             GST_BUFFER_DURATION(Buf) = GST_CLOCK_TIME_NONE;
             if (!IsConfig)
@@ -644,7 +730,6 @@ namespace lr::phone::detail
             if (Presenter_)
             {
                 Presenter_->Stop();
-                Presenter_.reset();
             }
             if (AppSrc_)
             {
@@ -656,6 +741,8 @@ namespace lr::phone::detail
                 gst_object_unref(Pipeline_);
                 Pipeline_ = nullptr;
             }
+            // 等待显示队列的回调退出后再释放回调对象。
+            Presenter_.reset();
             if (AppSrc_)
             {
                 gst_object_unref(AppSrc_);
@@ -708,7 +795,7 @@ namespace lr::phone::detail
             const char* D3dDec = IsHevc ? "d3d11h265dec" : "d3d11h264dec";
             const char* SwDec = IsHevc ? "avdec_h265" : "openh264dec";
 
-            // 方案 1：零 VSync / 零翻转排队原生 DXGI Presenter (appsink + D3D11Memory + Present(0, ALLOW_TEARING))
+            // GPU 解码图像直接进入 DXGI 显示队列。
             const auto TryBuildNativeDxgi = [&](const char* DecName, const char* DecOutFmt, const char* SinkFmt) -> bool
             {
                 const bool NeedConvert = DecOutFmt != nullptr && std::strcmp(DecOutFmt, SinkFmt) != 0;
@@ -719,8 +806,10 @@ namespace lr::phone::detail
                 GstElement* MidCaps = NeedConvert ? gst_element_factory_make("capsfilter", "midcaps") : nullptr;
                 GstElement* Conv = NeedConvert ? gst_element_factory_make("d3d11convert", "conv") : nullptr;
                 GstElement* Sink = gst_element_factory_make("appsink", "sink");
-                if (!Pipe || !Src || !Parse || !Dec || (NeedConvert && (!MidCaps || !Conv)) || !Sink)
+                GstElement* Queue = CreatePhoneVideoQueue(PacingBudgetUs() ? 3u : 1u);
+                if (!Pipe || !Src || !Parse || !Dec || (NeedConvert && (!MidCaps || !Conv)) || !Sink || !Queue)
                 {
+                    if (Queue) gst_object_unref(Queue);
                     if (Pipe) gst_object_unref(Pipe);
                     if (Src) gst_object_unref(Src);
                     if (Parse) gst_object_unref(Parse);
@@ -774,8 +863,8 @@ namespace lr::phone::detail
 
                 if (MidCaps && Conv)
                 {
-                    gst_bin_add_many(GST_BIN(Pipe), Src, Parse, Dec, MidCaps, Conv, Sink, nullptr);
-                    if (gst_element_link_many(Src, Parse, Dec, MidCaps, Conv, Sink, nullptr) == FALSE)
+                    gst_bin_add_many(GST_BIN(Pipe), Src, Parse, Dec, Queue, MidCaps, Conv, Sink, nullptr);
+                    if (gst_element_link_many(Src, Parse, Dec, Queue, MidCaps, Conv, Sink, nullptr) == FALSE)
                     {
                         gst_object_unref(Pipe);
                         return false;
@@ -783,15 +872,15 @@ namespace lr::phone::detail
                 }
                 else
                 {
-                    gst_bin_add_many(GST_BIN(Pipe), Src, Parse, Dec, Sink, nullptr);
-                    if (gst_element_link_many(Src, Parse, Dec, Sink, nullptr) == FALSE)
+                    gst_bin_add_many(GST_BIN(Pipe), Src, Parse, Dec, Queue, Sink, nullptr);
+                    if (gst_element_link_many(Src, Parse, Dec, Queue, Sink, nullptr) == FALSE)
                     {
                         gst_object_unref(Pipe);
                         return false;
                     }
                 }
 
-                auto Presenter = std::make_unique<ZeroQueueDxgiPresenter>(Sink, static_cast<HWND>(TargetHwnd));
+                auto Presenter = std::make_unique<PhonePresenter>(Sink, static_cast<HWND>(TargetHwnd));
                 if (gst_element_set_state(Pipe, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE)
                 {
                     Presenter->Stop();
@@ -801,7 +890,7 @@ namespace lr::phone::detail
                 }
                 if (LatencyLogEnabled())
                 {
-                    std::printf("[PHONE-DEC] built ZERO-QUEUE DXGI pipeline: %s -> %s%s -> appsink(%s) (%ux%u)\n",
+                    std::printf("[PHONE-DEC] built DXGI pipeline: %s -> %s%s -> appsink(%s) (%ux%u)\n",
                         ParserName, DecName, Conv ? " -> D3D11(I420) -> d3d11convert" : "", SinkFmt, Width, Height);
                     std::fflush(stdout);
                 }
@@ -820,8 +909,10 @@ namespace lr::phone::detail
                 GstElement* Parse = gst_element_factory_make(ParserName, "parse");
                 GstElement* Dec = gst_element_factory_make(DecName, "dec");
                 GstElement* Sink = gst_element_factory_make("d3d11videosink", "sink");
-                if (!Pipe || !Src || !Parse || !Dec || !Sink)
+                GstElement* Queue = CreatePhoneVideoQueue();
+                if (!Pipe || !Src || !Parse || !Dec || !Sink || !Queue)
                 {
+                    if (Queue) gst_object_unref(Queue);
                     if (Pipe) gst_object_unref(Pipe);
                     if (Src) gst_object_unref(Src);
                     if (Parse) gst_object_unref(Parse);
@@ -857,8 +948,8 @@ namespace lr::phone::detail
                     "force-aspect-ratio", TRUE,
                     nullptr);
 
-                gst_bin_add_many(GST_BIN(Pipe), Src, Parse, Dec, Sink, nullptr);
-                if (gst_element_link_many(Src, Parse, Dec, Sink, nullptr) == FALSE)
+                gst_bin_add_many(GST_BIN(Pipe), Src, Parse, Dec, Queue, Sink, nullptr);
+                if (gst_element_link_many(Src, Parse, Dec, Queue, Sink, nullptr) == FALSE)
                 {
                     gst_object_unref(Pipe);
                     return false;
@@ -880,7 +971,7 @@ namespace lr::phone::detail
                 return true;
             };
 
-            // 优先 D3D11VA 直出 D3D11Memory NV12 -> 零拷贝 ID3D11VideoProcessor + DXGI FLIP_DISCARD Present(0) (实测 0.13-0.30ms!)
+            // 优先 D3D11VA，直接使用解码后的 NV12。
             // 兜底 d3d11videosink (NVDEC / D3D11VA / 软解)
             if (!TryBuildNativeDxgi(D3dDec, "NV12", "NV12") &&
                 !TryBuildOverlay(NvDec) &&
@@ -894,7 +985,7 @@ namespace lr::phone::detail
         GstElement* Pipeline_ = nullptr;
         GstElement* AppSrc_ = nullptr;
         GstElement* Sink_ = nullptr;
-        std::unique_ptr<ZeroQueueDxgiPresenter> Presenter_;
+        std::unique_ptr<PhonePresenter> Presenter_;
         void* TargetHwnd_ = nullptr;
         bool CodecIsHevc_ = true;
         unsigned Width_ = 0;
@@ -910,13 +1001,19 @@ namespace lr::phone::detail
 
     auto PushPhoneDecoderFrame(const std::shared_ptr<PhoneVideoDecoder>& Dec, void* Hwnd, bool IsHevc,
         bool IsConfig, unsigned Width, unsigned Height, std::uint64_t PtsUs,
-        std::span<const std::uint8_t> AnnexB)
+        std::span<const std::uint8_t> AnnexB, PhonePacing Pacing)
         -> void
     {
         if (Dec)
         {
-            Dec->PushFrame(Hwnd, IsHevc, IsConfig, Width, Height, PtsUs, AnnexB);
+            Dec->PushFrame(Hwnd, IsHevc, IsConfig, Width, Height, PtsUs, AnnexB, Pacing);
         }
+    }
+
+    auto TakePhonePresents(const std::shared_ptr<PhoneVideoDecoder>& Dec)
+        -> int
+    {
+        return Dec ? Dec->TakePresents() : -1;
     }
 
     auto ExposePhoneDecoder(const std::shared_ptr<PhoneVideoDecoder>& Dec)

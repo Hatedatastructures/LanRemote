@@ -58,6 +58,7 @@ namespace lr::windows
         HWND Renderer = nullptr;
         std::atomic<HWND> RendererHandle{nullptr};
         HWND ToolPane = nullptr;
+        bool ToolRequested = false;
         std::map<unsigned, HWND> EmbeddedRenderers;
         std::map<unsigned, std::pair<unsigned, unsigned>> EmbeddedSizes;
         unsigned ActiveEmbeddedDisplay = 0;
@@ -105,6 +106,7 @@ namespace lr::windows
         HFONT CaptionFont = nullptr;
         HFONT SmallFont = nullptr;
         HFONT HeadingFont = nullptr;
+        HFONT MetricFont = nullptr;
         HFONT IconFont = nullptr;
         HWND HoveredButton = nullptr;
         LRESULT CaptionHover = HTNOWHERE;
@@ -132,6 +134,8 @@ namespace lr::windows
         bool InputTouched = false;
         std::bitset<6> Captured;
         std::bitset<256> PressedKeys;
+        // 从粘贴键到同步完成期间的短队列，失焦或会话变化时与修饰键一起释放。
+        std::vector<Input> PasteKeys;
         std::bitset<256> SwallowedHookKeys;
         CursorShapeId RemoteCursor = CursorShapeId::Arrow;
 
@@ -201,10 +205,14 @@ namespace lr::windows
         unsigned SourceRefresh = 0;
         unsigned MaxBitrateMbps = 50;
         bool AdjustingBitrate = false;
+        int BitrateDragX = -1;
+        int BitrateGrabOffset = 0;
         bool DisplayStreams = false;
         ScreenSize SourceSize{};
         std::optional<ScreenModes> ModeOptions;
         std::optional<ScreenScales> ScaleOptions;
+        [[nodiscard]] auto ScaleCount() const -> unsigned;
+        [[nodiscard]] auto ScaleValue(unsigned Id) const -> unsigned;
         std::optional<Clock::time_point> ConnectedSince;
         std::uint64_t ToolsGeneration = 0;
         std::uint64_t SessionRevision = 0;
@@ -268,6 +276,9 @@ namespace lr::windows
             -> void;
         auto Layout()
             -> void;
+        /// 仅桌面宿主内嵌图标字体，独立测试与其他宿主沿用系统字形。
+        [[nodiscard]] static auto HasBundledIcons()
+            -> bool;
         auto ApplyFont()
             -> void;
         auto ApplyTheme()
@@ -285,9 +296,6 @@ namespace lr::windows
         auto PlaceInPopup(std::bitset<256>& Visible, HWND Container, unsigned Id, int Left, int Y, int W,
             int H) const
             -> void;
-        auto PlaceGrid(std::bitset<256>& Visible, HWND Container, unsigned First, int Count, int Columns,
-            int Row, int Y, int Pad, int BodyWidth, int RowGap) const
-            -> void;
         auto CreatePanelControls(HINSTANCE Instance)
             -> void;
         auto LayoutSubmenuContent(std::bitset<256>& Visible, const detail::MenuLayoutMetrics& Metrics,
@@ -296,6 +304,8 @@ namespace lr::windows
         auto LayoutLeafPopup(std::bitset<256>& Visible, const detail::MenuLayoutMetrics& Metrics)
             -> void;
         auto LayoutPanel()
+            -> void;
+        auto CloseToolPane()
             -> void;
         auto DismissPanel(bool RestoreFocus = true)
             -> void;
@@ -345,8 +355,10 @@ namespace lr::windows
             -> void;
         auto DrawScreenMode(const DRAWITEMSTRUCT& Item) const
             -> void;
-        [[nodiscard]] auto DrawBitrateSlider(const NMCUSTOMDRAW& Item) const
-            -> LRESULT;
+        [[nodiscard]] auto BitrateRail(HWND Slider) const -> RECT;
+        auto DrawBitrateSlider(HWND Slider, HDC Dc) const -> void;
+        auto TrackBitrate(HWND Slider, int PointerX, bool Commit) -> void;
+        auto CancelBitrateDrag() -> void;
         auto PaintPanelBackground(HWND Hwnd, HDC Dc) const
             -> void;
         auto PaintWindowBackground(HWND Hwnd, HDC Dc) const

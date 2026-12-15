@@ -69,7 +69,7 @@ class _ReceiveControlsState extends State<ReceiveControls> {
       children: [
         if (Relay || !Lan)
           WinUiSettingsCard(
-            IconWidget: const Icon(fluent.FluentIcons.globe, size: 18),
+            IconWidget: const Icon(WorkspaceSymbols.Globe, size: 18),
             Title: '中继添加码',
             Description: !View.Accepting
                 ? '开启接收后可生成 2 分钟有效的添加码。'
@@ -91,7 +91,7 @@ class _ReceiveControlsState extends State<ReceiveControls> {
         if (Lan)
           WinUiSettingsCard(
             IconWidget: const FluentLineIcon(
-              FluentLineGlyph.QrCode,
+              WorkspaceSymbols.QrCode,
               SizeValue: 18,
             ),
             Title: Relay || !View.CanChooseLanCodeDuration
@@ -194,7 +194,7 @@ class _ReceiveControlsState extends State<ReceiveControls> {
           if (Windowed)
             WinUiSettingsCard(
               IconWidget: const FluentLineIcon(
-                FluentLineGlyph.Receive,
+                WorkspaceSymbols.Inbox,
                 SizeValue: 18,
               ),
               Title: '由 Windows 服务管理',
@@ -254,7 +254,7 @@ class _ReceiveControlsState extends State<ReceiveControls> {
             children: [
               WinUiToggleCard(
                 IconWidget: const FluentLineIcon(
-                  FluentLineGlyph.Receive,
+                  WorkspaceSymbols.Inbox,
                   SizeValue: 18,
                 ),
                 Title: '允许远控',
@@ -318,7 +318,7 @@ class _ReceiveControlsState extends State<ReceiveControls> {
               if (View.VirtualAvailable || View.VirtualStatus != null) ...[
                 WinUiSettingsCard(
                   IconWidget: const FluentLineIcon(
-                    FluentLineGlyph.MyDevices,
+                    WorkspaceSymbols.PictureInPicture2,
                     SizeValue: 18,
                   ),
                   Title: '独立虚拟屏幕',
@@ -363,15 +363,12 @@ class _ReceiveControlsState extends State<ReceiveControls> {
               if (View.SupportsHub) ...[
                 const SectionLabel('连接选项'),
                 WinUiSettingsCard(
-                  IconWidget: const Icon(fluent.FluentIcons.globe, size: 18),
+                  IconWidget: const Icon(WorkspaceSymbols.Globe, size: 18),
                   Title: '自建中继',
                   Description: HubEnabled
                       ? (View.Hub['online'] == true ? '已上线' : '等待上线')
                       : '未启用',
-                  Trailing: WinUiButton(
-                    Label: '中继设置',
-                    OnPressed: ConfigureHub,
-                  ),
+                  Trailing: WinUiButton(Label: '中继设置', OnPressed: ConfigureHub),
                 ),
               ],
               if (View.Terminals.isNotEmpty) ...[
@@ -379,7 +376,7 @@ class _ReceiveControlsState extends State<ReceiveControls> {
                 for (final Terminal in View.Terminals)
                   WinUiSettingsCard(
                     IconWidget: const Icon(
-                      fluent.FluentIcons.command_prompt,
+                      WorkspaceSymbols.SquareTerminal,
                       size: 18,
                     ),
                     Title:

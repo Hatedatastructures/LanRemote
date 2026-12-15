@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.lanremote.framecheck">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
+    <application android:allowBackup="false" android:label="LanRemote 帧时测试"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar.Fullscreen">
+        <activity android:name=".FrameCheck" android:exported="true" android:excludeFromRecents="true"/>
+    </application>
+</manifest>

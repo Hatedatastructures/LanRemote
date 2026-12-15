@@ -1,5 +1,6 @@
 #include <LanRemote/PhoneControl/PhoneControl.hpp>
 #include "PhoneWire.hpp"
+#include "PhoneMirror.hpp"
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -92,6 +93,14 @@ namespace lr::phone
                     static_cast<std::uint8_t>((Len >> 8) & 0xFFu),
                     static_cast<std::uint8_t>(Len & 0xFFu),
                 };
+                // 将短输入帧的长度和正文合并，避免为每次拖动分别唤醒两次收发线程。
+                std::uint8_t Packet[128];
+                if (Cipher.size() <= sizeof(Packet) - sizeof(LenBe))
+                {
+                    std::memcpy(Packet, LenBe, sizeof(LenBe));
+                    std::memcpy(Packet + sizeof(LenBe), Cipher.data(), Cipher.size());
+                    return SendAll(Target, Packet, sizeof(LenBe) + Cipher.size());
+                }
                 return SendAll(Target, LenBe, 4) && SendAll(Target, Cipher.data(), Cipher.size());
             }
             catch (...)
@@ -191,7 +200,7 @@ namespace lr::phone
             Options_ = std::move(Opts);
             Stopping_.store(false, std::memory_order_release);
             Active_.store(true, std::memory_order_release);
-            MaxDimSetting_ = 0; // 默认真原生物理分辨率
+            MirrorSourceEdge_ = 0;
             TargetFpsSetting_ = 144; // 默认按设备最高刷新率（小米平板 144Hz / 一加 120Hz）
             AudioEnabled_ = true;
             Decoder_ = detail::CreatePhoneDecoder();
@@ -201,6 +210,10 @@ namespace lr::phone
             detail::PhoneWindowCallbacks Cb;
             Cb.OnTouch = [Self](std::uint8_t Action, std::uint16_t Nx, std::uint16_t Ny)
             {
+                if (Action == 0)
+                {
+                    Self->PressUntilMs_.store(GetTickCount64() + 95, std::memory_order_relaxed);
+                }
                 std::vector<std::uint8_t> Body{Action, 0,
                     static_cast<std::uint8_t>(Nx >> 8), static_cast<std::uint8_t>(Nx & 0xFFu),
                     static_cast<std::uint8_t>(Ny >> 8), static_cast<std::uint8_t>(Ny & 0xFFu)};
@@ -230,9 +243,12 @@ namespace lr::phone
             {
                 Self->EnqueueControl(detail::MsgSetPower, {static_cast<std::uint8_t>(ScreenOn ? 1u : 0u)});
             };
+            Cb.OnToggleDim = [Self](bool Enable)
+            {
+                Self->EnqueueControl(detail::MsgTemporaryDim, {static_cast<std::uint8_t>(Enable ? 1u : 0u)});
+            };
             Cb.OnStreamConfig = [Self](std::uint16_t MaxDim, std::uint8_t Fps, std::uint32_t BitrateKbps)
             {
-                Self->MaxDimSetting_ = MaxDim;
                 Self->TargetFpsSetting_ = Fps;
                 std::vector<std::uint8_t> Cfg{
                     static_cast<std::uint8_t>((MaxDim >> 8) & 0xFFu),
@@ -392,6 +408,16 @@ namespace lr::phone
                 return INVALID_SOCKET;
             };
 
+            // 默认走已建立控制连接的局域网。仅在媒体端口不可用或显式选择时使用 ADB。
+            const bool UsbFirst = AllowUsb && GetEnvironmentVariableW(L"LR_PHONE_USB_FIRST", nullptr, 0) != 0;
+            if (!UsbFirst)
+            {
+                const SOCKET Lan = TryConnectEndpoint(Options_.Address.Value, DirectPort);
+                if (Lan != INVALID_SOCKET || !AllowUsb)
+                {
+                    return Lan;
+                }
+            }
             if (AllowUsb)
             {
                 auto Tunnel = detail::TryForwardUsbDirectPort(Options_.Address.Str(), Options_.PhoneName, DirectPort);
@@ -407,7 +433,7 @@ namespace lr::phone
                     detail::RemoveUsbDirectForward(Tunnel);
                 }
             }
-            return TryConnectEndpoint(Options_.Address.Value, DirectPort);
+            return UsbFirst ? TryConnectEndpoint(Options_.Address.Value, DirectPort) : INVALID_SOCKET;
         }
 
         auto Stop()
@@ -446,16 +472,19 @@ namespace lr::phone
             T.VideoWidth = VideoW_;
             T.VideoHeight = VideoH_;
             T.Fps = LiveFps_;
+            T.PresentFps = PresentFps_;
             T.BitrateMbps = LiveMbps_;
             T.RttMs = LastRttMs_;
             T.IsHevc = IsHevc_;
             T.Connected = Connected_;
             T.ScreenOff = ScreenOff_;
             T.CanScreenOff = CanScreenOff_;
+            T.CanDim = CanDim_;
+            T.Dim = Dim_;
             T.UsbFastPath = UsbFastPath_;
             T.VirtualDisplayActive = VirtualDisplayActive_;
             T.AudioEnabled = AudioEnabled_;
-            T.MaxDimSetting = MaxDimSetting_;
+            T.MirrorSourceEdge = MirrorSourceEdge_;
             T.TargetFpsSetting = TargetFpsSetting_;
             detail::UpdatePhoneWindowState(Window_, std::move(T));
             if (!CallbackStatus.empty() && Options_.OnStatus)
@@ -548,7 +577,8 @@ namespace lr::phone
                 Auth.insert(Auth.end(), ClientPub.begin(), ClientPub.end());
                 Auth.push_back(AuthMode);
                 Auth.insert(Auth.end(), Proof.begin(), Proof.end());
-                Auth.push_back(Options_.StartScreenOff ? 1u : 0u);
+                // 位 1 请求首帧即使用自动档。旧手机仅解析位 0，仍可在首帧后调整。
+                Auth.push_back(Options_.StartScreenOff ? 3u : 2u);
                 Auth.push_back(static_cast<std::uint8_t>((CleanPc.size() >> 8) & 0xFFu));
                 Auth.push_back(static_cast<std::uint8_t>(CleanPc.size() & 0xFFu));
                 Auth.insert(Auth.end(), CleanPc.begin(), CleanPc.end());
@@ -584,6 +614,7 @@ namespace lr::phone
 
                 VideoW_ = (static_cast<unsigned>(Reply[1]) << 8) | Reply[2];
                 VideoH_ = (static_cast<unsigned>(Reply[3]) << 8) | Reply[4];
+                const auto NativeEdge = std::max(VideoW_, VideoH_);
                 CanScreenOff_ = Reply[5] != 0;
 
                 const auto Shared = Ecdh.DeriveSharedSecret(ServerPub);
@@ -600,6 +631,13 @@ namespace lr::phone
                 setsockopt(Sock, SOL_SOCKET, SO_RCVTIMEO,
                     reinterpret_cast<const char*>(&StreamTimeoutMs), sizeof(StreamTimeoutMs));
 
+                MirrorSourceEdge_ = 0;
+                Dim_ = false;
+                CanDim_ = false;
+                LiveFps_ = 0;
+                PresentFps_ = -1;
+                LiveMbps_ = 0;
+                LastRttMs_ = -1;
                 Connected_ = true;
                 PushUiState(L"已连接 · 建立直连零拷贝视频通道…");
                 SOCKET ActiveRxSock = Sock;
@@ -610,6 +648,8 @@ namespace lr::phone
                 bool PingPending = false;
                 auto StatsWindowStart = std::chrono::steady_clock::now();
                 unsigned FramesInWindow = 0;
+                detail::PhoneFrameLag Lag;
+                std::int64_t PeakLagUs = 0;
                 unsigned AudioPktsInWindow = 0;
                 std::uint64_t BytesInWindow = 0;
                 std::vector<std::uint8_t> Cipher;
@@ -627,24 +667,29 @@ namespace lr::phone
                         PingPending = true;
                         if (!SendEncrypted(detail::MsgPing, {}))
                         {
+                            if (LogStats) std::fprintf(stderr, "[PHONE-LINK] ping failed\n");
                             break;
                         }
                     }
                     if (ActiveRxSock != Sock && Now >= NextControlKeepalive)
                     {
-                        // 1.5s 保活心跳低于 ColorOS OplusHansManager 5s 冻结阈值，彻底杜绝后台冻结与 Wi-Fi 降频！
                         NextControlKeepalive = Now + std::chrono::milliseconds(1500);
                         if (!SendControlKeepalive())
                         {
+                            if (LogStats) std::fprintf(stderr, "[PHONE-LINK] app channel closed\n");
                             break;
                         }
                     }
 
                     std::uint8_t LenBe[4]{};
                     const int Got = recv(ActiveRxSock, reinterpret_cast<char*>(LenBe), 4, MSG_WAITALL);
+                    const int Err = Got < 0 ? WSAGetLastError() : 0;
+                    if (LogStats && Got != 4 && !Stopping_.load())
+                    {
+                        std::fprintf(stderr, "[PHONE-LINK] header bytes=%d error=%d\n", Got, Err);
+                    }
                     if (Got < 0)
                     {
-                        const int Err = WSAGetLastError();
                         if (Err == WSAETIMEDOUT)
                         {
                             continue;
@@ -665,6 +710,10 @@ namespace lr::phone
                     Cipher.resize(FrameLen);
                     if (!RecvAll(ActiveRxSock, Cipher.data(), Cipher.size()))
                     {
+                        if (LogStats && !Stopping_.load())
+                        {
+                            std::fprintf(stderr, "[PHONE-LINK] payload stopped error=%d\n", WSAGetLastError());
+                        }
                         break;
                     }
                     const std::uint8_t Type = detail::DecryptGcmFrameInto(KeyS2C_, ReadSeq++, Cipher, PlainBuf);
@@ -707,6 +756,8 @@ namespace lr::phone
                         const bool IsHevc = (Flags & 4u) != 0;
                         const bool ScreenOffNow = (Flags & 8u) != 0;
                         const bool VirtualNow = (Flags & 16u) != 0;
+                        const bool Dim = (Flags & 32u) != 0;
+                        const bool CanDim = (Flags & 64u) != 0;
                         const unsigned Fw = (static_cast<unsigned>(Body[1]) << 8) | Body[2];
                         const unsigned Fh = (static_cast<unsigned>(Body[3]) << 8) | Body[4];
                         std::uint64_t PtsUs = 0;
@@ -714,17 +765,43 @@ namespace lr::phone
                         {
                             PtsUs = (PtsUs << 8) | Body[6 + i];
                         }
-                        const bool StateChanged = Fw != VideoW_ || Fh != VideoH_ ||
+                        const bool FirstMirror = !VirtualNow && !IsConfig && MirrorSourceEdge_ == 0;
+                        if (FirstMirror)
+                        {
+                            MirrorSourceEdge_ = std::max(NativeEdge, std::max(Fw, Fh));
+                        }
+                        if (IsConfig)
+                        {
+                            Lag = {};
+                            PeakLagUs = 0;
+                            (void)detail::TakePhonePresents(Decoder_);
+                            StatsWindowStart = std::chrono::steady_clock::now();
+                            FramesInWindow = 0;
+                            BytesInWindow = 0;
+                            AudioPktsInWindow = 0;
+                        }
+                        else if (LogStats)
+                        {
+                            const auto Arrival = std::chrono::steady_clock::now().time_since_epoch();
+                            const auto ArrivalUs = std::chrono::duration_cast<std::chrono::microseconds>(Arrival).count();
+                            PeakLagUs = std::max(PeakLagUs, Lag.Observe(PtsUs, ArrivalUs));
+                        }
+                        const bool StateChanged = FirstMirror || Fw != VideoW_ || Fh != VideoH_ ||
                             ScreenOffNow != ScreenOff_ || IsHevc != IsHevc_ ||
-                            VirtualNow != VirtualDisplayActive_;
+                            VirtualNow != VirtualDisplayActive_ || CanDim != CanDim_ || Dim != Dim_;
+                        CanDim_ = CanDim;
+                        Dim_ = Dim;
                         VideoW_ = Fw;
                         VideoH_ = Fh;
                         ScreenOff_ = ScreenOffNow;
                         IsHevc_ = IsHevc;
                         VirtualDisplayActive_ = VirtualNow;
+                        const bool Press = GetTickCount64() < PressUntilMs_.load(std::memory_order_relaxed);
+                        const auto Pacing = Press ? detail::PhonePacing::Press :
+                            (ScreenOffNow ? detail::PhonePacing::PanelOff : detail::PhonePacing::Normal);
                         detail::PushPhoneDecoderFrame(Decoder_, detail::PhoneWindowRenderHwnd(Window_),
                             IsHevc, IsConfig, Fw, Fh, PtsUs,
-                            std::span<const std::uint8_t>(Body.data() + 14, Body.size() - 14));
+                            std::span<const std::uint8_t>(Body.data() + 14, Body.size() - 14), Pacing);
                         if (!IsConfig)
                         {
                             ++FramesInWindow;
@@ -736,14 +813,19 @@ namespace lr::phone
                         {
                             if (ElapsedMs >= 500)
                             {
+                                const int Presents = detail::TakePhonePresents(Decoder_);
+                                PresentFps_ = Presents < 0 ? -1.0 : Presents * 1000.0 / static_cast<double>(ElapsedMs);
                                 LiveFps_ = FramesInWindow * 1000.0 / static_cast<double>(ElapsedMs);
                                 LiveMbps_ = (BytesInWindow * 8.0) / (static_cast<double>(ElapsedMs) * 1000.0);
                                 if (LogStats)
                                 {
-                                    std::fprintf(stderr, "[PHONE-STATS] fps=%.1f mbps=%.1f rtt=%dms path=%s codec=%s mode=%s audioPkts=%u %ux%u\n",
+                                    std::fprintf(stderr, "[PHONE-STATS] fps=%.1f mbps=%.1f rtt=%dms path=%s "
+                                        "codec=%s mode=%s audioPkts=%u %ux%u peakLag=%.1fms presentFps=%.1f panel=%s\n",
                                         LiveFps_, LiveMbps_, LastRttMs_, UsbFastPath_ ? "USB" : "WiFi",
                                         IsHevc_ ? "HEVC" : "H264", VirtualDisplayActive_ ? "VIRTUAL" : "MIRROR",
-                                        AudioPktsInWindow, VideoW_, VideoH_);
+                                        AudioPktsInWindow, VideoW_, VideoH_, PeakLagUs / 1000.0, PresentFps_,
+                                        ScreenOff_ ? "off" : (Dim_ ? "dim" : "on"));
+                                    PeakLagUs = 0;
                                 }
                                 FramesInWindow = 0;
                                 AudioPktsInWindow = 0;
@@ -845,6 +927,7 @@ namespace lr::phone
         std::shared_ptr<detail::PhoneWindow> Window_;
         std::thread NetThread_;
         std::thread InputThread_;
+        std::atomic<std::uint64_t> PressUntilMs_{0};
         std::atomic_bool Stopping_{false};
         std::atomic_bool Active_{false};
 
@@ -866,18 +949,21 @@ namespace lr::phone
         unsigned VideoW_ = 0;
         unsigned VideoH_ = 0;
         double LiveFps_ = 0.0;
+        double PresentFps_ = -1.0;
         double LiveMbps_ = 0.0;
         int LastRttMs_ = -1;
         bool IsHevc_ = true;
         bool Connected_ = false;
         bool ScreenOff_ = false;
         bool CanScreenOff_ = false;
+        bool CanDim_ = false;
+        bool Dim_ = false;
         bool UsbFastPath_ = false;
         bool VirtualDisplayActive_ = false;
-        bool AudioEnabled_ = true;
+        std::atomic_bool AudioEnabled_{true};
         detail::UsbForwardTunnel UsbTunnel_;
-        std::uint16_t MaxDimSetting_ = 0;
-        std::uint8_t TargetFpsSetting_ = 144;
+        unsigned MirrorSourceEdge_ = 0;
+        std::atomic<std::uint8_t> TargetFpsSetting_{144};
     };
 
     PhoneController::PhoneController()

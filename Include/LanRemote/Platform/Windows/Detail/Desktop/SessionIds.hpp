@@ -49,7 +49,6 @@ namespace lr::windows::detail
     inline constexpr unsigned CaptionMinId = 139;
     inline constexpr unsigned CaptionMaxId = 140;
     inline constexpr unsigned CaptionCloseId = 141;
-    inline constexpr unsigned QualityOptionsId = 145;
     inline constexpr unsigned DisplayOptionsId = 146;
     inline constexpr unsigned SubmenuTitleId = 147;
     inline constexpr unsigned WindowId = 148;
@@ -60,7 +59,8 @@ namespace lr::windows::detail
     inline constexpr unsigned MaximizeId = 153;
     inline constexpr unsigned ViewOnlyId = 154;
     inline constexpr unsigned DetachId = 155;
-    inline constexpr unsigned RateTitleId = 156;
+    inline constexpr unsigned CustomBitrateId = 156;
+    inline constexpr unsigned SwitchDisplayId = 172;
     inline constexpr unsigned BitrateTitleId = 157;
     inline constexpr unsigned FirstRateId = 158;
     inline constexpr unsigned FirstBitrateId = 166;
@@ -77,6 +77,7 @@ namespace lr::windows::detail
     inline constexpr unsigned ModeListId = 176;
     inline constexpr unsigned ScreenSizesId = 177;
     inline constexpr unsigned ScaleTitleId = 179;
+    inline constexpr unsigned MoreScalesId = 178;
     inline constexpr unsigned FirstScaleId = 180;
     inline constexpr unsigned PrivacyBlankId = 188;
     inline constexpr unsigned ScreenshotId = 189;
@@ -85,7 +86,10 @@ namespace lr::windows::detail
     inline constexpr unsigned VoiceMicId = 192;
     inline constexpr unsigned FullFpsId = 193;
 
-    inline constexpr std::array<unsigned, 5> ScreenScaleSteps{100, 125, 150, 175, 200};
+    // 协议最多报告 16 档，前五档直接显示，剩余档位沿用三级菜单。
+    inline constexpr unsigned InlineScales = 5;
+    inline constexpr std::array<unsigned, 16> ScaleIds{
+        FirstScaleId, 181, 182, 183, 184, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216};
 
     inline constexpr unsigned TransitionStillId = 200;
     inline constexpr unsigned MetricsId = 205;
@@ -106,11 +110,11 @@ namespace lr::windows::detail
     inline constexpr UINT_PTR LeafHoverTimer = 4;
     inline constexpr UINT_PTR MoveFlushTimer = 5;
 
-    // 轻薄紧凑顶栏高度（34 dip）与控件布局参数。
+    // 顶栏高度与控件布局参数。
     inline constexpr int CaptionHeight = 34;
     inline constexpr int CaptionInset = 10;
     inline constexpr int MenuWidth = 104;
-    inline constexpr int MenuHeight = 24;
+    inline constexpr int MenuHeight = 26;
     inline constexpr int MenuTop = (CaptionHeight - MenuHeight) / 2;
     inline constexpr int CaptionButtonWidth = 42;
 
@@ -121,6 +125,11 @@ namespace lr::windows::detail
         int Gap = 0;
         int RowGap = 0;
         int Pad = 0;
+        int Row = 0;
+        int SectionGap = 0;
+        int DisplayRows = 0;
+        int RateRows = 0;
+        int BitrateRows = 0;
         RECT Work{};
         int WorkW = 1;
         int WorkH = 1;
@@ -133,6 +142,9 @@ namespace lr::windows::detail
         Menu,
         Displays,
         ScreenSizes,
+        MoreScales,
+        ChooseDisplay,
+        CustomBitrate,
         Presets,
         Window,
         Audio,
@@ -188,6 +200,7 @@ namespace lr::windows::detail
         {
         case PanelPage::Displays:
         case PanelPage::ScreenSizes:
+        case PanelPage::MoreScales:
             return DisplayId;
         case PanelPage::Presets:
             return QualityId;
@@ -219,6 +232,12 @@ namespace lr::windows::detail
     {
         switch (Id)
         {
+        case CustomBitrateId:
+            return PanelPage::CustomBitrate;
+        case SwitchDisplayId:
+            return PanelPage::ChooseDisplay;
+        case MoreScalesId:
+            return PanelPage::MoreScales;
         case ScreenSizesId:
             return PanelPage::ScreenSizes;
         case TouchId:
@@ -240,6 +259,12 @@ namespace lr::windows::detail
     {
         switch (Leaf)
         {
+        case PanelPage::CustomBitrate:
+            return CustomBitrateId;
+        case PanelPage::ChooseDisplay:
+            return SwitchDisplayId;
+        case PanelPage::MoreScales:
+            return MoreScalesId;
         case PanelPage::ScreenSizes:
             return ScreenSizesId;
         case PanelPage::Touch:

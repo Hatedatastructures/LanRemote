@@ -247,8 +247,8 @@ class _WorkspaceDialogState extends State<WorkspaceDialog> {
         actionsPadding: EdgeInsets.zero,
         backgroundColor: T!.CardBg,
         surfaceTintColor: Colors.transparent,
-        elevation: 16,
-        shadowColor: Colors.black.withValues(alpha: Dark ? 0.5 : 0.2),
+        elevation: 8,
+        shadowColor: Colors.black.withValues(alpha: Dark ? 0.38 : 0.14),
         shape: Shape,
         clipBehavior: Clip.antiAlias,
         content: ConstrainedBox(

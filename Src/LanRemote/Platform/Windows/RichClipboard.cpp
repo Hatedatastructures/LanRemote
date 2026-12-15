@@ -526,7 +526,7 @@ namespace lr::windows
 
     auto ReceiveRichClipboard(ControlChannel& Wire, const ClipboardSnapshot& Meta,
         const std::filesystem::path& StagingRoot, bool InteractiveReadable, void* ClipboardWindow,
-        std::chrono::milliseconds Wait)
+        std::chrono::milliseconds Wait, std::function<bool()> MayWriteText)
         -> asio::awaitable<bool>
     {
         if (Meta.Kind == ClipboardPayloadKind::Text || Meta.Kind == ClipboardPayloadKind::ImagePng)
@@ -548,6 +548,10 @@ namespace lr::windows
                 !std::ranges::equal(Commit.Body, Meta.Hash))
             {
                 throw ProtocolError("invalid clipboard commit");
+            }
+            if (Meta.Kind == ClipboardPayloadKind::Text && MayWriteText && !MayWriteText())
+            {
+                co_return false;
             }
             const auto Result = Meta.Kind == ClipboardPayloadKind::Text
                 ? WriteTextClipboardFull(ClipboardWindow, Data, false)

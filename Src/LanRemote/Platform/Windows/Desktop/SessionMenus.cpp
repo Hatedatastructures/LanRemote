@@ -85,14 +85,15 @@ namespace lr::windows
             {detail::PrivacyBlankId, L"防窥熄屏"},
             {detail::ScreenshotId, L"本地截屏"},
             {detail::RecordId, L"本地录屏"},
-            {detail::TrueColorId, L"真彩 4:4:4 (无损文字)"},
-            {detail::FullFpsId, L"帧率实时打满"},
+            {detail::TrueColorId, L"真彩模式"},
+            {detail::FullFpsId, L"高帧率模式"},
             {detail::MuteId, L"静音"},
             {detail::VoiceMicId, L"开启麦克风语音"},
             {detail::DetachId, L"在独立窗口打开副屏"},
             {detail::SourceSizeId, L"跟随被控屏幕"},
             {detail::LocalSizeId, L"匹配主控屏幕"},
             {detail::ScreenSizesId, L"其他分辨率"},
+            {detail::MoreScalesId, L"其他缩放"},
             {detail::TouchId, L"触控模式"},
             {detail::TouchDirectId, L"直接触控"},
             {detail::TouchpadId, L"触控板"},
@@ -101,13 +102,14 @@ namespace lr::windows
             {detail::ClipboardSyncId, L"自动同步文本"},
             {detail::DisplayApplyId, L"切换"},
             {detail::ReportModeId, L"诊断日志"},
-            {detail::FirstQualityId, Callbacks.QualityProfile ? L"普通模式" : L"清晰"},
+            {detail::FirstQualityId, Callbacks.QualityProfile ? L"标准模式" : L"清晰"},
             {detail::FirstQualityId + 1, Callbacks.QualityProfile ? L"兼容模式" : L"高码率"},
             {detail::FirstQualityId + 2, L"流畅"},
             {detail::FirstQualityId + 3, L"软件兼容"},
-            {detail::QualityOptionsId, L"详细画质"},
             {detail::DisplayOptionsId, L"创建虚拟屏"},
-            {detail::FollowRateId, L"跟随主控屏刷新率"},
+            {detail::CustomBitrateId, L"自定义码率"},
+            {detail::SwitchDisplayId, L"切换显示器"},
+            {detail::FollowRateId, L"跟随主控刷新率"},
             {detail::FullscreenId, L"全屏"},
             {detail::DisconnectId, L"退出远控"},
         };
@@ -119,10 +121,9 @@ namespace lr::windows
                 Id == detail::ClipboardSyncId;
             Button(Label, Id, IsMain ? Panel : (IsLeaf ? LeafPanel : SubPanel));
         }
-        Child(L"STATIC", L"帧率", SS_OWNERDRAW | SS_NOPREFIX, detail::RateTitleId, SubPanel);
-        Child(L"STATIC", L"码率", SS_OWNERDRAW | SS_NOPREFIX, detail::BitrateTitleId, SubPanel);
+        Child(L"STATIC", L"码率", SS_OWNERDRAW | SS_NOPREFIX, detail::BitrateTitleId, LeafPanel);
         const auto Slider = Child(TRACKBAR_CLASSW, L"码率", WS_TABSTOP | TBS_NOTICKS | WS_CLIPSIBLINGS,
-            detail::BitrateSliderId, SubPanel);
+            detail::BitrateSliderId, LeafPanel);
         SendMessageW(Slider, TBM_SETPAGESIZE, 0, 5);
         Child(L"STATIC", L"缩放", SS_OWNERDRAW | SS_NOPREFIX, detail::ScaleTitleId, SubPanel);
         for (unsigned Index = 0; Index < detail::FrameRates.size(); ++Index)
@@ -133,18 +134,17 @@ namespace lr::windows
         for (unsigned Index = 0; Index < detail::Bitrates.size(); ++Index)
         {
             const auto Label = std::to_wstring(detail::Bitrates[Index] / 1000) + L" Mbps";
-            Button(Label.c_str(), detail::FirstBitrateId + Index, SubPanel);
+            Button(Label.c_str(), detail::FirstBitrateId + Index, LeafPanel);
         }
-        for (unsigned Index = 0; Index < detail::ScreenScaleSteps.size(); ++Index)
+        for (unsigned Index = 0; Index < detail::ScaleIds.size(); ++Index)
         {
-            Button((std::to_wstring(detail::ScreenScaleSteps[Index]) + L"%").c_str(),
-                detail::FirstScaleId + Index, SubPanel);
+            Button(L"缩放", detail::ScaleIds[Index], Index < detail::InlineScales ? SubPanel : LeafPanel);
         }
         Child(L"STATIC", L"", SS_OWNERDRAW | SS_NOPREFIX, detail::SubmenuTitleId, SubPanel);
         Child(L"STATIC", L"", SS_OWNERDRAW | SS_NOPREFIX | SS_ENDELLIPSIS, detail::ChoiceNoteId, LeafPanel);
         const auto DisplayList = Child(L"LISTBOX", L"远端显示器",
             WS_TABSTOP | WS_VSCROLL | LBS_NOINTEGRALHEIGHT | LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS,
-            detail::DisplayListId, SubPanel);
+            detail::DisplayListId, LeafPanel);
         SetWindowSubclass(DisplayList, ControlProc, 1, reinterpret_cast<DWORD_PTR>(this));
         ModeScrollView = CreateWindowExW(0, detail::ModeScrollClass, L"可用分辨率", WS_CHILD | WS_CLIPSIBLINGS,
             0, 0, 1, 1, LeafPanel, reinterpret_cast<HMENU>(static_cast<UINT_PTR>(detail::ModeListId)),
@@ -182,7 +182,7 @@ namespace lr::windows
         }
         detail::MenuLayoutMetrics Metrics{};
         Metrics.Margin = Scaled(8);
-        Metrics.Gap = Scaled(6);
+        Metrics.Gap = Scaled(2);
         Metrics.RowGap = Scaled(2);
         Metrics.Pad = Scaled(6);
         MONITORINFO Monitor{sizeof(Monitor)};
@@ -245,30 +245,75 @@ namespace lr::windows
         // 2 级菜单（SubPanel）：贴靠 1 级触发项；物理屏幕右侧放不下时自动向左侧展开。
         const bool ShowSubmenu = Page != detail::PanelPage::Menu && !ToolPane;
         const bool CanDetach = DisplayStreams && Displays.size() > 1 && Callbacks.DetachDisplay;
-        const int DisplayRows = static_cast<int>(std::clamp<std::size_t>(Displays.size(), 1, 4));
-        const int PreferredSub = Page == detail::PanelPage::Connection ? 476
-            : Page == detail::PanelPage::Displays
-            ? 22 + 40 * DisplayRows + (Callbacks.OpenDisplays ? 36 : 0) + (CanDetach ? 36 : 0) +
-                (Callbacks.ScreenResolution ? 104 : 0) + (Callbacks.ScreenScale ? 104 : 0)
-            : Page == detail::PanelPage::Presets ? (Callbacks.QuickQuality ? 446
-                                                       : Callbacks.QualityProfile ? 236
-                                                                                  : 196)
-            : Page == detail::PanelPage::Tools   ? 198
-            : Page == detail::PanelPage::Window || Page == detail::PanelPage::Security ||
-                    Page == detail::PanelPage::Audio
-            ? 92
-            : Page == detail::PanelPage::Peripherals ? 50
-                                                     : 192;
+        const bool AllowSwitch = Callbacks.SelectDisplay && (Displays.size() > 1 ||
+            (!Callbacks.ScreenResolution && !Callbacks.ScreenScale && !Callbacks.OpenDisplays));
+        Metrics.DisplayRows = AllowSwitch ? static_cast<int>(std::min<std::size_t>(Displays.size(), 4)) : 0;
+        int Rows = 0, Sections = 0;
+        const auto Group = [&](int Count)
+        {
+            if (Count > 0)
+            {
+                Rows += Count;
+                ++Sections;
+            }
+        };
+        switch (Page)
+        {
+        case detail::PanelPage::Displays:
+            if (!Metrics.DisplayRows && LeafPage == detail::PanelPage::ChooseDisplay)
+            {
+                LeafPage = detail::PanelPage::Menu;
+            }
+            Group(Callbacks.ScreenResolution ? 3 : 0);
+            Group(Callbacks.ScreenScale ? std::clamp(static_cast<int>(ScaleCount()), 1, 6) : 0);
+            Group((Metrics.DisplayRows ? 1 : 0) + CanDetach + !!Callbacks.OpenDisplays);
+            if (ScaleCount() <= detail::InlineScales && LeafPage == detail::PanelPage::MoreScales)
+            {
+                LeafPage = detail::PanelPage::Menu;
+            }
+            break;
+        case detail::PanelPage::Presets:
+            Group((Callbacks.QualityProfile ? 2 : Callbacks.Quality ? 4 : 0) +
+                !!Callbacks.StreamPerformance + !!Callbacks.QuickQuality);
+            if (Callbacks.QuickQuality)
+            {
+                Metrics.RateRows = static_cast<int>(std::ranges::count_if(detail::FrameRates,
+                    [this](unsigned Rate) { return Rate <= MaxFps; }));
+                Metrics.BitrateRows = static_cast<int>(std::ranges::count_if(detail::Bitrates,
+                    [this](unsigned Rate) { return Rate / 1000 <= MaxBitrateMbps; }));
+                Group(1 + Metrics.RateRows);
+            }
+            Group(Callbacks.TrueColor ? 1 : 0);
+            break;
+        case detail::PanelPage::Tools:
+            Group(5);
+            break;
+        case detail::PanelPage::Peripherals:
+            Group(1);
+            break;
+        default:
+            Group(2);
+            break;
+        }
+        Rows = std::max(1, Rows);
+        const int Breaks = std::max(0, Sections - 1);
+        Metrics.SectionGap = Scaled(7);
+        const int Spacing = (Rows - 1) * Metrics.RowGap + Breaks * Metrics.SectionGap;
+        Metrics.Row = std::clamp((Metrics.MaxH - 2 * Metrics.Pad - Spacing) / Rows, 1, MainRow);
+        const int PreferredSub = Page == detail::PanelPage::Connection ? Scaled(416)
+            : 2 * Metrics.Pad + Rows * Metrics.Row + Spacing;
         const int SubWidth = std::min(
-            Scaled(ToolPane ? 420 : (Page == detail::PanelPage::Connection ? 372 : 284)),
+            Scaled(ToolPane ? 420 : Page == detail::PanelPage::Connection ? 372
+                : Page == detail::PanelPage::Displays || Page == detail::PanelPage::Presets ? 280 : 236),
             Metrics.WorkW - 2 * Metrics.Margin);
-        const int SubHeight = std::min(Metrics.MaxH, Scaled(ToolPane ? ToolPaneHeight : PreferredSub));
+        const int SubHeight = std::min(Metrics.MaxH, ToolPane ? Scaled(ToolPaneHeight) : PreferredSub);
         const bool FitsRight = MainMenuBounds.right + Metrics.Gap + SubWidth <= Metrics.Work.right - Metrics.Margin;
         const bool FitsLeft = MainMenuBounds.left - Metrics.Gap - SubWidth >= Metrics.Work.left + Metrics.Margin;
         const bool HasLeaf = !ToolPane &&
             (Page == detail::PanelPage::Displays || Page == detail::PanelPage::Peripherals ||
-                Page == detail::PanelPage::Tools);
-        const int ReserveLeaf = Scaled(232);
+                Page == detail::PanelPage::Presets || Page == detail::PanelPage::Tools);
+        const int ReserveLeaf = Scaled(Page == detail::PanelPage::Displays ? 300 :
+            Page == detail::PanelPage::Presets ? 268 : 232);
         const bool CascadeFitsRight =
             MainMenuBounds.right + Metrics.Gap + SubWidth + Metrics.Gap + ReserveLeaf <=
             Metrics.Work.right - Metrics.Margin;
@@ -288,7 +333,7 @@ namespace lr::windows
 
         if (ToolPane)
         {
-            // 虚拟屏设置 / 详细画质与 2 级菜单统一为 Win11 顶层弹出面板，遵循相同的边界左右翻转。
+            // 虚拟屏设置与 2 级菜单统一为 Win11 顶层弹出面板，遵循相同的边界左右翻转。
             SubmenuBounds = {SubX, SubY, SubX + SubWidth, SubY + SubHeight};
             SetWindowPos(ToolPane, HWND_TOP, SubX, SubY, SubWidth, SubHeight,
                 SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
@@ -341,6 +386,18 @@ namespace lr::windows
         }
     }
 
+    auto SessionWindow::State::CloseToolPane()
+        -> void
+    {
+        ToolRequested = false;
+        // 先解除关联，再让 Flutter 线程关闭窗口，避免旧窗口的回调关掉新菜单。
+        if (const auto Pane = std::exchange(ToolPane, nullptr))
+        {
+            ExternalPanelOpen = false;
+            PostMessageW(Pane, WM_CLOSE, 0, 0);
+        }
+    }
+
     auto SessionWindow::State::DismissPanel(bool RestoreFocus)
         -> void
     {
@@ -355,11 +412,8 @@ namespace lr::windows
         LeafOrigin.reset();
         LastSubPointer.reset();
         LeafPage = detail::PanelPage::Menu;
-        AdjustingBitrate = false;
-        if (ToolPane)
-        {
-            SendMessageW(ToolPane, WM_CLOSE, 0, 0);
-        }
+        CancelBitrateDrag();
+        CloseToolPane();
         if (LeafPanel)
         {
             ShowWindow(LeafPanel, SW_HIDE);
@@ -395,6 +449,10 @@ namespace lr::windows
         {
             return;
         }
+        if (LeafPage == detail::PanelPage::CustomBitrate)
+        {
+            CancelBitrateDrag();
+        }
         LeafPage = Next;
         if (Next == detail::PanelPage::ScreenSizes)
         {
@@ -422,11 +480,12 @@ namespace lr::windows
         }
         StopSubmenuHover();
         StopLeafHover();
-        // 3 级页（其他分辨率 / 触控模式 / 剪贴板）在保留 2 级菜单的前提下于 3 级弹出窗展开。
-        if (Next == detail::PanelPage::ScreenSizes || Next == detail::PanelPage::Touch ||
+        // 保留父菜单，展开对应的三级选项。
+        if (Next == detail::PanelPage::ScreenSizes || Next == detail::PanelPage::MoreScales ||
+            Next == detail::PanelPage::Touch ||
             Next == detail::PanelPage::Clipboard)
         {
-            const detail::PanelPage ParentPage = Next == detail::PanelPage::ScreenSizes
+            const detail::PanelPage ParentPage = Next == detail::PanelPage::ScreenSizes || Next == detail::PanelPage::MoreScales
                 ? detail::PanelPage::Displays
                 : Next == detail::PanelPage::Touch ? detail::PanelPage::Peripherals
                                                    : detail::PanelPage::Tools;
@@ -444,11 +503,8 @@ namespace lr::windows
         }
         if (!PanelOpen || Next != Page || ToolPane || LeafPage != detail::PanelPage::Menu)
         {
-            if (ToolPane)
-            {
-                SendMessageW(ToolPane, WM_CLOSE, 0, 0);
-            }
-            AdjustingBitrate = false;
+            CloseToolPane();
+            CancelBitrateDrag();
             const bool WasOpen = PanelOpen;
             PanelOpen = true;
             Page = Next;
@@ -509,12 +565,14 @@ namespace lr::windows
             Target = Control(detail::TouchId);
             break;
         case detail::PanelPage::Displays:
-            Target = Control(Displays.empty() ? detail::DisplayOptionsId : detail::DisplayListId);
+            Target = Control(Callbacks.ScreenResolution ? detail::LocalSizeId
+                : ScaleCount() ? detail::FirstScaleId
+                : IsWindowVisible(Control(detail::SwitchDisplayId)) ? detail::SwitchDisplayId : detail::DisplayOptionsId);
             break;
         case detail::PanelPage::Presets:
             Target = Control(Callbacks.Quality || Callbacks.QualityProfile ? detail::FirstQualityId
-                    : Callbacks.QuickQuality                               ? detail::FirstRateId
-                                                                           : detail::QualityOptionsId);
+                : Callbacks.StreamPerformance ? detail::FullFpsId
+                : Callbacks.QuickQuality ? detail::CustomBitrateId : detail::TrueColorId);
             break;
         default:
             break;

@@ -300,6 +300,17 @@ auto WorkspaceBridge::State::OpenDetachedDisplay(unsigned DisplayId)
                 }
             });
     };
+    SubCb.ClipboardShortcut = [this](std::function<void(bool)> ResumePaste)
+    {
+        if (const auto Gen = Generation_.load(std::memory_order_acquire); Gen && Service_)
+        {
+            Service_->ClipboardShortcut(Gen, std::move(ResumePaste));
+        }
+        else if (ResumePaste)
+        {
+            ResumePaste(false);
+        }
+    };
     SubCb.ClipboardSync = [this](bool Enabled)
     {
         PostWorkspaceTask(

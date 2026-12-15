@@ -199,8 +199,6 @@ struct WorkspaceBridge::State
         -> void;
     auto ApplySessionPreferences(const workspace::Map& Args)
         -> void;
-    auto SaveFileLimit(const workspace::Map& Args)
-        -> void;
     auto SetHostAudio(bool Enabled)
         -> void;
     auto AllowVirtual(bool Enabled)
@@ -411,7 +409,6 @@ struct WorkspaceBridge::State
     lr::VideoConfig Quality_ = lr::AutomaticVideo;
     lr::QualityPolicy DefaultPolicy_ = lr::AutomaticQuality;
     lr::QualityPolicy QualityPolicy_ = lr::AutomaticQuality;
-    unsigned FileLimitKbps_ = 0;
     std::string LocalStatus_;
     std::string OpenPanel_;
     std::int64_t PanelRevision_ = 0;

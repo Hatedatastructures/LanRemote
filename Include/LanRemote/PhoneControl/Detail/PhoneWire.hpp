@@ -51,6 +51,7 @@ namespace lr::phone::detail
     inline constexpr std::uint8_t MsgResizeVirtualDisplay = 0x16;
     inline constexpr std::uint8_t MsgSetAudio = 0x17;
     inline constexpr std::uint8_t MsgAudioFrame = 0x18;
+    inline constexpr std::uint8_t MsgTemporaryDim = 0x19;
 
     struct PhoneAppEntry
     {
@@ -118,10 +119,15 @@ namespace lr::phone::detail
     auto RemoveUsbDirectForward(const UsbForwardTunnel& Tunnel) noexcept -> void;
 
     class PhoneVideoDecoder;
+    /** @brief 触控刚按下时优先返回反馈，连续拖动恢复按源帧时间戳匀速显示。 */
+    enum class PhonePacing { Normal, PanelOff, Press };
     [[nodiscard]] auto CreatePhoneDecoder() -> std::shared_ptr<PhoneVideoDecoder>;
     auto PushPhoneDecoderFrame(const std::shared_ptr<PhoneVideoDecoder>& Dec, void* Hwnd, bool IsHevc,
         bool IsConfig, unsigned Width, unsigned Height, std::uint64_t PtsUs,
-        std::span<const std::uint8_t> AnnexB) -> void;
+        std::span<const std::uint8_t> AnnexB, PhonePacing Pacing) -> void;
+    /** @brief 取走统计窗口内提交成功的新画面数。非 DXGI 输出返回 -1。 */
+    [[nodiscard]] auto TakePhonePresents(const std::shared_ptr<PhoneVideoDecoder>& Dec)
+        -> int;
     auto ExposePhoneDecoder(const std::shared_ptr<PhoneVideoDecoder>& Dec) -> void;
     auto StopPhoneDecoder(const std::shared_ptr<PhoneVideoDecoder>& Dec) -> void;
 
@@ -131,17 +137,20 @@ namespace lr::phone::detail
         unsigned VideoWidth = 0;
         unsigned VideoHeight = 0;
         double Fps = 0.0;
+        double PresentFps = -1.0;
         double BitrateMbps = 0.0;
         int RttMs = -1;
         bool IsHevc = true;
         bool Connected = false;
         bool ScreenOff = false;
         bool CanScreenOff = false;
+        bool CanDim = false;
+        bool Dim = false;
         bool UsbFastPath = false;
         bool VirtualDisplayActive = false;
         bool AudioEnabled = true;
         std::uint8_t VirtualPresetIndex = 0; // 0=1080p横屏, 1=2K横屏, 2=1080p竖屏
-        std::uint16_t MaxDimSetting = 0; // 0 = 原画物理分辨率, 2160 = 2K, 1600 = 1080p
+        unsigned MirrorSourceEdge = 0; // 首帧到达前为 0。
         std::uint8_t TargetFpsSetting = 144;
     };
 
@@ -152,6 +161,7 @@ namespace lr::phone::detail
         std::function<void(std::uint16_t AndroidKeyCode, std::uint8_t Action, std::uint8_t Meta)> OnKey;
         std::function<void(std::string Text)> OnPasteText;
         std::function<void(bool ScreenOn)> OnTogglePower;
+        std::function<void(bool Enable)> OnToggleDim;
         std::function<void(std::uint16_t MaxDim, std::uint8_t Fps, std::uint32_t BitrateKbps)> OnStreamConfig;
         std::function<void(std::uint16_t Width, std::uint16_t Height, std::uint16_t Dpi,
             std::uint8_t Fps, std::uint32_t BitrateKbps)> OnVirtualDisplay;

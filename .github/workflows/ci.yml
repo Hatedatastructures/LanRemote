@@ -12,6 +12,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  GOMAXPROCS: '2'
+  GRADLE_OPTS: '-Dorg.gradle.workers.max=2'
   FLUTTER_VERSION: '3.50.1'
   BOOST_VERSION: '1.91.0'
   OPENSSL_VERSION: '3.5.9'
@@ -23,6 +25,8 @@ jobs:
   linux-native-and-hub:
     name: Linux Core, Signaling & Hub
     runs-on: ubuntu-24.04
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
     steps:
       - uses: actions/checkout@v4
 
@@ -82,7 +86,7 @@ jobs:
         run: |
           flutter pub get
           flutter analyze --no-pub
-          flutter test --no-pub \
+          flutter test --no-pub --concurrency=2 \
             test/mobile_features_test.dart \
             test/coloros_motion_test.dart \
             test/mobile_workspace_test.dart

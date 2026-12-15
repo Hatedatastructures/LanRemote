@@ -67,9 +67,7 @@ class DevicesSliver extends StatelessWidget {
       final View = Model.View!;
       final Query = Value.text.trim().toLowerCase();
       final Devices = View.Devices.where(
-        (Device) => '${Device.Name} ${Device.Address} ${Device.System}'
-            .toLowerCase()
-            .contains(Query),
+        (Device) => Device.MatchesSearch(Query),
       );
       final Paired = Devices.where(
         (Device) => Device.Trusted && !Device.Account,
@@ -185,7 +183,7 @@ class DevicesSliver extends StatelessWidget {
             Child: const Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(fluent.FluentIcons.contact, size: 13),
+                Icon(WorkspaceSymbols.User, size: 13),
                 SizedBox(width: 7),
                 Text('登录查看同账号设备'),
               ],
@@ -193,7 +191,7 @@ class DevicesSliver extends StatelessWidget {
           )
         : TextButton.icon(
             onPressed: Login,
-            icon: const Icon(Icons.person_outline_rounded, size: 18),
+            icon: const Icon(WorkspaceSymbols.User, size: 18),
             label: const Text('登录查看同账号设备'),
           );
     return Padding(
@@ -236,7 +234,10 @@ class DevicesSliver extends StatelessWidget {
                     ? null
                     : const Padding(
                         padding: EdgeInsets.all(9),
-                        child: WorkspaceIcon(Icons.search, SizeValue: 19),
+                        child: WorkspaceIcon(
+                          WorkspaceSymbols.Search,
+                          SizeValue: 19,
+                        ),
                       ),
                 contentPadding: Windowed
                     ? const EdgeInsets.symmetric(vertical: 8, horizontal: 12)
@@ -246,7 +247,7 @@ class DevicesSliver extends StatelessWidget {
                 suffixIcon: Value.text.isEmpty
                     ? (Windowed
                           ? Icon(
-                              fluent.FluentIcons.search,
+                              WorkspaceSymbols.Search,
                               size: 13,
                               color: T!.InkSecondary,
                             )
@@ -254,7 +255,7 @@ class DevicesSliver extends StatelessWidget {
                     : IconButton(
                         tooltip: '清除搜索',
                         icon: Icon(
-                          Windowed ? fluent.FluentIcons.clear : Icons.close,
+                          WorkspaceSymbols.X,
                           size: Windowed ? 12 : 16,
                         ),
                         onPressed: Search.clear,
@@ -278,7 +279,7 @@ class DevicesSliver extends StatelessWidget {
                   EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                 ),
               ),
-              Child: const Icon(fluent.FluentIcons.refresh, size: 14),
+              Child: const Icon(WorkspaceSymbols.RefreshCw, size: 14),
             ),
           )
         else
@@ -287,7 +288,10 @@ class DevicesSliver extends StatelessWidget {
             onPressed: Model.Busy('devices')
                 ? null
                 : () => Model.Run('devices', 'discover'),
-            icon: const WorkspaceIcon(Icons.refresh, SizeValue: 18),
+            icon: const WorkspaceIcon(
+              WorkspaceSymbols.RefreshCw,
+              SizeValue: 18,
+            ),
           ),
       ],
     );
@@ -300,8 +304,8 @@ class DevicesSliver extends StatelessWidget {
   }) => PopupMenuButton<String>(
     tooltip: '管理 ${Device.Name}',
     icon: Windowed
-        ? const Icon(fluent.FluentIcons.more, size: 15)
-        : const Icon(Icons.more_horiz),
+        ? const Icon(WorkspaceSymbols.Ellipsis, size: 15)
+        : const Icon(WorkspaceSymbols.Ellipsis),
     iconSize: Compact ? 18 : null,
     // PopupMenuButton's padding alone does not change its IconButton bounds.
     style: Compact
@@ -361,7 +365,7 @@ class DevicesSliver extends StatelessWidget {
         children: [
           WinUiSettingsCard(
             IconWidget: Icon(
-              fluent.FluentIcons.t_v_monitor,
+              WorkspaceSymbols.Monitor,
               size: 17,
               color: Online ? T.Accent : T.Ink,
             ),
@@ -396,7 +400,10 @@ class DevicesSliver extends StatelessWidget {
           contentPadding: const EdgeInsets.symmetric(horizontal: 4),
           horizontalTitleGap: 14,
           onTap: Connect,
-          leading: const WorkspaceGlyph(Icons.monitor_outlined, SizeValue: 30),
+          leading: const WorkspaceGlyph(
+            WorkspaceSymbols.Monitor,
+            SizeValue: 30,
+          ),
           title: Row(
             children: [
               Flexible(
@@ -417,7 +424,7 @@ class DevicesSliver extends StatelessWidget {
                 Padding(
                   padding: const EdgeInsets.only(left: 6),
                   child: Icon(
-                    Icons.push_pin_outlined,
+                    WorkspaceSymbols.Pin,
                     size: 14,
                     color: ColorsValue.outline,
                   ),
@@ -483,7 +490,7 @@ class DevicesSliver extends StatelessWidget {
               children: [
                 FilledButton.icon(
                   onPressed: View.CanConnect ? Add : null,
-                  icon: const Icon(Icons.add, size: 17),
+                  icon: const Icon(WorkspaceSymbols.Plus, size: 17),
                   label: const Text('添加设备'),
                 ),
                 if (View.SupportsHosting)

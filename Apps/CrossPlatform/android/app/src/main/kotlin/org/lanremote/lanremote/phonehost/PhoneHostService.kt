@@ -681,11 +681,13 @@ class PhoneHostService : Service() {
             runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY) }
 
             val autoScreenOff = prefs.getBoolean("auto_screen_off", true) && ((clientFlags and 1) != 0)
-            // Default 1:1 native physical resolution (maxDim=0), auto max refresh up to 144Hz, 36Mbps LAN stream
+            // New clients request a bounded first stream, avoiding an immediate native encoder restart.
+            val limit = if ((clientFlags and 2) == 0) 0 else if (daemonWidth > daemonHeight) 2160 else 1920
+            val bitrate = if (limit == 1920) 28000 else 36000
             val startCfg = byteArrayOf(
-                0.toByte(), 0.toByte(),
+                (limit shr 8).toByte(), limit.toByte(),
                 144.toByte(),
-                (36000 shr 16).toByte(), ((36000 shr 8) and 0xFF).toByte(), (36000 and 0xFF).toByte(),
+                (bitrate shr 16).toByte(), (bitrate shr 8).toByte(), bitrate.toByte(),
                 1.toByte(),
                 if (autoScreenOff) 1.toByte() else 0.toByte()
             )
@@ -708,15 +710,25 @@ class PhoneHostService : Service() {
 
             // 6) Encrypted PC -> Daemon control loop (also acts as keepalive watchdog while direct 45867 carries media/touch)
             while (running.get() && !socket.isClosed) {
-                val frame = channel.readFrame() ?: break
+                val frame = channel.readFrame()
+                if (frame == null) {
+                    android.util.Log.i("LanRemoteHost", "Controller closed stream")
+                    break
+                }
                 val (type, body) = frame
-                if (type == PhoneHostCrypto.MSG_STOP_STREAM) break
+                if (type == PhoneHostCrypto.MSG_STOP_STREAM) {
+                    android.util.Log.i("LanRemoteHost", "Controller requested stop")
+                    break
+                }
                 if (type == PhoneHostCrypto.MSG_PING) continue
                 sendDaemonCommand(type, body)
             }
         } catch (_: EOFException) {
+            if (acquiredSlot) android.util.Log.i("LanRemoteHost", "Controller stream interrupted")
         } catch (e: Throwable) {
             if (acquiredSlot) {
+                android.util.Log.w("LanRemoteHost", "Control channel ended: " +
+                    e.javaClass.simpleName + "/" + e.cause?.javaClass?.simpleName)
                 lastError = e.message ?: e.javaClass.simpleName
             }
         } finally {

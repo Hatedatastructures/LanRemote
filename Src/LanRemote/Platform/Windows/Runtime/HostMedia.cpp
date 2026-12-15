@@ -587,7 +587,7 @@ namespace lr::windows
             }
             catch (const std::exception&)
             {
-                if (AllowPhysicalFallback)
+                if (AllowPhysicalFallback && !ExtendSecondScreen)
                 {
                     Plan.VirtualScreen.reset();
                     Capture.VirtualDisplay = false;

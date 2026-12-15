@@ -47,6 +47,8 @@ namespace workspace
         bool PhoneHost = false;
         bool LanShare = false;
         bool PhoneReady = false;
+        std::string PhoneModel{};
+        bool HasAlias = false;
 
         /** @brief 编码为 Flutter 设备列表元素。 */
         [[nodiscard]] auto Encode() const

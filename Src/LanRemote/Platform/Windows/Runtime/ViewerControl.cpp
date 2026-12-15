@@ -618,11 +618,15 @@ namespace lr::windows
                 Current->NextScreenOptionsDisplay.has_value() ||
                 Current->NextPrivacyBlank.has_value() || Current->NextStreamPerf.has_value() ||
                 Current->ClipboardRequest.has_value() ||
+                ((Current->ResumePaste || Clock::now() < Current->CopyUntil) &&
+                    Clock::now() >= Current->NextClipboardWake) ||
                 Current->SasPending || (Attempt.OffersFastInput && !Current->FastInputNegotiated);
             const auto LoopNow = Clock::now();
             if (!HasImmediateWork && !Recovering && LoopNow < NextPeriodicTick)
             {
-                QualityWake.expires_at(NextPeriodicTick);
+                const bool Urgent = Current->ResumePaste || LoopNow < Current->CopyUntil;
+                QualityWake.expires_at(Urgent ? std::min(NextPeriodicTick, Current->NextClipboardWake)
+                                             : NextPeriodicTick);
                 boost::system::error_code Cancelled;
                 co_await QualityWake.async_wait(
                     asio::redirect_error(asio::use_awaitable, Cancelled));
@@ -674,6 +678,13 @@ namespace lr::windows
                 Attempt.Retry = true;
                 break;
             }
+            // 粘贴按键与剪贴板走不同通道。等待同一控制通道上的下一次 Pong，
+            // 保证对端已经处理完此前的剪贴板提交，再让窗口继续发送按键。
+            const bool Paste = Current->ResumePaste && !Current->ClipboardRequest;
+            if (Paste || Clock::now() < Current->CopyUntil)
+            {
+                Current->NextClipboardWake = Clock::now() + std::chrono::milliseconds(45);
+            }
             if (!(co_await HandleViewerFastInputAndTools(Loop, Attempt, Recovering)))
             {
                 break;
@@ -682,13 +693,23 @@ namespace lr::windows
             {
                 break;
             }
+            if (Paste && Current->ResumePaste)
+            {
+                const bool Valid = !Current->Stopped && !Recovering && Current->Info.ClipboardSync &&
+                    Clock::now() < Current->PasteDeadline && ClipboardForeground(Loop.Window);
+                if (!Valid || !Current->RichClipboardSupported ||
+                    Current->LastClipboardSeq == ClipboardSequence() || Clock::now() < Current->CopyUntil)
+                {
+                    auto Resume = std::exchange(Current->ResumePaste, {});
+                    Resume(Valid);
+                }
+            }
             if (Current->InputRecoverySince ||
                 (!Current->NextQuality && !Current->NextDisplay && !Current->NextDisplayCommand))
             {
-                QualityWake.expires_after(
-                    Current->RichClipboardSupported && Current->Info.ClipboardSync
-                        ? std::chrono::milliseconds(250)
-                        : std::chrono::milliseconds(500));
+                const bool Urgent = !Recovering && (Current->ResumePaste || Clock::now() < Current->CopyUntil);
+                const auto Next = Clock::now() + std::chrono::milliseconds(Current->Info.ClipboardSync ? 250 : 500);
+                QualityWake.expires_at(Urgent ? std::min(Current->NextClipboardWake, Next) : Next);
                 boost::system::error_code Cancelled;
                 co_await QualityWake.async_wait(
                     asio::redirect_error(asio::use_awaitable, Cancelled));

@@ -6,7 +6,15 @@ import 'package:material_ui/material_ui.dart';
 
 import 'winui3_controls.dart';
 
-/// 顶部仍是原生拖动区，左右两栏各自延伸到窗口顶边。
+/// 工作区顶栏快捷操作。仅主窗口提供，接收窗口沿用自己的入口。
+typedef WorkspaceActions = ({
+  String User,
+  VoidCallback? Account,
+  ValueChanged<BuildContext>? ExtendedDisplay,
+  bool DisplayOpen,
+});
+
+/// 顶部保留原生拖动区，右侧工具区与窗口按钮分别命中。
 class WindowsWorkspace extends StatefulWidget {
   const WindowsWorkspace({
     super.key,
@@ -19,6 +27,7 @@ class WindowsWorkspace extends StatefulWidget {
     this.Accepting = false,
     this.OnlineCount = 0,
     this.ActiveSessionLabel,
+    this.Actions,
   });
 
   final List<({int Id, IconData Icon, String Title})> Destinations;
@@ -30,20 +39,13 @@ class WindowsWorkspace extends StatefulWidget {
   final bool Accepting;
   final int OnlineCount;
   final String? ActiveSessionLabel;
+  final WorkspaceActions? Actions;
 
   @override
   State<WindowsWorkspace> createState() => _WindowsWorkspaceState();
 }
 
 class _WindowsWorkspaceState extends State<WindowsWorkspace> {
-  FluentLineGlyph _NavGlyph(int Id) => switch (Id) {
-    0 => FluentLineGlyph.MyDevices,
-    1 => FluentLineGlyph.Receive,
-    2 => FluentLineGlyph.Settings,
-    3 => FluentLineGlyph.Assist,
-    _ => FluentLineGlyph.AllDevices,
-  };
-
   @override
   Widget build(BuildContext Context) => LayoutBuilder(
     builder: (Context, Bounds) {
@@ -63,7 +65,7 @@ class _WindowsWorkspaceState extends State<WindowsWorkspace> {
         return _WinUiPaneItem(
           key: ValueKey(Page.Id),
           Title: Page.Title,
-          Glyph: _NavGlyph(Page.Id),
+          Glyph: Page.Icon,
           Selected: Selected,
           Compact: Compact,
           ActiveDot: !Compact && Page.Id == 1 && widget.Accepting,
@@ -91,6 +93,7 @@ class _WindowsWorkspaceState extends State<WindowsWorkspace> {
             _WinUiTitleBar(
               RailWidth: RailWidth,
               ActiveSessionLabel: widget.ActiveSessionLabel,
+              Actions: widget.Actions,
             ),
             Expanded(
               child: Row(
@@ -141,8 +144,7 @@ class _WindowsWorkspaceState extends State<WindowsWorkspace> {
                       builder: (Context, Transparent, _) => Container(
                         decoration: _CanvasDecoration(
                           T,
-                          Dark:
-                              Theme.of(Context).brightness == Brightness.dark,
+                          Dark: Theme.of(Context).brightness == Brightness.dark,
                           Transparent: Transparent,
                         ),
                         child: widget.Content(DeviceRail),
@@ -163,19 +165,16 @@ BoxDecoration _CanvasDecoration(
   FluentTokens T, {
   required bool Dark,
   required bool Transparent,
-}) => Transparent
-    ? BoxDecoration(
-        color: Dark ? const Color(0xBA20242C) : const Color(0xD8FFFFFF),
-        borderRadius: const BorderRadius.only(topLeft: Radius.circular(8)),
-        border: Border(
-          top: BorderSide(color: T.LayerStroke),
-          left: BorderSide(color: T.LayerStroke),
-        ),
-      )
-    : BoxDecoration(
-        color: T.LayerCanvas,
-        border: Border(left: BorderSide(color: T.LayerStroke)),
-      );
+}) => BoxDecoration(
+  color: Transparent
+      ? (Dark ? const Color(0xBA20242C) : const Color(0xD8FFFFFF))
+      : T.LayerCanvas,
+  borderRadius: const BorderRadius.only(topLeft: Radius.circular(10)),
+  border: Border(
+    top: BorderSide(color: T.LayerStroke),
+    left: BorderSide(color: T.LayerStroke),
+  ),
+);
 
 class _WinUiPaneItem extends StatelessWidget {
   const _WinUiPaneItem({
@@ -190,7 +189,7 @@ class _WinUiPaneItem extends StatelessWidget {
   });
 
   final String Title;
-  final FluentLineGlyph Glyph;
+  final IconData Glyph;
   final bool Selected, Compact, ActiveDot;
   final int OnlineCount;
   final VoidCallback OnPressed;
@@ -268,7 +267,7 @@ class _WinUiPaneItem extends StatelessWidget {
                         children: [
                           FluentLineIcon(
                             Glyph,
-                            SizeValue: 18,
+                            SizeValue: 19,
                             Active: Selected,
                           ),
                           const SizedBox(width: 12),
@@ -318,7 +317,13 @@ class _WinUiPaneItem extends StatelessWidget {
 }
 
 class _WinUiTitleBar extends StatefulWidget {
-  const _WinUiTitleBar({required this.RailWidth, this.ActiveSessionLabel});
+  const _WinUiTitleBar({
+    required this.RailWidth,
+    this.ActiveSessionLabel,
+    this.Actions,
+  });
+
+  final WorkspaceActions? Actions;
 
   final double RailWidth;
   final String? ActiveSessionLabel;
@@ -327,12 +332,21 @@ class _WinUiTitleBar extends StatefulWidget {
   State<_WinUiTitleBar> createState() => _WinUiTitleBarState();
 }
 
+typedef _WindowState = ({bool Enabled, int Hovered, int Pressed});
+
 class _WinUiTitleBarState extends State<_WinUiTitleBar> {
   static const _Channel = MethodChannel('lanremote/window_chrome');
   static const _Height = 44;
   static const _CaptionWidth = 46;
-  final ValueNotifier<({bool Enabled, int Hovered, int Pressed})> _ChromeState =
-      ValueNotifier((Enabled: true, Hovered: 0, Pressed: 0));
+  static const _ToolWidth = 40;
+  static const _DividerWidth = 16;
+  int get _ToolsWidth =>
+      widget.Actions == null ? 0 : 2 * _ToolWidth + _DividerWidth;
+  final _ChromeState = ValueNotifier<_WindowState>((
+    Enabled: true,
+    Hovered: 0,
+    Pressed: 0,
+  ));
   int _LayoutRequest = 0;
 
   @override
@@ -342,6 +356,13 @@ class _WinUiTitleBarState extends State<_WinUiTitleBar> {
       if (Message.method == 'state') _ReadState(Message.arguments);
     });
     unawaited(_SyncLayout());
+  }
+
+  @override
+  void didUpdateWidget(_WinUiTitleBar Old) {
+    super.didUpdateWidget(Old);
+    if ((Old.Actions == null) != (widget.Actions == null))
+      unawaited(_SyncLayout());
   }
 
   @override
@@ -376,7 +397,7 @@ class _WinUiTitleBarState extends State<_WinUiTitleBar> {
         _Height,
         _CaptionWidth,
         0,
-        0,
+        _ToolsWidth,
       ]);
       if (Request == _LayoutRequest) _ReadState(StateValue);
     } on MissingPluginException {
@@ -388,7 +409,7 @@ class _WinUiTitleBarState extends State<_WinUiTitleBar> {
 
   Widget _Caption(
     FluentTokens T,
-    ({bool Enabled, int Hovered, int Pressed}) Chrome,
+    _WindowState Chrome,
     String Label,
     IconData IconValue,
     String Action,
@@ -415,7 +436,7 @@ class _WinUiTitleBarState extends State<_WinUiTitleBar> {
             child: Center(
               child: Icon(
                 IconValue,
-                size: 10,
+                size: 17,
                 color: Close && Hover ? Colors.white : T.Ink,
               ),
             ),
@@ -425,84 +446,114 @@ class _WinUiTitleBarState extends State<_WinUiTitleBar> {
     );
   }
 
+  Widget _Tools(WorkspaceActions Actions, FluentTokens T) {
+    final Width = _ToolWidth.toDouble();
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Builder(
+          builder: (Anchor) => DecoratedBox(
+            decoration: BoxDecoration(
+              color: Actions.DisplayOpen ? T.SubtleHover : Colors.transparent,
+              borderRadius: BorderRadius.circular(7),
+            ),
+            child: WinUiIconButton(
+              Label: '无线副屏',
+              IconBuilder: (Ink) => WirelessDisplayIcon(
+                Ink: Actions.DisplayOpen ? T.Accent : Ink,
+              ),
+              OnPressed: Actions.ExtendedDisplay == null
+                  ? null
+                  : () => Actions.ExtendedDisplay!(Anchor),
+              SizeValue: Width,
+            ),
+          ),
+        ),
+        WinUiIconButton(
+          Label: '账号',
+          IconBuilder: (Ink) => AccountAvatar(User: Actions.User, Ink: Ink),
+          OnPressed: Actions.Account,
+          SizeValue: Width,
+        ),
+        SizedBox(
+          width: _DividerWidth.toDouble(),
+          child: Center(
+            child: Container(height: 19, width: 1, color: T.ControlStroke),
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext Context) {
     final T = FluentTokens.FromContext(Context);
     return SizedBox(
       height: _Height.toDouble(),
-      child: Stack(
-        fit: StackFit.expand,
+      child: Row(
         children: [
-          Positioned.fill(
-            left: widget.RailWidth,
-            child: ValueListenableBuilder<bool>(
-              valueListenable: WinUiSystemTransparency,
-              builder: (Context, Transparent, _) => Transparent
-                  ? const SizedBox.shrink()
-                  : DecoratedBox(
-                      decoration: _CanvasDecoration(
-                        T,
-                        Dark: Theme.of(Context).brightness == Brightness.dark,
-                        Transparent: false,
+          SizedBox(width: widget.RailWidth > 100 ? 18 : 15),
+          const LanRemoteBrandMark(SizeValue: 24),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Row(
+              children: [
+                if (widget.RailWidth > 100)
+                  Flexible(
+                    child: Text(
+                      'LanRemote',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: T.Ink,
                       ),
                     ),
-            ),
-          ),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              SizedBox(width: widget.RailWidth > 100 ? 20 : 15),
-              const LanRemoteBrandMark(SizeValue: 25),
-              if (widget.RailWidth > 100) ...[
-                const SizedBox(width: 8),
-                SizedBox(
-                  width: widget.RailWidth - 60,
-                  child: Text(
-                    'LanRemote',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                      color: T.Ink,
+                  ),
+                if (widget.ActiveSessionLabel case final LiveLabel?) ...[
+                  const SizedBox(width: 12),
+                  Flexible(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: WinUiStatusBadge(
+                        Label: LiveLabel,
+                        Tone: WinUiBadgeTone.Accent,
+                      ),
                     ),
                   ),
-                ),
+                ],
               ],
-              const Spacer(),
-              if (widget.ActiveSessionLabel case final LiveLabel?) ...[
-                WinUiStatusBadge(Label: LiveLabel, Tone: WinUiBadgeTone.Accent),
-                const SizedBox(width: 12),
-              ],
-              RepaintBoundary(
-                child: ValueListenableBuilder<({bool Enabled, int Hovered, int Pressed})>(
-                  valueListenable: _ChromeState,
-                  builder: (Context, Chrome, _) => Chrome.Enabled
-                      ? Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            _Caption(
-                              T,
-                              Chrome,
-                              '最小化',
-                              fluent.FluentIcons.chrome_minimize,
-                              'minimize',
-                              1,
-                            ),
-                            _Caption(
-                              T,
-                              Chrome,
-                              '关闭窗口',
-                              fluent.FluentIcons.chrome_close,
-                              'close',
-                              3,
-                            ),
-                          ],
-                        )
-                      : const SizedBox.shrink(),
-                ),
-              ),
-            ],
+            ),
+          ),
+          if (widget.Actions case final Actions?) _Tools(Actions, T),
+          RepaintBoundary(
+            child: ValueListenableBuilder<_WindowState>(
+              valueListenable: _ChromeState,
+              builder: (Context, Chrome, _) => Chrome.Enabled
+                  ? Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _Caption(
+                          T,
+                          Chrome,
+                          '最小化',
+                          WorkspaceSymbols.Minus,
+                          'minimize',
+                          1,
+                        ),
+                        _Caption(
+                          T,
+                          Chrome,
+                          '关闭窗口',
+                          WorkspaceSymbols.X,
+                          'close',
+                          3,
+                        ),
+                      ],
+                    )
+                  : const SizedBox.shrink(),
+            ),
           ),
         ],
       ),

@@ -33,6 +33,12 @@ auto ReadReceiverSnapshot() -> std::optional<ReceiverSnapshot>
         if (Fields >> TrustedLan)
         {
             State.TrustedLanDirectEnabled = TrustedLan;
+            // 旧接收端的状态行在局域网设置后结束。
+            bool WirelessDisplay = false;
+            if (Fields >> WirelessDisplay)
+            {
+                State.Session.WirelessDisplay = WirelessDisplay;
+            }
         }
         const auto Digest = lr::Unhex(Fingerprint);
         if (!Digest)

@@ -316,7 +316,6 @@ auto WorkspaceBridge::State::StartViewer(const lr::Peer& Peer, lr::Address Addre
                 Service_->SetScreenScale(Percent, Gen, TargetDisp);
             });
     };
-    Callbacks.Configure = [this] { PostWorkspaceTask([this] { ShowSessionTool(false); }); };
     Callbacks.OpenDisplays = [this] { PostWorkspaceTask([this] { ShowSessionTool(true); }); };
     Callbacks.CreateExtendedDisplay = [this] { PostWorkspaceTask([this] { CreateExtendedDisplayFromViewer(); }); };
     Callbacks.RemoveExtendedDisplay = [this](unsigned DisplayId)
@@ -353,6 +352,17 @@ auto WorkspaceBridge::State::StartViewer(const lr::Peer& Peer, lr::Address Addre
                     Service_->RequestClipboard(ReadRemote, Generation_.load(std::memory_order_acquire));
                 }
             });
+    };
+    Callbacks.ClipboardShortcut = [this](std::function<void(bool)> ResumePaste)
+    {
+        if (const auto Gen = Generation_.load(std::memory_order_acquire); Gen && Service_)
+        {
+            Service_->ClipboardShortcut(Gen, std::move(ResumePaste));
+        }
+        else if (ResumePaste)
+        {
+            ResumePaste(false);
+        }
     };
     Callbacks.ClipboardSync = [this](bool Enabled)
     {

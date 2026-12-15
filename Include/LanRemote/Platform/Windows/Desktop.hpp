@@ -93,13 +93,14 @@ namespace lr::windows
         std::function<void()> Closed;
         std::function<void(VideoConfig)> Quality;
         std::function<std::wstring()> Details;
-        std::function<void()> Configure;
         std::function<void(bool)> Clipboard;
         std::function<void()> Retry;
         std::function<void(bool)> MuteAudio;
         std::function<void(unsigned)> SelectDisplay;
         std::function<void()> Files;
         std::function<void(bool)> ClipboardSync;
+        /** @brief 复制后通知同步，粘贴时传入回调，在文本同步完成后恢复按键。 */
+        std::function<void(std::function<void(bool)>)> ClipboardShortcut;
         std::function<void()> OpenDisplays;
         std::function<void()> CreateExtendedDisplay;
         /** @brief 移除指定扩展虚拟屏（0 表示移除最近创建的扩展虚拟屏）。 */

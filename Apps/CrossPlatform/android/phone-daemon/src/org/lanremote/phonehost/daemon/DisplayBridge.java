@@ -159,15 +159,10 @@ final class DisplayBridge {
         return new IBinder[0];
     }
 
-    private static volatile double savedBrightnessRaw = -1.0;
-
     static boolean setScreenPowerMode(boolean on) {
         IBinder[] tokens = getPhysicalDisplayTokens();
         if (tokens.length == 0) {
             return false;
-        }
-        if (!on) {
-            savedBrightnessRaw = readCurrentBrightnessRaw();
         }
         int mode = on ? POWER_MODE_NORMAL : POWER_MODE_OFF;
         boolean ok = false;
@@ -183,46 +178,40 @@ final class DisplayBridge {
         } catch (Throwable ignored) {
         }
         if (on && ok) {
-            // ColorOS 14+ (OnePlus/OPPO/Realme) leaves the physical MediaTek OLED backlight at 0 after
-            // SurfaceControl.setDisplayPowerMode(NORMAL) AND ignores `cmd display set-brightness`!
-            // Hardware-verified fix: inject KEYCODE_WAKEUP + real 1-step BRIGHTNESS_DOWN -> BRIGHTNESS_UP
-            // pulse (or UP -> DOWN when near minimum), which forces OplusDisplayPowerController to commit
-            // a fresh non-identical backlight write to HWC while restoring the exact original brightness!
+            // Wake user activity without opening SystemUI's brightness dialog.
             try {
                 injectKey(KeyEvent.KEYCODE_WAKEUP, KeyEvent.ACTION_DOWN, 0);
                 injectKey(KeyEvent.KEYCODE_WAKEUP, KeyEvent.ACTION_UP, 0);
                 pokeUserActivity(true);
             } catch (Throwable ignored) {
             }
-            final double prevRaw = savedBrightnessRaw;
-            savedBrightnessRaw = -1.0;
-            final DisplayMetricsInfo dm = getDisplayInfo();
-            final int natW = Math.min(dm.width, dm.height);
-            final int natH = Math.max(dm.width, dm.height);
-            final int maxHz = dm.refreshRate;
-            Thread wake = new Thread(() -> {
-                try {
-                    Thread.sleep(90);
-                    final boolean nearMin = prevRaw >= 0.0 && prevRaw <= 40.0;
-                    final int k1 = nearMin ? KeyEvent.KEYCODE_BRIGHTNESS_UP : KeyEvent.KEYCODE_BRIGHTNESS_DOWN;
-                    final int k2 = nearMin ? KeyEvent.KEYCODE_BRIGHTNESS_DOWN : KeyEvent.KEYCODE_BRIGHTNESS_UP;
-                    // Run real `input keyevent` (FLAG_FROM_SYSTEM + WAIT_FOR_FINISH) so ColorOS 14's
-                    // OplusDisplayPowerController commits a fresh non-identical HWC OLED backlight write!
-                    String cmd = "input keyevent " + k1 + " 2>/dev/null; "
-                            + "sleep 0.15; "
-                            + "input keyevent " + k2 + " 2>/dev/null; "
-                            + "cmd display set-user-preferred-display-mode " + natW + " " + natH + " " + maxHz + " 0 2>/dev/null";
-                    Runtime.getRuntime().exec(new String[]{"sh", "-c", cmd}).waitFor();
-                } catch (Throwable ignored) {
-                }
-            }, "LanRemoteBacklightWake");
-            wake.setDaemon(true);
-            wake.start();
         }
         return ok;
     }
 
-    private static double readCurrentBrightnessRaw() {
+    static void restoreVendorBrightness(double previous) {
+        String maker = Build.MANUFACTURER;
+        if (!maker.equalsIgnoreCase("OnePlus") && !maker.equalsIgnoreCase("OPPO")
+                && !maker.equalsIgnoreCase("realme")) return;
+        Thread wake = new Thread(() -> {
+            try {
+                Thread.sleep(90);
+                if (TemporaryDim.active() || previous < 0 || readCurrentBrightnessRaw() != previous) return;
+                // Only clear a vendor override that survived the standard reset. Never change a
+                // persistent setting here. The brightness controls may briefly take input focus.
+                boolean nearMin = previous <= 40;
+                int first = nearMin ? KeyEvent.KEYCODE_BRIGHTNESS_UP : KeyEvent.KEYCODE_BRIGHTNESS_DOWN;
+                int second = nearMin ? KeyEvent.KEYCODE_BRIGHTNESS_DOWN : KeyEvent.KEYCODE_BRIGHTNESS_UP;
+                String command = "input keyevent " + first + "; sleep 0.15; input keyevent " + second;
+                Runtime.getRuntime().exec(new String[]{"sh", "-c", command}).waitFor();
+            } catch (Exception ignored) {
+            }
+        }, "LanRemoteBacklightWake");
+        wake.setDaemon(true);
+        wake.start();
+    }
+
+    static double readCurrentBrightnessRaw() {
         try {
             java.lang.Process p = Runtime.getRuntime().exec(new String[]{
                     "sh", "-c", "settings get system screen_brightness 2>/dev/null"

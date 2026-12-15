@@ -1,8 +1,11 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'winui3_controls.dart';
 import 'workspace.dart';
 import 'workspace_controller.dart';
 import 'workspace_widgets.dart';
@@ -146,7 +149,7 @@ class _SessionDisplaysState extends State<SessionDisplays> {
       },
       child: WorkspaceDialog(
         Title: '虚拟屏',
-        IconValue: Icons.monitor_outlined,
+        IconValue: WorkspaceSymbols.Monitor,
         Width: 520,
         Inline: true,
         Content: Column(
@@ -202,36 +205,32 @@ class _SessionDisplaysState extends State<SessionDisplays> {
                       child: _SizeField(_Height, '高度（像素）', CanEditCreate),
                     ),
                   ],
-                )
-              else
-                Row(
-                  children: [
-                    TextButton(
-                      onPressed: CanEditCreate
-                          ? () => setState(() => _Portrait = false)
-                          : null,
-                      child: Text(_Portrait ? '横屏' : '横屏 ✓'),
-                    ),
-                    TextButton(
-                      onPressed: CanEditCreate
-                          ? () => setState(() => _Portrait = true)
-                          : null,
-                      child: Text(_Portrait ? '竖屏 ✓' : '竖屏'),
-                    ),
-                  ],
                 ),
-              WorkspaceSelect<int>(
-                Value: _Refresh,
-                Label: '刷新率',
-                Items: const [
-                  DropdownMenuItem(value: 60, child: Text('60 Hz')),
-                  DropdownMenuItem(value: 30, child: Text('30 Hz')),
+              const SizedBox(height: 16),
+              Wrap(
+                spacing: 24,
+                runSpacing: 12,
+                children: [
+                  if (_Preset != _Custom)
+                    _DisplayChoice<bool>(
+                      '屏幕方向',
+                      const {false: '横屏', true: '竖屏'},
+                      _Portrait,
+                      CanEditCreate
+                          ? (Value) => setState(() => _Portrait = Value)
+                          : null,
+                    ),
+                  _DisplayChoice<int>(
+                    '刷新率',
+                    const {60: '60 Hz', 30: '30 Hz'},
+                    _Refresh,
+                    CanEditCreate
+                        ? (Value) => setState(() => _Refresh = Value)
+                        : null,
+                  ),
                 ],
-                OnChanged: CanEditCreate
-                    ? (Value) => setState(() => _Refresh = Value!)
-                    : null,
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 18),
               if (ValidSize)
                 Text(
                   '$Width × $Height · $_Refresh Hz'
@@ -275,6 +274,42 @@ class _SessionDisplaysState extends State<SessionDisplays> {
       ),
     );
   }
+
+  Widget _DisplayChoice<T>(
+    String Label,
+    Map<T, String> Options,
+    T Selected,
+    ValueChanged<T>? OnChanged,
+  ) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(Label),
+      const SizedBox(height: 6),
+      if (defaultTargetPlatform == TargetPlatform.windows)
+        WinUiSegmentedControl<T>(
+          Segments: [
+            for (final Option in Options.entries)
+              (Value: Option.key, Label: Option.value, Icon: null),
+          ],
+          Selected: Selected,
+          OnChanged: OnChanged,
+        )
+      else
+        Wrap(
+          spacing: 8,
+          children: [
+            for (final Option in Options.entries)
+              ChoiceChip(
+                label: Text(Option.value),
+                selected: Option.key == Selected,
+                onSelected: OnChanged == null
+                    ? null
+                    : (_) => OnChanged(Option.key),
+              ),
+          ],
+        ),
+    ],
+  );
 
   Widget _SizeField(
     TextEditingController Controller,

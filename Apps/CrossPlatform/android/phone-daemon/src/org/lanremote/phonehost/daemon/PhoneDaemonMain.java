@@ -4,6 +4,7 @@ import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
 import android.media.MediaFormat;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Process;
 import android.os.SystemClock;
@@ -55,9 +56,12 @@ public final class PhoneDaemonMain {
     private static final int PKT_APP_LIST = 0x15;
     private static final int CMD_RESIZE_VIRTUAL = 0x16;
     private static final int CMD_SET_AUDIO = 0x17;
+    private static final int CMD_DIM = 0x19;
 
     private static final Object WRITE_LOCK = new Object();
     private static volatile boolean screenOffActive = false;
+    private static final Object panelLock = new Object();
+    private static long panelRequest;
     private static volatile boolean streaming = false;
     private static volatile boolean virtualDisplayMode = false;
     private static volatile boolean audioEnabled = true;
@@ -323,12 +327,27 @@ public final class PhoneDaemonMain {
                 DirectTransport.disarmAndClose();
                 stopStreamAndRestorePower();
                 break;
+            case CMD_DIM: {
+                if (body.length != 1 || virtualDisplayMode || !streaming) break;
+                boolean enable = body[0] != 0;
+                if (!changeDim(enable)) {
+                    byte[] message = "设备未能切换暗屏，已保留原状态".getBytes(StandardCharsets.UTF_8);
+                    sendOutbound(out, PKT_ERROR, message, message.length);
+                    break;
+                }
+                System.out.println("Mirror dim=" + TemporaryDim.active());
+                requestKeyframe();
+                break;
+            }
             case CMD_SET_POWER: {
-                boolean on = body.length > 0 && body[0] != 0;
-                boolean changed = DisplayBridge.setScreenPowerMode(on);
+                if (body.length != 1) break;
+                boolean on = body[0] != 0;
+                boolean changed = changePower(on);
                 System.out.println("LanRemote PhoneDaemon setScreenPowerMode(on=" + on + ") changed=" + changed);
-                if (changed) {
-                    screenOffActive = !on;
+                if (changed) requestKeyframe();
+                else {
+                    byte[] message = "屏幕电源切换失败，请重试".getBytes(StandardCharsets.UTF_8);
+                    sendOutbound(out, PKT_ERROR, message, message.length);
                 }
                 sendOutbound(out, PKT_PONG, new byte[]{(byte) (screenOffActive ? 1 : 0)}, 1);
                 break;
@@ -348,8 +367,8 @@ public final class PhoneDaemonMain {
                 }
                 int targetDid = activeDisplayId;
                 DisplayBridge.injectTouch(action, pointerId, x, y, touchDownTime, targetDid);
-                // Only nudge PowerManager while mirroring physical screen ON so ACTION_DOWN has 0ms extra IPC latency
-                if (!virtualDisplayMode && !screenOffActive && action == MotionEvent.ACTION_DOWN) {
+                if (!virtualDisplayMode && !screenOffActive
+                        && (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE)) {
                     DisplayBridge.pokeUserActivity(false);
                 }
                 break;
@@ -406,6 +425,37 @@ public final class PhoneDaemonMain {
         }
     }
 
+    private static synchronized boolean changeDim(boolean enable) {
+        synchronized (panelLock) {
+            if (!streaming || virtualDisplayMode || !TemporaryDim.set(enable)) return false;
+            ++panelRequest;
+            if (enable && screenOffActive) {
+                if (!DisplayBridge.setScreenPowerMode(true)) {
+                    TemporaryDim.set(false);
+                    return false;
+                }
+                screenOffActive = false;
+            }
+            return true;
+        }
+    }
+
+    private static synchronized boolean changePower(boolean on) {
+        if (!streaming || virtualDisplayMode) return false;
+        synchronized (panelLock) {
+            ++panelRequest;
+            return applyPower(on);
+        }
+    }
+
+    // Caller owns panelLock. Do not infer the physical backlight from the last requested state.
+    private static boolean applyPower(boolean on) {
+        if (!DisplayBridge.setScreenPowerMode(on)) return false;
+        screenOffActive = !on;
+        boolean restored = TemporaryDim.set(false);
+        TemporaryDim.onPanelPower(on);
+        return restored;
+    }
     private static void requestKeyframe() {
         MediaCodec codec = activeCodec;
         if (codec != null) {
@@ -435,9 +485,13 @@ public final class PhoneDaemonMain {
             int maxDim, int fps, int bitrateKbps, boolean preferHevc, boolean startScreenOff,
             DataOutputStream out) {
         stopStreamOnly();
+        final long startup;
+        synchronized (panelLock) {
+            startup = ++panelRequest;
+        }
         streaming = true;
         Thread worker = new Thread(
-                () -> runEncoderLoop(isVirtual, reqW, reqH, reqDpi, maxDim, fps, bitrateKbps, preferHevc, startScreenOff, out),
+                () -> runEncoderLoop(isVirtual, reqW, reqH, reqDpi, maxDim, fps, bitrateKbps, preferHevc, startScreenOff, out, startup),
                 isVirtual ? "LanRemoteVirtEncoder" : "LanRemotePhoneEncoder");
         encoderThread = worker;
         worker.start();
@@ -446,13 +500,15 @@ public final class PhoneDaemonMain {
     private static void runEncoderLoop(
             boolean isVirtual, int reqW, int reqH, int reqDpi,
             int maxDim, int fps, int bitrateKbps, boolean preferHevc, boolean startScreenOff,
-            DataOutputStream out) {
+            DataOutputStream out, long startup) {
         try { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY); } catch (Throwable ignored) {}
         boolean firstStart = true;
         int curReqW = reqW;
         int curReqH = reqH;
         int curReqDpi = reqDpi;
         int curFps = fps;
+        boolean backlogRestart = false;
+        boolean limitInput = false;
         flexResizeRequested.set(false);
         DisplayBridge.CaptureDisplay persistedVirt = null;
         if (audioEnabled && DirectTransport.isConnected()) {
@@ -472,7 +528,8 @@ public final class PhoneDaemonMain {
             }
             DisplayBridge.DisplayMetricsInfo info = DisplayBridge.getDisplayInfo();
             int targetFps = curFps > 0 ? Math.min(curFps, Math.max(60, info.refreshRate)) : Math.max(60, Math.min(144, info.refreshRate));
-            DirectTransport.boostPerformanceMode(targetFps);
+            if (!backlogRestart) DirectTransport.boostPerformanceMode(targetFps);
+            backlogRestart = false;
 
             int encW;
             int encH;
@@ -490,10 +547,17 @@ public final class PhoneDaemonMain {
                 encH = Math.max(320, info.height & ~7);
                 if (maxDim >= 720) {
                     int longest = Math.max(info.width, info.height);
-                    if (longest > maxDim) {
-                        double scale = (double) maxDim / (double) longest;
-                        encW = Math.max(320, ((int) Math.round(info.width * scale)) & ~7);
-                        encH = Math.max(320, ((int) Math.round(info.height * scale)) & ~7);
+                    int shortest = Math.min(info.width, info.height);
+                    int limit = maxDim;
+                    if (maxDim == 2160 && longest > maxDim && (long) longest * 5 == (long) shortest * 8) {
+                        // Match the 16:10 desktop exactly; both axes are multiples of 16.
+                        limit = 2048;
+                    }
+                    if (longest > limit) {
+                        double scale = (double) limit / (double) longest;
+                        // Round the short edge to the nearest supported multiple, not always down.
+                        encW = Math.max(320, (int) Math.round(info.width * scale / 8.0) * 8);
+                        encH = Math.max(320, (int) Math.round(info.height * scale / 8.0) * 8);
                     }
                 }
             }
@@ -501,18 +565,25 @@ public final class PhoneDaemonMain {
             activeEncH = encH;
 
             MediaCodec codec = null;
+            Surface inputSurface = null;
             DisplayBridge.CaptureDisplay capture = null;
-            // MediaTek Dimensity VPU's H.264 encoder (c2.mtk.avc.encoder) has zero DPB reorder, zero Open-GOP CRA
-            // artifacts, +17% higher screen-off FPS, and half the RTT vs c2.mtk.hevc.encoder!
-            // Qualcomm (c2.qti.hevc.encoder) stays on HEVC (0.16ms decode, 137fps VPU, rock-solid true screen-off).
             String probeHevc = pickHardwareEncoderName(MediaFormat.MIMETYPE_VIDEO_HEVC);
-            boolean useHevc = preferHevc && !(probeHevc != null && probeHevc.contains("mtk"));
+            boolean isMtk = probeHevc != null && probeHevc.contains("mtk");
+            boolean useHevc = preferHevc && !isMtk;
+            boolean offProfile = !isVirtual && isMtk && (screenOffActive || (firstStart && startScreenOff));
+            boolean fastAvc = !isVirtual && !offProfile && isMtk && targetFps > 60
+                    && Build.VERSION.SDK_INT >= 31 && "MT6983".equalsIgnoreCase(Build.SOC_MODEL);
+            boolean fastHevc = !isVirtual && useHevc && targetFps > 120 && probeHevc != null
+                    && probeHevc.contains("qti") && Build.VERSION.SDK_INT >= 31
+                    && "SM8475".equalsIgnoreCase(Build.SOC_MODEL)
+                    && Math.max(encW, encH) <= 2160 && (long) encW * encH > 2_000_000L;
             int codecId = useHevc ? 2 : 1;
             int bitrateBps = Math.max(4000, bitrateKbps) * 1000;
             try {
                 String mime = useHevc ? MediaFormat.MIMETYPE_VIDEO_HEVC : MediaFormat.MIMETYPE_VIDEO_AVC;
                 try {
-                    codec = createEncoder(mime, encW, encH, targetFps, bitrateBps);
+                    codec = createEncoder(mime, encW, encH, targetFps, bitrateBps, offProfile,
+                            fastAvc, fastHevc, limitInput);
                 } catch (Throwable primaryErr) {
                     if (useHevc) {
                         codecId = 1;
@@ -537,7 +608,7 @@ public final class PhoneDaemonMain {
                         throw primaryErr;
                     }
                 }
-                Surface inputSurface = codec.createInputSurface();
+                inputSurface = codec.createInputSurface();
                 // scrcpy v4/v5.1 order: bind/resize VirtualDisplay BEFORE codec.start()!
                 boolean newlyCreatedVirt = false;
                 if (isVirtual) {
@@ -561,7 +632,8 @@ public final class PhoneDaemonMain {
                     activeDisplayId = capture.displayId;
                     virtualDisplayMode = true;
                 } else {
-                    capture = DisplayBridge.createCaptureDisplay(info.width, info.height, encW, encH, info.densityDpi, inputSurface);
+                    capture = DisplayBridge.createCaptureDisplay(info.width, info.height, encW, encH,
+                            info.densityDpi, inputSurface);
                     activeDisplayId = Display.DEFAULT_DISPLAY;
                     virtualDisplayMode = false;
                 }
@@ -582,8 +654,10 @@ public final class PhoneDaemonMain {
                     sendAppListAsync(out);
                 } else if (!isVirtual && firstStart && startScreenOff) {
                     firstStart = false;
-                    if (DisplayBridge.setScreenPowerMode(false)) {
-                        screenOffActive = true;
+                    synchronized (panelLock) {
+                        if (streaming && startup == panelRequest && applyPower(false)) {
+                            System.out.println("Mirror start panel=off");
+                        }
                     }
                 }
 
@@ -615,8 +689,21 @@ public final class PhoneDaemonMain {
 
                 MediaCodec.BufferInfo bi = new MediaCodec.BufferInfo();
                 byte[] reusableFrame = new byte[256 * 1024];
+                MirrorBacklog backlog = new MirrorBacklog();
+                // getInputFormat() may omit the configured video rate. Use the same target as configure().
+                int fullRate = VideoBudget.initialRate(codec.getName().contains("qti"),
+                        encW, encH, targetFps, bitrateBps);
+                fastHevc &= codecId == 2 && Math.max(encW, encH) <= 2160;
+                fullRate = VideoBudget.mirrorRate(fullRate, fastAvc, fastHevc, limitInput);
+                VideoBudget budget = new VideoBudget(fullRate);
+                boolean offRate = false;
                 boolean waitingForIdr = false;
+                long retrySyncAt = 0;
                 while (streaming && !orientationChanged.get() && !flexResizeRequested.get()) {
+                    if (!isVirtual && isMtk && offProfile != screenOffActive) {
+                        backlogRestart = true;
+                        break;
+                    }
                     int idx = codec.dequeueOutputBuffer(bi, 8000);
                     if (idx >= 0) {
                         try {
@@ -624,8 +711,31 @@ public final class PhoneDaemonMain {
                             if (buf != null && bi.size > 0) {
                                 boolean isConfig = (bi.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0;
                                 boolean isKey = (bi.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
-                                // Clean GOP guard: never emit broken P-frames after a Wi-Fi stall -> 0% artifacts!
+                                if (!isConfig) {
+                                    long nowUs = System.nanoTime() / 1000L;
+                                    if (fastHevc && !limitInput && !screenOffActive) {
+                                        if (backlog.shouldLimitInput(nowUs, bi.presentationTimeUs)) {
+                                            limitInput = true;
+                                            backlogRestart = true;
+                                            System.out.println("mirror load: inputHz=120 keepEdge=" + Math.max(encW, encH));
+                                            break;
+                                        }
+                                    } else if (!isVirtual && targetFps > 60 && backlog.overloaded(nowUs, bi.presentationTimeUs)) {
+                                        int next = MirrorBacklog.nextLimit(encW, encH);
+                                        if (next > 0) {
+                                            maxDim = next;
+                                            backlogRestart = true;
+                                            System.out.println("mirror backlog: longEdge=" + next + " targetHz=" + targetFps);
+                                            break;
+                                        }
+                                    }
+                                }
+                                // Some encoders ignore the first sync request under load.
                                 if (waitingForIdr && !isConfig && !isKey) {
+                                    if (SystemClock.uptimeMillis() >= retrySyncAt) {
+                                        requestKeyframe();
+                                        retrySyncAt = SystemClock.uptimeMillis() + 250;
+                                    }
                                     continue;
                                 }
                                 if (isKey) {
@@ -637,13 +747,37 @@ public final class PhoneDaemonMain {
                                 if (codecId == 2) flags |= 4;
                                 if (screenOffActive) flags |= 8;
                                 if (isVirtual) flags |= 16;
+                                if (TemporaryDim.active()) flags |= 32;
+                                if (TemporaryDim.supported()) flags |= 64;
                                 if (DirectTransport.isConnected()) {
-                                    // Direct zero-copy enqueue into async TX thread so MediaCodec buffer releases in <0.05ms!
                                     boolean needIdr = DirectTransport.enqueueVideoFrame(
                                             flags, encW, encH, activeRotation, bi.presentationTimeUs,
                                             buf, bi.offset, bi.size, isConfig, isKey);
+                                    if (!isConfig) {
+                                        long queuedUs = System.nanoTime() / 1000L;
+                                        boolean stall = DirectTransport.takeWriterStall();
+                                        int rate = budget.observe(queuedUs, bi.size,
+                                                needIdr || DirectTransport.hasWritePressure(), needIdr || stall);
+                                        boolean useOffRate = screenOffActive && !isVirtual;
+                                        if (offRate != useOffRate) {
+                                            offRate = useOffRate;
+                                            rate = VideoBudget.panelRate(offRate && fastHevc ? bitrateBps : fullRate, offRate);
+                                            budget = new VideoBudget(rate);
+                                        }
+                                        if (rate != 0) {
+                                            try {
+                                                Bundle options = new Bundle();
+                                                options.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, rate);
+                                                codec.setParameters(options);
+                                                System.out.println("VideoBudget kbps=" + rate / 1000);
+                                            } catch (IllegalArgumentException | IllegalStateException ignored) {
+                                                // Some vendor encoders do not support live rate changes.
+                                            }
+                                        }
+                                    }
                                     if (needIdr && !isConfig) {
                                         waitingForIdr = true;
+                                        retrySyncAt = SystemClock.uptimeMillis() + 250;
                                         requestKeyframe();
                                     }
                                 } else if (out != null) {
@@ -667,6 +801,7 @@ public final class PhoneDaemonMain {
                                     long writeMs = sendOutbound(out, PKT_VIDEO_FRAME, reusableFrame, totalLen);
                                     if (writeMs > 85 && !isConfig) {
                                         waitingForIdr = true;
+                                        retrySyncAt = SystemClock.uptimeMillis() + 250;
                                         requestKeyframe();
                                     }
                                 }
@@ -701,6 +836,9 @@ public final class PhoneDaemonMain {
                             persistedVirt = null;
                         }
                     }
+                }
+                if (inputSurface != null) {
+                    inputSurface.release();
                 }
                 if (codec != null) {
                     try {
@@ -756,39 +894,45 @@ public final class PhoneDaemonMain {
     }
 
     private static MediaCodec createEncoder(String mime, int w, int h, int fps, int bitrateBps) throws IOException {
+        return createEncoder(mime, w, h, fps, bitrateBps, false, false, false, false);
+    }
+
+    private static MediaCodec createEncoder(String mime, int w, int h, int fps, int bitrateBps,
+            boolean syntheticVsync, boolean fastAvc, boolean fastHevc, boolean limited) throws IOException {
         String hwName = pickHardwareEncoderName(mime);
         boolean isMtk = hwName != null && hwName.contains("mtk");
         boolean isQti = hwName != null && hwName.contains("qti");
-        // Hardware-matrix proven per-SoC profiles (scrcpy v3.x foundation + real-silicon tuning):
-        //  - Qualcomm Snapdragon (c2.qti.hevc.encoder):
-        //      CBR + KEY_OPERATING_RATE=144 + KEY_LATENCY=0 + qti-ext-enc-low-latency=1 + 36Mbps
-        //      -> jumps real bitrate 4x (7Mbps -> 29-36Mbps) AND cuts worst-case encode latency 4.9x (434ms -> 88ms)!
-        //      -> at 2160x1352 high-FPS mode hits 118.5fps / gap p50=5.3ms / enc max=67ms!
-        //  - MediaTek Dimensity (c2.mtk.avc.encoder):
-        //      Clean scrcpy v3.x VBR (NO operating-rate / NO CBR / NO vendor keys which throttle MTK to 54fps!)
-        //      KEY_FRAME_RATE=60, KEY_LATENCY=1, 24-28Mbps -> 115-116fps bright / 60fps screen-off & crisp text!
-        int targetBitrate = isQti
-                ? Math.max(16_000_000, Math.min(bitrateBps, 60_000_000))
-                : Math.max(12_000_000, Math.min(bitrateBps, 28_000_000));
+        // Nominal rate controls rate allocation, operating rate controls throughput.
+        boolean legacyMtk = isMtk && !syntheticVsync && MediaFormat.MIMETYPE_VIDEO_AVC.equals(mime) && fps > 60;
+        int nominalFps = fastAvc || (fastHevc && !limited) ? 60 :
+                (legacyMtk ? Math.max(120, fps) : (isQti ? Math.max(60, fps) : 60));
+        int inputFps = fastHevc && limited ? 120 : fps;
+        int targetBitrate = VideoBudget.mirrorRate(VideoBudget.initialRate(isQti, w, h, fps, bitrateBps),
+                fastAvc, fastHevc, limited);
         MediaFormat fmt = MediaFormat.createVideoFormat(mime, w, h);
         fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
         fmt.setInteger(MediaFormat.KEY_BIT_RATE, targetBitrate);
-        fmt.setInteger(MediaFormat.KEY_FRAME_RATE, isQti ? Math.max(60, fps) : 60);
+        fmt.setInteger(MediaFormat.KEY_FRAME_RATE, nominalFps);
         fmt.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
-        fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 10);
+        fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 3);
         fmt.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L);
         try {
             fmt.setInteger(MediaFormat.KEY_PRIORITY, 0);
-            fmt.setInteger(MediaFormat.KEY_LATENCY, isMtk ? 1 : 0);
+            fmt.setInteger(MediaFormat.KEY_LATENCY, isMtk && !fastAvc ? 1 : 0);
             fmt.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
             fmt.setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1);
             if (isQti) {
-                fmt.setInteger(MediaFormat.KEY_OPERATING_RATE, Math.max(120, fps));
+                int operatingRate = fastHevc ? (limited ? 180 : 240) : Math.max(120, fps);
+                fmt.setInteger(MediaFormat.KEY_OPERATING_RATE, operatingRate);
                 fmt.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
                 fmt.setInteger("vendor.qti-ext-enc-low-latency.enable", 1);
             }
-            if (fps > 0 && fps < 120) {
-                fmt.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, (float) fps);
+            if (fastAvc) {
+                fmt.setInteger(MediaFormat.KEY_OPERATING_RATE, 180);
+                fmt.setInteger("vendor.mtk.ext.venc.wfd.low-latency-enabled", 1);
+            }
+            if (inputFps > 0 && (inputFps < 120 || (fastHevc && limited))) {
+                fmt.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, (float) inputFps);
             }
         } catch (Throwable ignored) {
         }
@@ -806,14 +950,23 @@ public final class PhoneDaemonMain {
                 clean.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
                 clean.setInteger(MediaFormat.KEY_PRIORITY, 0);
                 clean.setInteger(MediaFormat.KEY_LATENCY, 1);
+                if (inputFps > 0 && (inputFps < 120 || (fastHevc && limited))) {
+                    clean.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, (float) inputFps);
+                }
             } catch (Throwable ignored) {
             }
-            codec.configure(clean, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            try {
+                codec.reset();
+                codec.configure(clean, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            } catch (RuntimeException failure) {
+                codec.release();
+                throw failure;
+            }
         }
         System.out.println("LanRemote PhoneDaemon encoder=" + codec.getName()
                 + " hw=" + codec.getCodecInfo().isHardwareAccelerated()
                 + " " + w + "x" + h + (isQti ? " cbr=" : " vbr=") + (targetBitrate / 1000)
-                + "kbps targetMaxHz=" + fps);
+                + "kbps targetMaxHz=" + inputFps + " requestedProfileHz=" + nominalFps);
         return codec;
     }
 
@@ -835,9 +988,10 @@ public final class PhoneDaemonMain {
         AudioBridge.stop();
         audioEnabled = true;
         stopStreamOnly();
-        if (screenOffActive) {
-            DisplayBridge.setScreenPowerMode(true);
-            screenOffActive = false;
+        synchronized (panelLock) {
+            ++panelRequest;
+            if (screenOffActive) applyPower(true);
+            else TemporaryDim.set(false);
         }
         DirectTransport.restorePerformanceMode();
     }

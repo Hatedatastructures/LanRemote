@@ -160,6 +160,12 @@ namespace lr::windows::runtime
         std::optional<Digest> LastSyncedClipboardHash;
         std::optional<ClipboardSnapshot> PendingHostRichClipboard;
         Clock::time_point NextRichClipboardPoll{};
+        // 显式复制的短暂回读窗口。只在本地剪贴板未变化时接受本次新文本。
+        Clock::time_point CopyUntil{};
+        std::uint32_t CopySequence = 0;
+        std::function<void(bool)> ResumePaste;
+        Clock::time_point PasteDeadline{};
+        Clock::time_point NextClipboardWake{};
         std::shared_ptr<FileLink> Files;
         std::shared_ptr<ControlChannel> FileDial;
         std::shared_ptr<HubLink> CredentialRequest;

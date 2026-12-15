@@ -17,15 +17,16 @@ import '../../workspace_online.dart';
 import '../../workspace_pages.dart';
 import '../../workspace_session.dart';
 import '../../workspace_widgets.dart';
+import 'wireless_display_page.dart';
 
 part 'workspace_dialogs_flow.dart';
 
 const _Pages = ['我的设备', '本机接收', '设置', '远程协助'];
 const _Icons = [
-  Icons.monitor_outlined,
-  Icons.screen_share_outlined,
-  Icons.settings_outlined,
-  Icons.handshake_outlined,
+  WorkspaceSymbols.MonitorSmartphone,
+  WorkspaceSymbols.Inbox,
+  WorkspaceSymbols.Settings,
+  WorkspaceSymbols.HandHeart,
 ];
 
 class WorkspaceScreen extends StatefulWidget {
@@ -151,9 +152,93 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
 
   void _OpenWindowsPage(int Page) {
     if (Page == 0 && _BrowseWindowsDevices) {
+      _Search.clear();
       setState(() => _BrowseWindowsDevices = false);
     }
     _PageTo(Page);
+  }
+
+  bool _DisplayOpen = false;
+
+  Future<void> _OpenDisplays(BuildContext Anchor) async {
+    if (_DialogOpen || _DisplayOpen) return;
+    setState(() => _DisplayOpen = true);
+    var Receive = false;
+    try {
+      await _Dialog(
+        (Context) => WirelessDisplayFlyout(
+          Model: _Model,
+          Anchor: Anchor,
+          Receive: () {
+            Receive = true;
+            Navigator.of(Context).pop();
+          },
+        ),
+        Flyout: true,
+      );
+    } finally {
+      if (mounted) setState(() => _DisplayOpen = false);
+    }
+    if (mounted && Receive) _PageTo(1);
+  }
+
+  Future<void> _OpenAccount() async {
+    final Account = _Model.View?.Account;
+    if (Account == null) return;
+    if ((Account['user'] as String? ?? '').isEmpty) {
+      await _SignInToDevices();
+      return;
+    }
+    await _Dialog(
+      (Context) => ListenableBuilder(
+        listenable: _Model,
+        builder: (Context, _) {
+          final Data = _Model.View?.Account;
+          final User = Data?['user'] as String? ?? '';
+          return WorkspaceDialog(
+            Title: '账号',
+            IconValue: WorkspaceSymbols.User,
+            Width: 320,
+            Content: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  User.isEmpty ? '已退出登录' : User,
+                  style: Theme.of(Context).textTheme.titleMedium,
+                ),
+                if (User.isNotEmpty)
+                  Text(
+                    Data?['online'] == true
+                        ? '已同步同账号设备'
+                        : _Model.View?.Hub['enabled'] == true &&
+                              _Model.View?.Network?.RouteMode != 'lan'
+                        ? '正在同步同账号设备'
+                        : '局域网账号',
+                  ),
+                CommandIssue(_Model, 'account'),
+              ],
+            ),
+            Actions: [
+              if (User.isNotEmpty)
+                WinUiButton(
+                  Label: '退出登录',
+                  Danger: true,
+                  OnPressed: _Model.Busy('account') || Data?['busy'] == true
+                      ? null
+                      : () async {
+                          await _Model.Run('account', 'accountLogout');
+                          if (Context.mounted &&
+                              _Model.Issue('account') == null)
+                            Navigator.pop(Context);
+                        },
+                ),
+              WinUiButton(Label: '关闭', OnPressed: () => Navigator.pop(Context)),
+            ],
+          );
+        },
+      ),
+      Area: 'account',
+    );
   }
 
   void _FocusSearch() {
@@ -162,7 +247,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
             _Model.View!.DesktopDevices.isEmpty)) {
       return;
     }
-    _PageTo(0);
+    if (defaultTargetPlatform == TargetPlatform.windows) {
+      _ShowWindowsDirectory();
+    } else {
+      _PageTo(0);
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _SearchFocus.requestFocus();
     });
@@ -193,7 +282,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     mainAxisSize: MainAxisSize.min,
     children: [
       Icon(
-        Icons.desktop_windows_outlined,
+        WorkspaceSymbols.Monitor,
         size: 20,
         color: Theme.of(Context).colorScheme.primary,
       ),
@@ -295,12 +384,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         Select: _ShowWindowsDevice,
         ShowDirectory: _ShowWindowsDirectory,
         Add: () => _Add(),
-        Receive: () => _PageTo(1),
-        SignIn:
-            View.Account != null &&
-                (View.Account!['user'] as String? ?? '').isEmpty
-            ? _SignInToDevices
-            : null,
         Manage: _Manage,
         SessionBanner: Session,
         FeedbackBanner: _Feedback(View),
@@ -349,7 +432,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                 ),
                 child: Row(
                   children: [
-                    Expanded(child: WinUiPage.Title(Context, _Pages[ActivePage])),
+                    Expanded(
+                      child: WinUiPage.Title(Context, _Pages[ActivePage]),
+                    ),
                     if (widget.ReceiverOnly)
                       WinUiButton(
                         Label: '返回主窗口',
@@ -371,13 +456,16 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                   ? TextButton.icon(
                       onPressed: () =>
                           _Model.Run('accept', 'closeInstalledReceiver'),
-                      icon: const Icon(Icons.arrow_back),
+                      icon: const Icon(WorkspaceSymbols.ArrowLeft),
                       label: const Text('返回主窗口'),
                     )
                   : ActivePage == 0 && View != null && View.Devices.isNotEmpty
                   ? FilledButton.icon(
                       onPressed: View.CanConnect ? () => _Add() : null,
-                      icon: const WorkspaceIcon(Icons.add, SizeValue: 18),
+                      icon: const WorkspaceIcon(
+                        WorkspaceSymbols.Plus,
+                        SizeValue: 18,
+                      ),
                       label: const Text('添加设备'),
                     )
                   : null,
@@ -470,7 +558,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                               Appearance: widget.Appearance,
                               ChangeAppearance: widget.ChangeAppearance,
                               AppearanceIssue: widget.AppearanceIssue,
-                              Account: View.Account == null
+                              Account: Windowed || View.Account == null
                                   ? null
                                   : AccountControls(
                                       _Model,
@@ -563,8 +651,14 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
             final OnlineCount = Desktops.where(
               (D) => D.Nearby || D.AccountOnline,
             ).length;
-            final ActiveSessionLabel = View != null && View.Ready
-                ? (View.Hosting ? '正在被远控' : '远控会话中')
+            // 对方访问本机时，即使会话操作随页面滚出视口，也要保留提醒。
+            final ActiveSessionLabel =
+                View != null && View.Ready && View.Hosting
+                ? (View.FilesOnly
+                      ? '文件会话中'
+                      : View.ViewOnly
+                      ? '正在共享画面'
+                      : '正在被远控')
                 : null;
             return ValueListenableBuilder<bool>(
               valueListenable: WinUiSystemTransparency,
@@ -577,6 +671,16 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                   ],
                   Selected: _Page,
                   OnSelect: _OpenWindowsPage,
+                  Actions: widget.ReceiverOnly
+                      ? null
+                      : (
+                          User: View?.Account?['user'] as String? ?? '',
+                          Account: View?.Account == null ? null : _OpenAccount,
+                          DisplayOpen: _DisplayOpen,
+                          ExtendedDisplay: View == null || View.Approval != null
+                              ? null
+                              : _OpenDisplays,
+                        ),
                   Accepting: View?.Accepting == true,
                   OnlineCount: OnlineCount,
                   ActiveSessionLabel: ActiveSessionLabel,

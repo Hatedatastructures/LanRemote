@@ -1,11 +1,18 @@
 import 'package:flutter/services.dart';
 
+import 'features/devices/android_display_name.dart';
+
 typedef Fields = Map<Object?, Object?>;
 
 class RemoteDevice {
   RemoteDevice(Fields Data)
     : Id = Data['id'] as String,
-      Name = Data['name'] as String,
+      Name = Data['hasAlias'] != true &&
+              (Data['system'] as String).toLowerCase().startsWith('android')
+          ? AndroidDisplayName(Data['name'] as String)
+          : Data['name'] as String,
+      PhoneModel = Data['phoneModel'] as String? ??
+          (Data['phoneHost'] == true ? Data['name'] as String : ''),
       System = Data['system'] as String,
       Address = Data['address'] as String,
       Trusted = Data['trusted'] as bool,
@@ -23,6 +30,7 @@ class RemoteDevice {
 
   final String Id;
   final String Name;
+  final String PhoneModel;
   final String System;
   final String Address;
   final bool Trusted;
@@ -33,6 +41,14 @@ class RemoteDevice {
   final bool Pinned;
   final bool Direct;
   final int LastConnected;
+
+  /// 连接和 USB 激活仍使用设备最初报告的型号，不用商品名或备注匹配设备。
+  String get ActivationName => PhoneModel.isEmpty ? Name : PhoneModel;
+
+  bool MatchesSearch(String Query) =>
+      '$Name $Address $System $PhoneModel'
+          .toLowerCase()
+          .contains(Query.toLowerCase());
 
   String get Availability {
     if (PhoneHost && Nearby) {
@@ -62,6 +78,7 @@ class RemoteDevice {
         Sys.contains('ios') ||
         Sys.contains('iphone') ||
         Sys.contains('ipad') ||
+        Sys.contains('tablet') ||
         Sys.contains('mobile') ||
         Sys.contains('harmony')) {
       return true;
@@ -327,7 +344,7 @@ class WorkspaceSnapshot {
           .toList(growable: false),
       QualityFallback = Data['qualityFallback'] as String? ?? '',
       AutomaticAdjustment = Data['automaticAdjustment'] as String? ?? '',
-      FileLimitKbps = Data['fileLimitKbps'] as int?,
+      WirelessDisplay = Data['wirelessDisplay'] == true,
       ClipboardItem = Data['clipboardItem'] as String?,
       ClipAllowed = Data['clipAllowed'] as bool? ?? false,
       ClipSupported = Data['clipSupported'] as bool? ?? false,
@@ -390,7 +407,7 @@ class WorkspaceSnapshot {
   final bool PanelCloseF9;
   final List<String>? QualityCodecs;
   final String QualityFallback, AutomaticAdjustment;
-  final int? FileLimitKbps;
+  final bool WirelessDisplay;
   final String Phase;
   final String? PairedDevice, ErrorCode, OpenPanel;
   final WorkspaceQuality Quality, SessionQuality;
@@ -400,8 +417,9 @@ class WorkspaceSnapshot {
   bool get CanConnect => !Active && !Adding && Approval == null;
 
   /// 可被远程控制的桌面电脑列表（排除仅作为主控端的手机/平板，单快照只过滤一次）。
-  late final List<RemoteDevice> DesktopDevices =
-      Devices.where((Device) => !Device.IsMobile).toList(growable: false);
+  late final List<RemoteDevice> DesktopDevices = Devices.where(
+    (Device) => !Device.IsMobile,
+  ).toList(growable: false);
 
   /// 已配对或同账号的移动主控设备（在「本机接收」中管理授权，不作为被控电脑展示，单快照只过滤一次）。
   late final List<RemoteDevice> MobileControllers = Devices.where(

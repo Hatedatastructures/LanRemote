@@ -33,20 +33,6 @@ namespace lr::windows
         }
     }
 
-    auto SessionWindow::State::PlaceGrid(std::bitset<256>& Visible, HWND Container, unsigned First,
-        int Count, int Columns, int Row, int Y, int Pad, int BodyWidth, int RowGap) const
-        -> void
-    {
-        for (int Index = 0; Index < Count; ++Index)
-        {
-            const int Column = Index % Columns;
-            const int Left = Pad + BodyWidth * Column / Columns;
-            const int Right = Pad + BodyWidth * (Column + 1) / Columns;
-            PlaceInPopup(Visible, Container, First + Index, Left, Y + Index / Columns * (Row + RowGap),
-                Right - Left - RowGap, Row);
-        }
-    }
-
     auto SessionWindow::State::FitInitialWindow()
         -> void
     {
@@ -216,13 +202,13 @@ namespace lr::windows
             return false;
         }
 
-        // 紧凑单行顶栏：[● 时间] [主显示器] [屏2] ... [+] [帧率 · 延迟 · 速度 · 编码] [控制中心] [─ ▢ ×]
-        const int StatusW = std::min(std::max(1, DockLeft - 2 * Pad), Scaled(Ready ? 84 : 132));
+        // 紧凑单行顶栏：[会话时长] [主显示器] [屏2] ... [+] [帧率 · 延迟 · 速度 · 编码] [控制中心] [─ ▢ ×]
+        const int StatusW = std::min(std::max(1, DockLeft - 2 * Pad), Scaled(Ready ? 100 : 118));
         DeferItem(Batch, Status, nullptr, Pad, 0, StatusW, Height, true);
 
-        const int Gap = Scaled(4);
+        const int Gap = Scaled(2);
         const int TabH = Scaled(detail::MenuHeight);
-        const int TabTop = Scaled(detail::MenuTop);
+        const int TabTop = (Height - TabH) / 2;
         int CursorX = Pad + StatusW + Scaled(6);
         const int TabsStartX = CursorX;
         // 分辨率切换过渡期间保留顶栏标签可见（仅禁用交互），避免顶栏闪烁跳动。
@@ -235,11 +221,10 @@ namespace lr::windows
             static_cast<bool>(Callbacks.CreateExtendedDisplay || Callbacks.OpenDisplays);
         const int AddW = ShowAddButton ? Scaled(26) : 0;
         const int MaxTabsRight = DockLeft - Scaled(10);
-        // 多屏（>3 个标签）时自动收紧标签宽度，确保顶配 10 屏 + 「+」按钮流畅排列不遮挡。
-        const int AvailTabsW = std::max(1, MaxTabsRight - TabsStartX - AddW - (ShowAddButton ? Gap : 0));
-        const int PerTabCap = Count > 3
-            ? std::max(Scaled(54), (AvailTabsW - Gap * std::max(0, Count - 1)) / std::max(1, Count))
-            : Scaled(120);
+        // 宽度不足时先缩短标签，给关闭和新增显示器按钮保留独立的命中区。
+        const int AvailTabsW = MaxTabsRight - TabsStartX - AddW - (ShowAddButton ? Gap : 0);
+        const int PerTabCap = std::max(Scaled(54),
+            (AvailTabsW - Gap * std::max(0, Count - 1)) / std::max(1, Count));
         int VisibleTabRight = TabsStartX;
         for (int Index = 0; Index < static_cast<int>(TabButtons.size()); ++Index)
         {
@@ -257,7 +242,8 @@ namespace lr::windows
             }
             const bool ClosableVirtual =
                 Displays[Index].IsVirtual && !Displays[Index].Primary && Callbacks.RemoveExtendedDisplay;
-            const int NaturalTabW = Scaled(Name.size() <= 4 ? 72 : 86) + (ClosableVirtual ? Scaled(20) : 0);
+            const int NaturalTabW = Scaled(Name.size() <= 4 ? 96 : 112) +
+                (ClosableVirtual ? Scaled(16) : 0);
             const int TabW = std::min(NaturalTabW, PerTabCap);
             if (CursorX + TabW + AddW > MaxTabsRight)
             {
@@ -429,7 +415,7 @@ namespace lr::windows
         const detail::MenuLayoutMetrics& Metrics, int SubWidth, int SubHeight, bool CanDetach) const
         -> void
     {
-        const int Header = Scaled(32);
+        const int Header = Scaled(46);
         const int CompactHeight = Scaled(30);
         const int Pad = Metrics.Pad;
         const int RowGap = Metrics.RowGap;
@@ -439,89 +425,91 @@ namespace lr::windows
         {
             SetWindowTextW(Control(detail::SubmenuTitleId), L"连接详情");
             PlaceInPopup(Visible, SubPanel, detail::SubmenuTitleId, Pad + Scaled(4), Scaled(4),
-                BodyWidth - Scaled(4), Header - Scaled(4));
+                std::max(1, BodyWidth - Scaled(92)), Header - Scaled(8));
         }
         const int Content = ShowTitle ? Header : Pad;
         const int BodyBottom = SubHeight - Pad;
         const int Body = std::max(1, BodyBottom - Content);
-        const auto TwoRows = [&](unsigned First, unsigned Second)
+        const int Row = Metrics.Row;
+        int Y = Content;
+        const auto PlaceRow = [&](unsigned Id)
         {
-            const int Row = std::max(1, std::min(Scaled(38), (Body - RowGap) / 2));
-            PlaceInPopup(Visible, SubPanel, First, Pad, Content, BodyWidth, Row);
-            PlaceInPopup(Visible, SubPanel, Second, Pad, Content + Row + RowGap, BodyWidth, Row);
+            PlaceInPopup(Visible, SubPanel, Id, Pad, Y, BodyWidth, Row);
+            Y += Row + RowGap;
+        };
+        const auto NewSection = [&]()
+        {
+            if (Y != Content)
+            {
+                Y += Metrics.SectionGap;
+            }
         };
         switch (Page)
         {
         case detail::PanelPage::Tools:
-        {
-            const int Row = std::clamp((Body - 4 * RowGap) / 5, 1, Scaled(34));
-            PlaceInPopup(Visible, SubPanel, detail::FilesId, Pad, Content, BodyWidth, Row);
-            PlaceInPopup(Visible, SubPanel, detail::ClipboardId, Pad, Content + (Row + RowGap),
-                BodyWidth, Row);
-            PlaceInPopup(Visible, SubPanel, detail::ScreenshotId, Pad, Content + 2 * (Row + RowGap),
-                BodyWidth, Row);
-            PlaceInPopup(Visible, SubPanel, detail::RecordId, Pad, Content + 3 * (Row + RowGap),
-                BodyWidth, Row);
-            PlaceInPopup(Visible, SubPanel, detail::DetailsId, Pad, Content + 4 * (Row + RowGap),
-                BodyWidth, Row);
+            for (const auto Id : {detail::FilesId, detail::ClipboardId, detail::ScreenshotId,
+                     detail::RecordId, detail::DetailsId})
+            {
+                PlaceRow(Id);
+            }
             break;
-        }
         case detail::PanelPage::Window:
-            TwoRows(detail::FitId, detail::MaximizeId);
+            PlaceRow(detail::FitId);
+            PlaceRow(detail::MaximizeId);
             break;
         case detail::PanelPage::Peripherals:
-            PlaceInPopup(Visible, SubPanel, detail::TouchId, Pad, Content, BodyWidth, Body);
+            PlaceRow(detail::TouchId);
             break;
         case detail::PanelPage::Audio:
-            TwoRows(detail::MuteId, detail::VoiceMicId);
+            PlaceRow(detail::MuteId);
+            PlaceRow(detail::VoiceMicId);
             break;
         case detail::PanelPage::Security:
-            TwoRows(detail::ViewOnlyId, detail::PrivacyBlankId);
+            PlaceRow(detail::ViewOnlyId);
+            PlaceRow(detail::PrivacyBlankId);
             break;
         case detail::PanelPage::Connection:
         {
-            const int HeaderHeight = Callbacks.Details && !CanRetry ? CompactHeight + Pad : 0;
-            if (HeaderHeight)
+            if (Callbacks.Details && !CanRetry)
             {
-                PlaceInPopup(Visible, SubPanel, detail::ReportModeId, Pad, Content, Scaled(104),
-                    CompactHeight);
+                const int LinkWidth = std::min(Scaled(74), BodyWidth / 2);
+                PlaceInPopup(Visible, SubPanel, detail::ReportModeId, SubWidth - Pad - LinkWidth - Scaled(6),
+                    (Header - CompactHeight) / 2, LinkWidth, CompactHeight);
             }
-            const int Y = Content + HeaderHeight;
             const unsigned TargetId = (!ConnectionDetails && !CanRetry) ? detail::ChartId : detail::ReportId;
-            PlaceInPopup(Visible, SubPanel, TargetId, Pad, Y, BodyWidth, std::max(1, BodyBottom - Y));
+            PlaceInPopup(Visible, SubPanel, TargetId, Pad, Content, BodyWidth, Body);
             break;
         }
         case detail::PanelPage::Displays:
         {
-            const int Count = static_cast<int>(CanDetach) + static_cast<int>(!!Callbacks.OpenDisplays) +
-                (Callbacks.ScreenResolution ? 3 : 0) + (Callbacks.ScreenScale ? 3 : 0);
-            // 严格自顶向下无重叠布局：切换分辨率导致工作区变紧凑时，绝不让显示器列表与下方控件重叠。
-            const int MinListH = Scaled(36);
-            const int AvailForFooter = std::max(0, Body - MinListH - RowGap);
-            const int Row = Count > 0
-                ? std::min(CompactHeight, std::max(Scaled(22), AvailForFooter / Count - RowGap))
-                : CompactHeight;
-            const int Footer = Count * (Row + RowGap);
-            const int ListH = std::max(Scaled(28), Body - Footer - (Count > 0 ? RowGap : 0));
-            PlaceInPopup(Visible, SubPanel, detail::DisplayListId, Pad, Content, BodyWidth, ListH);
-            int Y = Content + ListH + RowGap;
-            const auto PlaceRow = [&](unsigned Id)
-            {
-                PlaceInPopup(Visible, SubPanel, Id, Pad, Y, BodyWidth, Row);
-                Y += Row + RowGap;
-            };
             if (Callbacks.ScreenResolution)
             {
-                PlaceRow(detail::SourceSizeId);
+                NewSection();
                 PlaceRow(detail::LocalSizeId);
+                PlaceRow(detail::SourceSizeId);
                 PlaceRow(detail::ScreenSizesId);
             }
             if (Callbacks.ScreenScale)
             {
-                PlaceRow(detail::ScaleTitleId);
-                PlaceGrid(Visible, SubPanel, detail::FirstScaleId,
-                    static_cast<int>(detail::ScreenScaleSteps.size()), 3, Row, Y, Pad, BodyWidth, RowGap);
-                Y += 2 * (Row + RowGap);
+                NewSection();
+                const auto Count = ScaleCount();
+                if (!Count)
+                {
+                    PlaceRow(detail::ScaleTitleId);
+                }
+                for (unsigned I = 0; I < std::min(detail::InlineScales, Count); ++I)
+                {
+                    PlaceRow(detail::ScaleIds[I]);
+                }
+                if (Count > detail::InlineScales)
+                {
+                    PlaceRow(detail::MoreScalesId);
+                }
+            }
+            NewSection();
+            if (Metrics.DisplayRows)
+            {
+                PlaceRow(detail::SwitchDisplayId);
             }
             if (CanDetach)
             {
@@ -537,19 +525,6 @@ namespace lr::windows
         {
             const int Presets = Callbacks.QualityProfile ? 2 : Callbacks.Quality ? 4 : 0;
             const bool HasPerfModes = static_cast<bool>(Callbacks.StreamPerformance);
-            const int Groups = Callbacks.QuickQuality ? 7 : 0;
-            const bool HasTrueColor = static_cast<bool>(Callbacks.TrueColor);
-            const bool HasCustom = Callbacks.Configure && !Callbacks.QuickQuality;
-            const int Count = std::max(1,
-                Presets + static_cast<int>(HasPerfModes) + Groups + static_cast<int>(HasTrueColor) +
-                    static_cast<int>(HasCustom));
-            const int Row = std::clamp((Body - (Count - 1) * RowGap) / Count, 1, Scaled(32));
-            int Y = Content;
-            const auto PlaceRow = [&](unsigned Id)
-            {
-                PlaceInPopup(Visible, SubPanel, Id, Pad, Y, BodyWidth, Row);
-                Y += Row + RowGap;
-            };
             if (Presets > 0)
             {
                 PlaceRow(detail::FirstQualityId);
@@ -564,24 +539,18 @@ namespace lr::windows
             }
             if (Callbacks.QuickQuality)
             {
-                PlaceRow(detail::RateTitleId);
+                PlaceRow(detail::CustomBitrateId);
+                NewSection();
                 PlaceRow(detail::FollowRateId);
-                PlaceGrid(Visible, SubPanel, detail::FirstRateId,
-                    static_cast<int>(detail::FrameRates.size()), 4, Row, Y, Pad, BodyWidth, RowGap);
-                Y += 2 * (Row + RowGap);
-                PlaceRow(detail::BitrateTitleId);
-                PlaceRow(detail::BitrateSliderId);
-                PlaceGrid(Visible, SubPanel, detail::FirstBitrateId,
-                    static_cast<int>(detail::Bitrates.size()), 3, Row, Y, Pad, BodyWidth, RowGap);
-                Y += Row + RowGap;
+                for (int Index = Metrics.RateRows - 1; Index >= 0; --Index)
+                {
+                    PlaceRow(detail::FirstRateId + Index);
+                }
             }
-            if (HasTrueColor)
+            if (Callbacks.TrueColor)
             {
+                NewSection();
                 PlaceRow(detail::TrueColorId);
-            }
-            if (HasCustom)
-            {
-                PlaceRow(detail::QualityOptionsId);
             }
             break;
         }
@@ -599,12 +568,22 @@ namespace lr::windows
         const int RowGap = Metrics.RowGap;
         const int Pad = Metrics.Pad;
         const RECT& Work = Metrics.Work;
-        const int LeafWidth = Scaled(LeafPage == detail::PanelPage::ScreenSizes ? 228 : 232);
+        const int LeafWidth = Scaled(LeafPage == detail::PanelPage::ChooseDisplay ? 300
+            : LeafPage == detail::PanelPage::CustomBitrate ? 268
+            : LeafPage == detail::PanelPage::ScreenSizes ? 228 : 232);
         const int ModeRows = static_cast<int>(std::clamp<std::size_t>(SortedModes.size(), 1, 9));
-        const int LeafPrefH = LeafPage == detail::PanelPage::ScreenSizes ? (16 + ModeRows * 34)
+        const int ExtraScales = std::max(1, static_cast<int>(ScaleCount()) - static_cast<int>(detail::InlineScales));
+        const int LeafPrefH = LeafPage == detail::PanelPage::MoreScales ? 10 + ExtraScales * 36
+            : LeafPage == detail::PanelPage::ScreenSizes ? (16 + ModeRows * 34)
             : LeafPage == detail::PanelPage::Touch                       ? 88
                                                                          : 154;
-        const int LeafHeight = std::min(Metrics.MaxH, Scaled(LeafPrefH));
+        const int BitrateGap = Metrics.BitrateRows ? Metrics.SectionGap : 0;
+        const int LeafRows = LeafPage == detail::PanelPage::ChooseDisplay ? Metrics.DisplayRows
+            : LeafPage == detail::PanelPage::CustomBitrate ? Metrics.BitrateRows + 2 : 0;
+        const int LeafHeight = std::min(Metrics.MaxH, LeafRows
+            ? 2 * Pad + LeafRows * (Scaled(34) + RowGap) +
+                (LeafPage == detail::PanelPage::CustomBitrate ? BitrateGap - RowGap : 0)
+            : Scaled(LeafPrefH));
         const bool RightFits = SubmenuBounds.right + Gap + LeafWidth <= Work.right - Margin;
         const bool LeftFits = SubmenuBounds.left - Gap - LeafWidth >= Work.left + Margin;
         if (!RightFits && !LeftFits)
@@ -663,7 +642,35 @@ namespace lr::windows
 
         const int LeafBodyW = LeafWidth - 2 * Pad;
         const int LeafBodyH = std::max(1, LeafHeight - 2 * Pad);
-        if (LeafPage == detail::PanelPage::ScreenSizes && ModeScrollView)
+        if (LeafPage == detail::PanelPage::CustomBitrate)
+        {
+            const int Step = std::max(1, (LeafBodyH + RowGap - BitrateGap) / LeafRows);
+            const auto Place = [&](unsigned Id, int Y)
+            {
+                PlaceInPopup(Visible, LeafPanel, Id, Pad, Y, LeafBodyW, Step - RowGap);
+            };
+            Place(detail::BitrateTitleId, Pad);
+            Place(detail::BitrateSliderId, Pad + Step);
+            for (int Index = 0; Index < Metrics.BitrateRows; ++Index)
+            {
+                Place(detail::FirstBitrateId + Index, Pad + (2 + Index) * Step + BitrateGap);
+            }
+        }
+        else if (LeafPage == detail::PanelPage::ChooseDisplay)
+        {
+            const auto List = Control(detail::DisplayListId);
+            const int Height = std::max(1, LeafBodyH / std::max(1, LeafRows));
+            if (SendMessageW(List, LB_GETITEMHEIGHT, 0, 0) != Height)
+            {
+                SendMessageW(List, LB_SETITEMHEIGHT, 0, Height);
+            }
+            PlaceInPopup(Visible, LeafPanel, detail::DisplayListId, Pad, Pad, LeafBodyW, LeafBodyH);
+            if (Displays.size() <= static_cast<std::size_t>(LeafRows))
+            {
+                SendMessageW(List, LB_SETTOPINDEX, 0, 0);
+            }
+        }
+        else if (LeafPage == detail::PanelPage::ScreenSizes && ModeScrollView)
         {
             if (detail::ModeListId < Visible.size())
             {
@@ -673,6 +680,15 @@ namespace lr::windows
             ShowWindow(ModeScrollView, SW_SHOWNA);
             ClampModeScroll();
             InvalidateRect(ModeScrollView, nullptr, FALSE);
+        }
+        else if (LeafPage == detail::PanelPage::MoreScales)
+        {
+            const int Row = std::max(1, (LeafBodyH + RowGap) / ExtraScales - RowGap);
+            for (int I = 0; I < ExtraScales; ++I)
+            {
+                PlaceInPopup(Visible, LeafPanel, detail::ScaleIds[detail::InlineScales + I],
+                    Pad, Pad + I * (Row + RowGap), LeafBodyW, Row);
+            }
         }
         else if (LeafPage == detail::PanelPage::Touch)
         {

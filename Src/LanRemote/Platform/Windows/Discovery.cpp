@@ -119,6 +119,7 @@ namespace lr::windows
                     }
                     const bool Changed = Existing->Device.Name != Device.Name ||
                         Existing->Device.System != Device.System ||
+                        Existing->Device.MarketName != Device.MarketName ||
                         Existing->Device.Address != Device.Address ||
                         Existing->Device.Fingerprint != Device.Fingerprint ||
                         Existing->Device.AccountTag != Device.AccountTag ||
@@ -384,6 +385,17 @@ namespace lr::windows
                 Device.TrustedLanDirect = (Flags.find("lan_open=1") != std::string::npos || Flags == "1");
                 Device.LanShare = Flags.find("lan_share=1") != std::string::npos || Device.TrustedLanDirect;
                 Device.PhoneReady = Flags.find("phone_ready=1") != std::string::npos;
+                std::string Extra;
+                constexpr std::string_view Prefix = "market=";
+                if (Port == 45865u && Device.System == "Android" && std::getline(Stream, Extra) &&
+                    Extra.starts_with(Prefix))
+                {
+                    const auto Label = std::string_view(Extra).substr(Prefix.size());
+                    if (!Label.empty() && Label.size() <= 96 && CleanName(Label) == Label)
+                    {
+                        Device.MarketName = Label;
+                    }
+                }
             }
             return Device;
         }

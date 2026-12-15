@@ -1,7 +1,7 @@
 name: lanremote_workspace
 description: LanRemote desktop and mobile workspace.
 publish_to: none
-version: 0.6.51+1
+version: 0.6.52+2
 
 environment:
   sdk: '>=3.10.0 <4.0.0'
@@ -16,6 +16,7 @@ dependencies:
   fluent_ui: ^4.18.1
   flutter:
     sdk: flutter
+  flutter_svg: 2.6.0
   local_auth_android: ^2.3.2
   local_auth_darwin: ^2.1.0
   local_auth_platform_interface: ^1.1.0
@@ -34,7 +35,12 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  fonts:
+    - family: WorkspaceLucide
+      fonts:
+        - asset: assets/icons/Workspace.ttf
   assets:
+    - assets/icons/Lucide-LICENSE.txt
     - assets/desktop/
     - assets/terminal/
     - assets/terminal/vendor/xterm-6.0.0/

@@ -18,13 +18,8 @@ import javax.crypto.spec.SecretKeySpec;
 /**
  * Direct shell-process encrypted media & input transport (TCP 45867) + active session resource scheduler.
  *
- * Worst-case latency & zero-artifact guarantees:
- *  1. Strictly ordered 8-slot pre-allocated video ring buffer: NEVER drops isolated P-frames mid-GOP over LAN TCP
- *     (eliminates 500-1000ms waitingForIdr freezes and Open-GOP CRA macroblock artifacts!).
- *  2. Dedicated non-blocking priority control slot for PKT_PONG / PKT_ERROR so LanRemoteDirectRx (touch, scroll,
- *     keys, screen power toggle) NEVER blocks on video TCP writes!
- *  3. Zero-copy direct ByteBuffer -> ring slot framing so MediaCodec output buffers return to VPU in <0.05ms.
- *  4. Async batched PerformanceGuard (fixed CPU/GPU/VPU clocks, Doze/AppStandby exemption, Wi-Fi awake).
+ * Video frames retain decode order. After a queue timeout the encoder must skip dependent frames
+ * until the next sync frame. Control replies and audio have separate slots.
  */
 final class DirectTransport {
     static final int DIRECT_MEDIA_PORT = 45867;
@@ -40,16 +35,30 @@ final class DirectTransport {
     private static final class TxSlot {
         int type = 0;
         boolean isConfig = false;
+        long ptsUs;
+        long encodedUs;
         boolean isKey = false;
         byte[] payload = new byte[256 * 1024];
         int length = 0;
         boolean ready = false;
     }
 
+    private static volatile boolean slowWrite;
+    // Keep a long stall until the encoder has observed it, even if the next write is fast.
+    private static final AtomicBoolean writerStalled = new AtomicBoolean();
+
+    static boolean takeWriterStall() {
+        return writerStalled.getAndSet(false);
+    }
+
+    static boolean hasWritePressure() {
+        return slowWrite;
+    }
+
     private static final Object TX_LOCK = new Object();
     private static final Object RING_LOCK = new Object();
-    // 2-slot strictly ordered ring (1 frame on wire + 1 newest frame waiting):
-    // eliminates 8-frame bufferbloat while keeping MediaCodec async & 0% dropped P-frames!
+    // Two waiting slots in addition to the packet already owned by the writer.
+    private static final long FRAME_WAIT_NS = 18_000_000L;
     private static final int RING_CAP = 2;
     private static final int RING_MASK = RING_CAP - 1;
     private static final TxSlot[] VIDEO_SLOTS = new TxSlot[RING_CAP];
@@ -93,7 +102,13 @@ final class DirectTransport {
     private static byte[] txOutBuf = new byte[512 * 1024];
     private static long txSeq = 0;
 
-    private static final AtomicBoolean perfBoostActive = new AtomicBoolean(false);
+    // Serialize apply and restore. A short connection must not leave a late refresh override.
+    private static final java.util.concurrent.ExecutorService refreshWorker =
+            java.util.concurrent.Executors.newSingleThreadExecutor(job -> {
+                Thread thread = new Thread(job, "LanRemoteRefresh");
+                thread.setDaemon(true);
+                return thread;
+            });
     private static volatile String savedMinRefreshRate = null;
     private static volatile boolean savedMinRefreshValid = false;
 
@@ -176,35 +191,49 @@ final class DirectTransport {
         }
     }
 
-    /**
-     * Enqueues an encoded video frame directly from MediaCodec's ByteBuffer into the strictly-ordered
-     * 8-slot async TX ring. Never drops isolated P-frames on brief Wi-Fi jitter (0% artifacts, 0% 1s freezes!).
-     * Only if Wi-Fi is severely stalled (>350ms with all 8 slots full) does it signal caller to request a fresh IDR.
-     */
+    // Caller owns RING_LOCK. Keep the configuration preceding a replacement sync frame.
+    private static void discardPendingVideo(boolean keepConfig) {
+        for (int i = 0; i < RING_CAP; ++i) {
+            int tail = (ringWriteIdx - 1) & RING_MASK;
+            TxSlot slot = VIDEO_SLOTS[tail];
+            if (!slot.ready || (keepConfig && slot.isConfig)) break;
+            slot.ready = false;
+            ringWriteIdx = tail;
+        }
+    }
+
+    /** Returns true if the encoder must skip the rest of this GOP and request a sync frame. */
     static boolean enqueueVideoFrame(
             int flags, int encW, int encH, int rotation, long ptsUs,
             ByteBuffer srcBuf, int offset, int size, boolean isConfig, boolean isKey) {
         if (!isConnected()) {
             return false;
         }
+        long encodedUs = System.nanoTime() / 1000L;
         int totalLen = 14 + size;
         synchronized (RING_LOCK) {
+            if (isConfig || (isKey && VIDEO_SLOTS[ringWriteIdx].ready)) {
+                discardPendingVideo(!isConfig);
+            }
             TxSlot slot = VIDEO_SLOTS[ringWriteIdx];
             if (slot.ready) {
-                // Wait smoothly for TX thread to drain a slot instead of breaking the GOP!
-                long deadline = System.nanoTime() + (isConfig || isKey ? 500_000_000L : 280_000_000L);
-                while (slot.ready && System.nanoTime() < deadline && isConnected()) {
+                long deadline = System.nanoTime() + FRAME_WAIT_NS;
+                while (slot.ready && isConnected()) {
+                    long remaining = deadline - System.nanoTime();
+                    if (remaining <= 0) break;
                     try {
-                        RING_LOCK.wait(10);
-                    } catch (InterruptedException ignored) {
+                        RING_LOCK.wait(remaining / 1_000_000L, (int) (remaining % 1_000_000L));
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
                         break;
                     }
                 }
                 if (slot.ready) {
-                    // Genuine >280ms Wi-Fi link stall: drop cleanly and wait for a fresh closed-GOP IDR
-                    return !isConfig;
+                    discardPendingVideo(true);
+                    return true;
                 }
             }
+            if (!isConnected()) return false;
             if (slot.payload.length < totalLen) {
                 slot.payload = new byte[Math.max(totalLen, slot.payload.length * 2)];
             }
@@ -213,6 +242,8 @@ final class DirectTransport {
             srcBuf.limit(offset + size);
             srcBuf.get(slot.payload, 14, size);
             slot.type = PKT_VIDEO_FRAME;
+            slot.ptsUs = isConfig ? 0 : ptsUs;
+            slot.encodedUs = encodedUs;
             slot.isConfig = isConfig;
             slot.isKey = isKey;
             slot.length = totalLen;
@@ -252,6 +283,7 @@ final class DirectTransport {
                 out.write(txOutBuf, 0, pos);
                 return (System.nanoTime() - t0) / 1_000_000L;
             } catch (Throwable err) {
+                System.err.println("Direct TX stopped: " + err.getClass().getSimpleName() + " closed=" + !isConnected());
                 closeActiveClient();
                 return -1L;
             }
@@ -297,10 +329,13 @@ final class DirectTransport {
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY);
         } catch (Throwable ignored) {
         }
+        FrameTimings timings = new FrameTimings();
         byte[] localCopy = new byte[256 * 1024];
         while (activeSocket == ownerSock && !ownerSock.isClosed()) {
             int type;
             int len;
+            long ptsUs = 0;
+            long encodedUs = 0;
             synchronized (RING_LOCK) {
                 while (!ctrlReady && !AUDIO_READY[audioReadIdx] && !VIDEO_SLOTS[ringReadIdx].ready) {
                     if (activeSocket != ownerSock || ownerSock.isClosed()) {
@@ -335,6 +370,8 @@ final class DirectTransport {
                     TxSlot slot = VIDEO_SLOTS[ringReadIdx];
                     type = slot.type;
                     len = slot.length;
+                    ptsUs = slot.ptsUs;
+                    encodedUs = slot.encodedUs;
                     // O(1) zero-copy buffer swap instead of copying 50-250KB on every video frame!
                     byte[] tmp = localCopy;
                     localCopy = slot.payload;
@@ -344,8 +381,17 @@ final class DirectTransport {
                 }
                 RING_LOCK.notifyAll();
             }
+            long startUs = System.nanoTime() / 1000L;
             if (sendEncryptedNow(type, localCopy, len) < 0) {
                 return;
+            }
+            if (ptsUs > 0) {
+                long sentUs = System.nanoTime() / 1000L;
+                slowWrite = sentUs - startUs >= 14_000L || startUs - encodedUs >= 16_000L;
+                if (sentUs - startUs >= 32_000L || startUs - encodedUs >= 32_000L) {
+                    writerStalled.set(true);
+                }
+                timings.record(ptsUs, encodedUs, startUs, sentUs);
             }
         }
     }
@@ -388,55 +434,34 @@ final class DirectTransport {
     }
 
     static void boostPerformanceMode(int targetRefreshHz) {
-        if (!perfBoostActive.compareAndSet(false, true)) {
-            if (targetRefreshHz >= 60) {
-                runShellAsync("settings put system min_refresh_rate " + targetRefreshHz + " 2>/dev/null");
-            }
-            return;
-        }
-        Thread t = new Thread(() -> {
-            try {
-                String curMin = runShellRead("settings get system min_refresh_rate 2>/dev/null");
-                savedMinRefreshRate = curMin;
+        if (targetRefreshHz < 60) return;
+        refreshWorker.execute(() -> {
+            if (!savedMinRefreshValid) {
+                String current = runShellRead("settings get system min_refresh_rate 2>/dev/null");
+                if (!"null".equals(current) && !current.matches("[0-9]+(?:\\.[0-9]+)?")) return;
+                savedMinRefreshRate = current;
                 savedMinRefreshValid = true;
-                StringBuilder cmd = new StringBuilder();
-                cmd.append("cmd power set-fixed-performance-mode-enabled true 2>/dev/null; ");
-                cmd.append(buildBackgroundExemptionCmd());
-                if (targetRefreshHz >= 60) {
-                    cmd.append("; settings put system min_refresh_rate ").append(targetRefreshHz).append(" 2>/dev/null");
-                }
-                runShellQuiet(cmd.toString());
-                System.out.println("LanRemote PerformanceGuard ACTIVE (fixed-perf=true, min_rr=" + targetRefreshHz + "Hz)");
-            } catch (Throwable ignored) {
             }
-        }, "LanRemotePerfBoost");
-        t.setDaemon(true);
-        t.start();
+            // Allow normal dynamic clocks. Background setup already ran at IPC connection.
+            runShellQuiet("settings put system min_refresh_rate " + targetRefreshHz + " 2>/dev/null");
+            String applied = runShellRead("settings get system min_refresh_rate 2>/dev/null");
+            if (!applied.equals(Integer.toString(targetRefreshHz)) && !applied.equals(targetRefreshHz + ".0")) {
+                if (applied.equals(savedMinRefreshRate)) savedMinRefreshValid = false;
+                System.out.println("Mirror refresh floor not applied, using system scheduling");
+            }
+        });
     }
 
     static void restorePerformanceMode() {
-        if (!perfBoostActive.compareAndSet(true, false)) return;
-        Thread t = new Thread(() -> {
-            try {
-                StringBuilder cmd = new StringBuilder();
-                cmd.append("cmd power set-fixed-performance-mode-enabled false 2>/dev/null");
-                if (savedMinRefreshValid) {
-                    String orig = savedMinRefreshRate;
-                    if (orig == null || orig.isEmpty() || "null".equalsIgnoreCase(orig)) {
-                        cmd.append("; settings delete system min_refresh_rate 2>/dev/null");
-                    } else {
-                        cmd.append("; settings put system min_refresh_rate ").append(orig).append(" 2>/dev/null");
-                    }
-                }
-                runShellQuiet(cmd.toString());
-                System.out.println("LanRemote PerformanceGuard RESTORED");
-            } catch (Throwable ignored) {
-            }
-        }, "LanRemotePerfRestore");
-        t.setDaemon(true);
-        t.start();
+        refreshWorker.execute(() -> {
+            if (!savedMinRefreshValid) return;
+            String command = "null".equals(savedMinRefreshRate)
+                    ? "settings delete system min_refresh_rate"
+                    : "settings put system min_refresh_rate " + savedMinRefreshRate;
+            runShellQuiet(command + " 2>/dev/null");
+            savedMinRefreshValid = false;
+        });
     }
-
     private static void closeActiveClient() {
         Thread tx;
         synchronized (TX_LOCK) {
@@ -502,6 +527,8 @@ final class DirectTransport {
             armedToken = null;
 
             clearRing();
+            slowWrite = false;
+            writerStalled.set(false);
             synchronized (TX_LOCK) {
                 closeActiveClient();
                 activeSocket = sock;
@@ -551,7 +578,11 @@ final class DirectTransport {
                 }
                 listener.onDirectCommand(type, body);
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable err) {
+            if (accepted) {
+                System.err.println("Direct RX stopped: " + err.getClass().getSimpleName()
+                        + " localClose=" + sock.isClosed() + " active=" + (activeSocket == sock));
+            }
         } finally {
             if (accepted) {
                 if (activeSocket == sock) {
@@ -574,12 +605,6 @@ final class DirectTransport {
         buf[9] = (byte) (seq >>> 16);
         buf[10] = (byte) (seq >>> 8);
         buf[11] = (byte) seq;
-    }
-
-    private static void runShellAsync(String cmd) {
-        Thread t = new Thread(() -> runShellQuiet(cmd), "LanRemoteShellAsync");
-        t.setDaemon(true);
-        t.start();
     }
 
     private static void runShellQuiet(String cmd) {

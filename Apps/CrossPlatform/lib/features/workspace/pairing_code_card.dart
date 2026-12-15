@@ -1,4 +1,3 @@
-import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -90,7 +89,7 @@ class _PairingCodeCardState extends State<PairingCodeCard> {
         children: [
           Row(
             children: [
-              Icon(fluent.FluentIcons.q_r_code, size: 16, color: T.Ink),
+              Icon(WorkspaceSymbols.QrCode, size: 16, color: T.Ink),
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
@@ -167,9 +166,7 @@ class _PairingCodeCardState extends State<PairingCodeCard> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(
-                      _Copied
-                          ? fluent.FluentIcons.check_mark
-                          : fluent.FluentIcons.copy,
+                      _Copied ? WorkspaceSymbols.Check : WorkspaceSymbols.Copy,
                       size: 12,
                     ),
                     const SizedBox(width: 6),
@@ -239,7 +236,7 @@ class _PairingCodeCardState extends State<PairingCodeCard> {
               TextButton.icon(
                 onPressed: _Copy,
                 icon: Icon(
-                  _Copied ? Icons.check : Icons.copy_outlined,
+                  _Copied ? WorkspaceSymbols.Check : WorkspaceSymbols.Copy,
                   size: 15,
                 ),
                 label: Text(_Copied ? '已复制' : '复制添加码'),

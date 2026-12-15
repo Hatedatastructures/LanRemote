@@ -42,7 +42,7 @@ namespace lr::windows
     auto SessionWindow::State::ApplyCaptionFrame() const
         -> void
     {
-        // 仅将 DWM 透明玻璃帧延展至 34dip 顶栏区域，视频区保持纯不透明：
+        // 仅将 DWM 透明玻璃帧延展至顶栏区域，视频区保持纯不透明：
         // 既完整保留 Win11 系统原生透明质感，又彻底避免拖拽缩放时对整窗 4K 视频区反复做全屏模糊！
         const MARGINS Margins = IntegratedFrame && !Fullscreen
             ? (MicaActive ? MARGINS{0, 0, Scaled(detail::CaptionHeight), 0} : MARGINS{0, 0, 1, 0})
@@ -376,6 +376,42 @@ namespace lr::windows
         return PanelOpen && Page == detail::PanelPage::Connection;
     }
 
+    auto SessionWindow::State::HasBundledIcons()
+        -> bool
+    {
+        // 进程内共享字体，切换 DPI 或打开第二个会话时无需重复注册。
+        struct IconResource
+        {
+            HANDLE Font = nullptr;
+
+            IconResource()
+            {
+                const auto Entry = FindResourceW(nullptr, L"LANREMOTE_LUCIDE", MAKEINTRESOURCEW(10));
+                if (!Entry)
+                {
+                    return;
+                }
+                const auto Data = LockResource(LoadResource(nullptr, Entry));
+                const auto Size = SizeofResource(nullptr, Entry);
+                if (Data && Size)
+                {
+                    DWORD Count = 0;
+                    Font = AddFontMemResourceEx(Data, Size, nullptr, &Count);
+                }
+            }
+
+            ~IconResource()
+            {
+                if (Font)
+                {
+                    RemoveFontMemResourceEx(Font);
+                }
+            }
+        };
+        static const IconResource Resource;
+        return Resource.Font != nullptr;
+    }
+
     auto SessionWindow::State::ApplyFont()
         -> void
     {
@@ -393,7 +429,9 @@ namespace lr::windows
         const auto Caption = Make(13, FW_MEDIUM, L"Segoe UI");
         const auto Small = Make(12, FW_MEDIUM, L"Microsoft YaHei UI");
         const auto Heading = Make(15, FW_SEMIBOLD, L"Microsoft YaHei UI");
-        const auto Glyphs = Make(14, FW_NORMAL, L"Segoe Fluent Icons");
+        const auto Metric = Make(20, FW_SEMIBOLD, L"Segoe UI");
+        const auto Glyphs = HasBundledIcons() ? Make(16, FW_NORMAL, L"lucide")
+                                               : Make(14, FW_NORMAL, L"Segoe Fluent Icons");
         for (const auto Target : {Status, MetricsLabel, MenuButton, Retry, Notice})
         {
             if (Target)
@@ -448,6 +486,11 @@ namespace lr::windows
         CaptionFont = Caption;
         SmallFont = Small;
         HeadingFont = Heading;
+        if (MetricFont)
+        {
+            DeleteObject(MetricFont);
+        }
+        MetricFont = Metric;
         IconFont = Glyphs;
     }
 
@@ -456,6 +499,10 @@ namespace lr::windows
     {
         const bool Contrast = detail::HighContrast();
         Colors = detail::SelectSessionPalette(DarkTheme, Contrast);
+        if (!Contrast)
+        {
+            Colors.Chrome = DarkTheme ? detail::Tint(0x1C1F26) : detail::Tint(0xEDF2FA);
+        }
         if (!Window)
         {
             return;
@@ -463,8 +510,17 @@ namespace lr::windows
         const BOOL Dark = DarkTheme && !Contrast;
         const bool UseCaption = !Contrast;
         const bool UseMica = UseCaption && !Fullscreen && detail::SystemTransparencyEnabled();
-        const bool FrameChanged = (std::exchange(IntegratedFrame, UseCaption) != UseCaption) ||
-            (std::exchange(MicaActive, UseMica) != UseMica);
+        // 和主窗口一样，仅在系统接管标题栏时保留原生按钮，避免透过自绘栏重复合成。
+        const auto Style = GetWindowLongPtrW(Window, GWL_STYLE);
+        const auto Desired = Fullscreen || UseCaption ? Style & ~static_cast<LONG_PTR>(WS_SYSMENU)
+                                                     : Style | WS_SYSMENU;
+        const bool FrameChanged = IntegratedFrame != UseCaption || MicaActive != UseMica || Style != Desired;
+        if (Style != Desired)
+        {
+            SetWindowLongPtrW(Window, GWL_STYLE, Desired);
+        }
+        IntegratedFrame = UseCaption;
+        MicaActive = UseMica;
         ApplyCaptionFrame();
         if (FrameChanged)
         {
@@ -477,8 +533,8 @@ namespace lr::windows
         DwmSetWindowAttribute(Window, DWMWA_USE_IMMERSIVE_DARK_MODE, &Dark, sizeof(Dark));
         const DWORD CornerPref = Fullscreen ? 1u /* DWMWCP_DONOTROUND */ : 2u /* DWMWCP_ROUND */;
         DwmSetWindowAttribute(Window, static_cast<DWMWINDOWATTRIBUTE>(33), &CornerPref, sizeof(CornerPref));
-        // 开启系统透明效果时为远控窗体启用原生 Acrylic 透明材质；关闭时自动退回纯实底。
-        const DWORD Backdrop = MicaActive ? 3u /* DWMSBT_TRANSIENTWINDOW */ : 1u /* DWMSBT_NONE */;
+        // Mica 仅覆盖标题栏，D3D 视频区域保持不透明。
+        const DWORD Backdrop = MicaActive ? 2u /* DWMSBT_MAINWINDOW */ : 1u /* DWMSBT_NONE */;
         DwmSetWindowAttribute(Window, static_cast<DWMWINDOWATTRIBUTE>(38), &Backdrop, sizeof(Backdrop));
         Setting(DWMWA_CAPTION_COLOR, Contrast || MicaActive ? DWMWA_COLOR_DEFAULT : Colors.Chrome);
         Setting(DWMWA_TEXT_COLOR, Contrast ? DWMWA_COLOR_DEFAULT : Colors.Text);
@@ -570,7 +626,8 @@ namespace lr::windows
         }
         else
         {
-            SetWindowLongPtrW(Window, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN);
+            const DWORD Frame = IntegratedFrame ? (WS_OVERLAPPEDWINDOW & ~WS_SYSMENU) : WS_OVERLAPPEDWINDOW;
+            SetWindowLongPtrW(Window, GWL_STYLE, Frame | WS_VISIBLE | WS_CLIPCHILDREN);
             ApplyCaptionFrame();
             SetWindowPlacement(Window, &Placement);
             SetWindowPos(Window, nullptr, 0, 0, 0, 0,

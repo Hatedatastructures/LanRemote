@@ -36,26 +36,8 @@ namespace lr::windows
         {
             return;
         }
-        const auto& Info = Current.Info;
-        const auto RouteBudget = Info.Route == MediaRoute::Lan ? MaxNetworkKbps
-            : Info.Route == MediaRoute::TurnTls                ? 12000u
-                                                               : 30000u;
-        const auto Ceiling = Info.Requested.NetworkKbps
-            ? std::min(RouteBudget, Info.Requested.NetworkKbps)
-            : RouteBudget;
-        const auto Assumed = Info.Route == MediaRoute::Lan ? 25000u : 8000u;
-        const auto Budget = std::min(Ceiling, Info.AvailableKbps ? Info.AvailableKbps : Assumed);
-        const auto Video = Info.Video.Frames
-            ? static_cast<unsigned>(
-                  std::clamp(Info.BitrateKbps * 1.35 + 512., 512., static_cast<double>(MaxNetworkKbps)))
-            : Info.TargetKbps;
-        const auto Reserved = std::min(Budget, Video + 192u);
-        auto Rate = std::max(32u, (Budget - Reserved) / 2);
-        if (Options.FileLimitKbps)
-        {
-            Rate = std::min(Rate, Options.FileLimitKbps);
-        }
-        Current.Files->SetRateLimit(Rate);
+        // 零值让文件通道按实际写入进度发送，不从视频码率推算文件带宽。
+        Current.Files->SetRateLimit(Options.FileLimitKbps);
     }
 
     auto DesktopService::State::HostFiles(std::shared_ptr<ControlChannel> Wire, Digest Fingerprint,
@@ -247,6 +229,7 @@ namespace lr::windows
             SetPhase(Current, Phase::Negotiating);
             auto Plan = co_await PrepareHostCapture(Current, Wire, Request, ControlSession,
                 Extended, Workspace, NativeDirect, AllowPhysicalFallback, ExtendSecondScreen);
+            Current->Info.WirelessDisplay = ExtendSecondScreen && Plan.VirtualScreen != nullptr;
             VirtualScreen = std::move(Plan.VirtualScreen);
             auto& Screen = Current->Display;
             auto& Capture = Plan.Capture;

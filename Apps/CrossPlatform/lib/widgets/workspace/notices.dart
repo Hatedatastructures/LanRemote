@@ -1,4 +1,3 @@
-import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
@@ -14,7 +13,7 @@ class InlineNotice extends StatelessWidget {
     this.Action,
     this.ActionLabel,
     this.Dismiss,
-    this.IconValue = Icons.info_outline,
+    this.IconValue = WorkspaceSymbols.Info,
   });
   final String Message;
   final bool Error;
@@ -53,7 +52,7 @@ class InlineNotice extends StatelessWidget {
             child: Row(
               children: [
                 Icon(
-                  Error ? Icons.error_outline_rounded : IconValue,
+                  Error ? WorkspaceSymbols.CircleAlert : IconValue,
                   size: 17,
                   color: Error ? T.Danger : T.Accent,
                 ),
@@ -84,7 +83,7 @@ class InlineNotice extends StatelessWidget {
                 if (Dismiss != null)
                   WinUiIconButton(
                     Label: '关闭提示',
-                    IconValue: fluent.FluentIcons.chrome_close,
+                    IconValue: WorkspaceSymbols.X,
                     IconSize: 11,
                     SizeValue: 30,
                     OnPressed: Dismiss,
@@ -113,7 +112,7 @@ class InlineNotice extends StatelessWidget {
           child: Row(
             children: [
               Icon(
-                Error ? Icons.error_outline : IconValue,
+                Error ? WorkspaceSymbols.CircleAlert : IconValue,
                 size: 18,
                 color: Error
                     ? ColorsValue.onErrorContainer
@@ -139,7 +138,7 @@ class InlineNotice extends StatelessWidget {
                 IconButton(
                   tooltip: '关闭提示',
                   onPressed: Dismiss,
-                  icon: const Icon(Icons.close, size: 18),
+                  icon: const Icon(WorkspaceSymbols.X, size: 18),
                 ),
             ],
           ),

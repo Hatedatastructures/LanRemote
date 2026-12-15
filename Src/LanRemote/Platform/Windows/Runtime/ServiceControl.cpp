@@ -249,6 +249,10 @@ namespace lr::windows
                     runtime::ClipboardRequest{ReadRemote, std::move(Content)});
                 ActiveSession->Info.ClipboardPending = true;
                 ActiveSession->Info.ClipboardResult.reset();
+                if (ActiveSession->QualityWake)
+                {
+                    ActiveSession->QualityWake->cancel();
+                }
                 Owner->Update();
             });
     }
@@ -266,8 +270,57 @@ namespace lr::windows
                 }
                 Owner->StopClipboardSync(*Current);
                 Current->Info.ClipboardSync = Enabled;
+                Current->LastClipboardSeq = ClipboardSequence();
+                Current->NextRichClipboardPoll = {};
                 Current->NextClipboardSample = {};
+                if (Current->QualityWake)
+                {
+                    Current->QualityWake->cancel();
+                }
                 Owner->Update();
+            });
+    }
+
+    void DesktopService::ClipboardShortcut(std::uint64_t Generation, std::function<void(bool)> ResumePaste)
+    {
+        const auto Requested = Clock::now();
+        const auto Sequence = ClipboardSequence();
+        Implementation->Post(
+            [Owner = Implementation.get(), Generation, Requested, Sequence, Resume = std::move(ResumePaste)]() mutable
+            {
+                const auto& Current = Owner->Active;
+                if (!Current || Current->Info.Hosting || Current->Info.Generation != Generation ||
+                    !Current->Ready || Current->Stopped || !Current->Info.ClipboardSupported ||
+                    !Current->Info.ClipboardSync || Current->InputRecoverySince || Owner->LocalInteraction)
+                {
+                    if (Resume)
+                    {
+                        Resume(false);
+                    }
+                    return;
+                }
+                if (Resume)
+                {
+                    if (Current->ResumePaste)
+                    {
+                        Resume(false);
+                        return;
+                    }
+                    Current->ResumePaste = std::move(Resume);
+                    Current->PasteDeadline = Requested + std::chrono::seconds(2);
+                }
+                else
+                {
+                    Current->CopyUntil = Requested + std::chrono::milliseconds(650);
+                    Current->CopySequence = Sequence;
+                }
+                Current->NextRichClipboardPoll = {};
+                Current->NextClipboardSample = {};
+                Current->NextClipboardWake = {};
+                if (Current->QualityWake)
+                {
+                    Current->QualityWake->cancel();
+                }
             });
     }
 

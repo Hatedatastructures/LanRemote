@@ -80,6 +80,13 @@ ThemeData BuildWorkspaceTheme(
             ? T.ControlStroke
             : Tone(0xffd0d7de, 0xff30363d),
       );
+  const WindowsButtonText = WidgetStatePropertyAll(
+    TextStyle(
+      fontFamily: 'Microsoft YaHei UI',
+      fontSize: 13.5,
+      fontWeight: FontWeight.w400,
+    ),
+  );
   final Shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(5));
   final InputBorder BorderValue = Windows
       ? WinUiInputBorder(
@@ -221,11 +228,7 @@ ThemeData BuildWorkspaceTheme(
           ),
         ),
         shape: WidgetStatePropertyAll(Shape),
-        textStyle: Windows
-            ? const WidgetStatePropertyAll(
-                TextStyle(fontSize: 13.5, fontWeight: FontWeight.w400),
-              )
-            : null,
+        textStyle: Windows ? WindowsButtonText : null,
       ),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
@@ -258,11 +261,7 @@ ThemeData BuildWorkspaceTheme(
             ? WidgetStatePropertyAll(BorderSide(color: ControlEdge, width: 1))
             : null,
         shape: WidgetStatePropertyAll(Shape),
-        textStyle: Windows
-            ? const WidgetStatePropertyAll(
-                TextStyle(fontSize: 13.5, fontWeight: FontWeight.w400),
-              )
-            : null,
+        textStyle: Windows ? WindowsButtonText : null,
       ),
     ),
     textButtonTheme: TextButtonThemeData(
@@ -274,11 +273,7 @@ ThemeData BuildWorkspaceTheme(
           EdgeInsets.symmetric(horizontal: Windows ? 11 : 12),
         ),
         shape: WidgetStatePropertyAll(Shape),
-        textStyle: Windows
-            ? const WidgetStatePropertyAll(
-                TextStyle(fontSize: 13.5, fontWeight: FontWeight.w400),
-              )
-            : null,
+        textStyle: Windows ? WindowsButtonText : null,
       ),
     ),
     segmentedButtonTheme: SegmentedButtonThemeData(
@@ -300,11 +295,7 @@ ThemeData BuildWorkspaceTheme(
               ? (Windows ? Accent : ColorsValue.primaryContainer)
               : ControlBg,
         ),
-        textStyle: Windows
-            ? const WidgetStatePropertyAll(
-                TextStyle(fontSize: 13.5, fontWeight: FontWeight.w400),
-              )
-            : null,
+        textStyle: Windows ? WindowsButtonText : null,
       ),
     ),
     dialogTheme: DialogThemeData(

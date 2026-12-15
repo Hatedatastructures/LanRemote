@@ -31,6 +31,8 @@ namespace lr::windows
         bool LanShare = false;
         /** @brief 手机被控端是否已就绪真息屏引擎（由 UDP 发现报文 phone_ready=1 实时通告）。 */
         bool PhoneReady = false;
+        /** @brief Android 设备的可选商品名，Name 仍保留可用于 USB 匹配的原始型号。 */
+        std::string MarketName{};
     };
 
     class DiscoveryService

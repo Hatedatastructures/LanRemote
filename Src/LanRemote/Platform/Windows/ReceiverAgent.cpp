@@ -358,7 +358,7 @@ namespace
                   << State.Session.ClipboardAllowed << ' '
                   << std::max<std::int64_t>(0,
                          std::chrono::ceil<std::chrono::seconds>(State.PairUntil - lr::Clock::now()).count())
-                  << ' ' << State.TrustedLanDirectEnabled
+                  << ' ' << State.TrustedLanDirectEnabled << ' ' << State.Session.WirelessDisplay
                   << '\n';
             if (CanManage)
             {

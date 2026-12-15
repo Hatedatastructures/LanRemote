@@ -14,6 +14,7 @@
 #include <atomic>
 #include <fstream>
 #include <iostream>
+#include <mutex>
 #include <random>
 #include <thread>
 
@@ -2155,6 +2156,100 @@ namespace
         }
     }
 
+    // 两端分别使用内存剪贴板，测试不会读取或覆盖交互用户的系统剪贴板。
+    void RunTextShortcuts()
+    {
+        media::Initialize({});
+        Fixture Root;
+        const auto Ports = AvailablePorts();
+        struct TextBuffer
+        {
+            std::mutex Mutex;
+            Bytes Text;
+
+            void Copy(std::string_view Value)
+            {
+                std::scoped_lock Guard(Mutex);
+                Text = ToBytes(Value);
+            }
+
+            bool Contains(std::string_view Value)
+            {
+                std::scoped_lock Guard(Mutex);
+                return Text == ToBytes(Value);
+            }
+
+            void Attach(DesktopOptions& Options)
+            {
+                Options.TestReadClipboard = [this]
+                {
+                    std::scoped_lock Guard(Mutex);
+                    return ClipboardContent{Text.empty() ? ClipboardResult::Empty : ClipboardResult::Success,
+                        Text};
+                };
+                Options.TestWriteClipboard = [this](std::span<const std::uint8_t> Content)
+                {
+                    std::scoped_lock Guard(Mutex);
+                    Text.assign(Content.begin(), Content.end());
+                    return ClipboardResult::Success;
+                };
+            }
+        } Local, Remote;
+        DesktopOptions HostOptions;
+        HostOptions.Control = Ports.Control;
+        HostOptions.Pair = Ports.Pairing;
+        HostOptions.TestInterface = Loopback;
+        HostOptions.TestPattern = true;
+        HostOptions.DefaultClipboardShare = true;
+        DesktopOptions ViewerOptions = HostOptions;
+        ViewerOptions.TestPattern = false;
+        Local.Attach(ViewerOptions);
+        Remote.Attach(HostOptions);
+        std::atomic<int> Completed{0}, Rejected{0};
+        DesktopService Host(Root.Path / "host", "TestHost", HostOptions);
+        DesktopService Viewer(Root.Path / "viewer", "TestViewer", ViewerOptions);
+        Host.Listen(Loopback);
+        Host.LoginAccount("local-test", "test-only-497");
+        Viewer.LoginAccount("local-test", "test-only-497");
+        WaitFor([&]
+            {
+                const auto H = Host.Snapshot();
+                return H.LanListening && H.Account.LanTag && Viewer.Snapshot().Account.LanTag == H.Account.LanTag;
+            }, "loopback fixture not ready", Host);
+        Viewer.ConnectLanAccount(Host.Fingerprint(), {Loopback.Address, Ports.Control}, "TestHost",
+            Compatible, nullptr);
+        WaitFor([&] { return Viewer.Snapshot().Session.ClipboardSync && Host.Snapshot().Session.ClipboardAllowed; },
+            "no shared clipboard", Viewer);
+        const auto Generation = Viewer.Snapshot().Session.Generation;
+        const auto Paste = [&](std::string_view Value)
+        {
+            Local.Copy(Value);
+            Completed = 0;
+            Viewer.ClipboardShortcut(Generation, [&, Value](bool Ready)
+                { Completed = Ready && Remote.Contains(Value) ? 1 : -1; });
+            WaitFor([&] { return Completed.load() != 0; }, "paste timed out", Viewer);
+            if (Completed != 1)
+                throw std::runtime_error("paste preceded clipboard delivery");
+        };
+        Paste("本机到远端\r\nHello");
+        Viewer.ClipboardShortcut(Generation, {});
+        std::this_thread::sleep_for(55ms);
+        Remote.Copy("远端到本机 · café");
+        WaitFor([&] { return Local.Contains("远端到本机 · café"); }, "copy did not reach viewer", Viewer);
+        Paste("本机到远端\r\nHello");
+        Viewer.SyncClipboard(false, Generation);
+        WaitFor([&] { return !Viewer.Snapshot().Session.ClipboardSync; }, "disable failed", Viewer);
+        Local.Copy("local only");
+        Viewer.ClipboardShortcut(Generation, [&](bool Ready) { Rejected = Ready ? -1 : 1; });
+        WaitFor([&] { return Rejected.load() != 0; }, "disabled paste did not complete", Viewer);
+        if (Rejected != 1 || Remote.Contains("local only"))
+            throw std::runtime_error("disabled clipboard shared content");
+        Viewer.Disconnect();
+        WaitFor([&] { return Viewer.Snapshot().Session.Phase == Phase::Disconnected; },
+            "disconnect timed out", Viewer);
+        std::cout << "Two-way clipboard, paste ordering, repeated copy and disabled sync passed\n";
+    }
+
     void RunOfflineAccountAndClipboard()
     {
         media::Initialize({});
@@ -2264,6 +2359,11 @@ try
     int Count = 0;
     auto* RawArgs = CommandLineToArgvW(GetCommandLineW(), &Count);
     const std::unique_ptr<wchar_t*, decltype(&LocalFree)> Args(RawArgs, LocalFree);
+    if (Count == 2 && std::wstring_view(RawArgs[1]) == L"--text-shortcuts")
+    {
+        RunTextShortcuts();
+        return 0;
+    }
     if (Count == 2 && std::wstring_view(RawArgs[1]) == L"--offline-account-clipboard")
     {
         RunOfflineAccountAndClipboard();

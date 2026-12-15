@@ -100,7 +100,8 @@ namespace lr::windows
         Self.InitialFitPending = true;
         Self.ConnectedSince.reset();
         Self.InitialSourceWidth = Self.InitialSourceHeight = 0;
-        if (!CreateWindowExW(0, detail::SessionClass, Name.c_str(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+        if (!CreateWindowExW(0, detail::SessionClass, Name.c_str(),
+                (WS_OVERLAPPEDWINDOW & ~WS_SYSMENU) | WS_CLIPCHILDREN,
                 CW_USEDEFAULT, CW_USEDEFAULT, 1100, 690, nullptr, nullptr, Instance, &Self))
         {
             throw std::runtime_error("cannot create session window");
@@ -231,6 +232,11 @@ namespace lr::windows
             DeleteObject(Self.HeadingFont);
             Self.HeadingFont = nullptr;
         }
+        if (Self.MetricFont)
+        {
+            DeleteObject(Self.MetricFont);
+            Self.MetricFont = nullptr;
+        }
         if (Self.IconFont)
         {
             DeleteObject(Self.IconFont);
@@ -273,11 +279,12 @@ namespace lr::windows
             static_cast<bool>(Self.ScaleOptions) != (Tools.ScreenScaleOptions != nullptr) ||
             (Self.ScaleOptions && Tools.ScreenScaleOptions &&
                 *Self.ScaleOptions != *Tools.ScreenScaleOptions);
+        const bool QualityLimitsChanged =
+            Self.MaxFps != Tools.MaxFps || Self.MaxBitrateMbps != Tools.MaxBitrateMbps;
         const bool PanelChanged = ReadyChanged || TabsChanged || ScreenModesChanged || ScaleChanged ||
             Self.SourceRefresh != Tools.SourceRefresh || Self.SourceSize != NextSourceSize ||
             Self.Quality != Tools.Quality || Self.ConfiguredFps != Tools.ConfiguredFps ||
-            Self.ConfiguredKbps != Tools.ConfiguredKbps || Self.MaxFps != Tools.MaxFps ||
-            Self.MaxBitrateMbps != Tools.MaxBitrateMbps ||
+            Self.ConfiguredKbps != Tools.ConfiguredKbps || QualityLimitsChanged ||
             Self.ClipboardReady != (Tools.ClipboardReady && NextReady) ||
             Self.ClipboardSync != (Tools.ClipboardSync && NextReady) ||
             Self.AudioShared != (Tools.AudioShared && NextReady) || Self.AudioMuted != Tools.AudioMuted ||
@@ -440,7 +447,12 @@ namespace lr::windows
             {
                 Self.PopulateDisplays();
             }
-            const bool Relayout = DisplaysChanged || ScreenModesChanged || ScaleChanged;
+            if (QualityLimitsChanged)
+            {
+                Self.CancelBitrateDrag();
+            }
+            const bool Relayout = TabsChanged || ScreenModesChanged || ScaleChanged ||
+                (QualityLimitsChanged && Self.Page == detail::PanelPage::Presets);
             if (Relayout)
             {
                 Self.LayoutPanel();

@@ -1,0 +1,136 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice">
+  <title>LanRemote · 深海蓝</title>
+  <defs>
+    <linearGradient id="sky" gradientUnits="userSpaceOnUse" x1="95" y1="15" x2="1330" y2="552">
+      <stop offset="0%" stop-color="#072353"/>
+      <stop offset="35%" stop-color="#0a347d"/>
+      <stop offset="61%" stop-color="#1054be"/>
+      <stop offset="84%" stop-color="#0e45a6"/>
+      <stop offset="100%" stop-color="#091f5e"/>
+    </linearGradient>
+    <radialGradient id="haze" gradientUnits="userSpaceOnUse" cx="1080" cy="100" r="680">
+      <stop offset="0%" stop-color="#387eff" stop-opacity="0.92"/>
+      <stop offset="45%" stop-color="#1259ed" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#0a144e" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="lens" gradientUnits="userSpaceOnUse" cx="117" cy="-8" r="526">
+      <stop offset="0%" stop-color="#081433"/>
+      <stop offset="53%" stop-color="#091c45"/>
+      <stop offset="74%" stop-color="#0a2e76"/>
+      <stop offset="88%" stop-color="#0c46af"/>
+      <stop offset="96%" stop-color="#1f64da"/>
+      <stop offset="100%" stop-color="#51b6ff"/>
+    </radialGradient>
+    <radialGradient id="lensLight" gradientUnits="userSpaceOnUse" cx="92" cy="-10" r="560">
+      <stop offset="0%" stop-color="#1425ac" stop-opacity="0"/>
+      <stop offset="62%" stop-color="#1165ca" stop-opacity="0"/>
+      <stop offset="85%" stop-color="#429cff" stop-opacity="0.5"/>
+      <stop offset="96%" stop-color="#8defff"/>
+      <stop offset="100%" stop-color="#d6f3ff"/>
+    </radialGradient>
+    <linearGradient id="distant" gradientUnits="userSpaceOnUse" x1="624" y1="100" x2="816" y2="525">
+      <stop offset="0%" stop-color="#03246d" stop-opacity="0"/>
+      <stop offset="48%" stop-color="#002472" stop-opacity="0.54"/>
+      <stop offset="70%" stop-color="#007ffa" stop-opacity="0.52"/>
+      <stop offset="100%" stop-color="#b6e9ff"/>
+    </linearGradient>
+    <linearGradient id="crest" gradientUnits="userSpaceOnUse" x1="810" y1="217" x2="976" y2="694">
+      <stop offset="0%" stop-color="#70deff"/>
+      <stop offset="6%" stop-color="#2bafff"/>
+      <stop offset="21%" stop-color="#1264ee"/>
+      <stop offset="45%" stop-color="#113ab7"/>
+      <stop offset="71%" stop-color="#0b1e73"/>
+      <stop offset="100%" stop-color="#010b2b"/>
+    </linearGradient>
+    <radialGradient id="shine" gradientUnits="userSpaceOnUse" cx="510" cy="432" r="560">
+      <stop offset="0%" stop-color="#28e7ff" stop-opacity="0.93"/>
+      <stop offset="34%" stop-color="#14aaff" stop-opacity="0.7"/>
+      <stop offset="74%" stop-color="#155aff" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#1f68ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" gradientUnits="userSpaceOnUse" x1="0" y1="738" x2="1450" y2="74">
+      <stop offset="0%" stop-color="#89e8ff"/>
+      <stop offset="25%" stop-color="#beffff"/>
+      <stop offset="53%" stop-color="#80cfff" stop-opacity="0.73"/>
+      <stop offset="83%" stop-color="#80deff"/>
+      <stop offset="100%" stop-color="#2a84ff"/>
+    </linearGradient>
+    <linearGradient id="fold" gradientUnits="userSpaceOnUse" x1="965" y1="175" x2="1050" y2="591">
+      <stop offset="0%" stop-color="#1667f5" stop-opacity="0.04"/>
+      <stop offset="35%" stop-color="#0645f7" stop-opacity="0.64"/>
+      <stop offset="68%" stop-color="#0870ff"/>
+      <stop offset="86%" stop-color="#21a2ff"/>
+      <stop offset="100%" stop-color="#5edfff"/>
+    </linearGradient>
+    <linearGradient id="swell" gradientUnits="userSpaceOnUse" x1="665" y1="248" x2="781" y2="690">
+      <stop offset="0%" stop-color="#82eaff"/>
+      <stop offset="10%" stop-color="#38c4ff"/>
+      <stop offset="24%" stop-color="#047dfc"/>
+      <stop offset="44%" stop-color="#163be0"/>
+      <stop offset="72%" stop-color="#0d1976"/>
+      <stop offset="100%" stop-color="#03072a"/>
+    </linearGradient>
+    <radialGradient id="edgeLight" gradientUnits="userSpaceOnUse" cx="1060" cy="264" r="580">
+      <stop offset="0%" stop-color="#5eeaff" stop-opacity="0.85"/>
+      <stop offset="43%" stop-color="#058dff" stop-opacity="0.64"/>
+      <stop offset="96%" stop-color="#0554fa" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#124afa" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sea" gradientUnits="userSpaceOnUse" x1="754" y1="439" x2="727" y2="924">
+      <stop offset="0%" stop-color="#1b6bed"/>
+      <stop offset="11%" stop-color="#0c48cf"/>
+      <stop offset="27%" stop-color="#102b90"/>
+      <stop offset="53%" stop-color="#08175a"/>
+      <stop offset="78%" stop-color="#070d37"/>
+      <stop offset="100%" stop-color="#02061e"/>
+    </linearGradient>
+    <radialGradient id="tide" gradientUnits="userSpaceOnUse" cx="160" cy="650" r="682">
+      <stop offset="0%" stop-color="#2a34ba"/>
+      <stop offset="32%" stop-color="#1637cb" stop-opacity="0.82"/>
+      <stop offset="78%" stop-color="#0c4cdd" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#1e61ce" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="deep" gradientUnits="userSpaceOnUse" cx="1592" cy="205" r="956">
+      <stop offset="0%" stop-color="#0b2979"/>
+      <stop offset="52%" stop-color="#041144" stop-opacity="0.91"/>
+      <stop offset="75%" stop-color="#080a36" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#081745" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="reflection" gradientUnits="userSpaceOnUse" x1="50" y1="837" x2="1580" y2="253">
+      <stop offset="0%" stop-color="#32a0fe" stop-opacity="0"/>
+      <stop offset="32%" stop-color="#6be2ff" stop-opacity="0.89"/>
+      <stop offset="55%" stop-color="#2da5ff" stop-opacity="0.23"/>
+      <stop offset="74%" stop-color="#389dff" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#074af0" stop-opacity="0.5"/>
+    </linearGradient>
+    <radialGradient id="surf" gradientUnits="userSpaceOnUse" cx="372" cy="428" r="620">
+      <stop offset="0%" stop-color="#54deff" stop-opacity="0.94"/>
+      <stop offset="20%" stop-color="#286bff" stop-opacity="0.8"/>
+      <stop offset="59%" stop-color="#0e64fe" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#286bff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="depth" gradientUnits="userSpaceOnUse" cx="1600" cy="949" r="600">
+      <stop offset="0%" stop-color="#030520"/>
+      <stop offset="70%" stop-color="#081357" stop-opacity="0.62"/>
+      <stop offset="100%" stop-color="#082172" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <path fill="url(#sky)" d="M0 0H1600V900H0Z"/>
+  <path fill="url(#haze)" d="M0 0H1600V900H0Z"/>
+  <path fill="url(#lens)" d="M0 0H624C501 315 286 481 0 563Z"/>
+  <path fill="url(#lensLight)" d="M622 0C501 315 286 477 0 553V566C287 481 505 310 625 0Z"/>
+  <path fill="url(#distant)" d="M0 745C415 525 482 210 1600 0V900H0Z"/>
+  <path fill="url(#crest)" d="M0 799C349 345 1111 66 1600 72V900H0Z"/>
+  <path fill="url(#shine)" d="M0 799C349 345 1111 66 1600 72V900H0Z"/>
+  <path fill="url(#rim)" d="M0 799C349 345 1111 66 1600 72C1110 69 357 351 0 816Z"/>
+  <path fill="url(#fold)" d="M0 861C320 376 1071 340 1600 90V900H0Z"/>
+  <path fill="url(#swell)" d="M0 887C343 294 1088 261 1600 188V900H0Z"/>
+  <path fill="url(#edgeLight)" d="M0 887C343 294 1088 261 1600 188V900H0Z"/>
+  <path fill="url(#rim)" d="M0 887C343 294 1088 261 1600 188C1032 277 351 312 0 897Z"/>
+  <path fill="url(#sea)" d="M0 900C201 526 474 422 778 459C1125 501 1315 324 1600 264V900Z"/>
+  <path fill="url(#tide)" d="M0 900C201 526 474 422 778 459C1125 501 1315 324 1600 264V900Z"/>
+  <path fill="url(#deep)" d="M0 900C201 526 474 422 778 459C1125 501 1315 324 1600 264V900Z"/>
+  <path fill="url(#reflection)" d="M0 900C201 526 474 422 778 459C1125 501 1315 324 1600 264C1309 330 1125 509 778 463C476 421 204 532 0 900Z"/>
+  <path fill="url(#surf)" d="M0 900C201 526 474 422 778 459C1125 501 1315 324 1600 264V900Z"/>
+  <path fill="url(#depth)" d="M677 900C1161 873 1438 668 1600 489V900Z"/>
+</svg>

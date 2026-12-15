@@ -562,29 +562,6 @@ auto WorkspaceBridge::State::ApplySessionPreferences(const workspace::Map& Args)
     }
 }
 
-auto WorkspaceBridge::State::SaveFileLimit(const workspace::Map& Args)
-    -> void
-{
-    const auto Requested = workspace::Integer(Args, "kbps");
-    if (Requested < 0 || (Requested && Requested < 32) ||
-        Requested > static_cast<std::int64_t>(lr::MaxNetworkKbps))
-    {
-        throw std::runtime_error("文件限速应为自动或 32 至 1,000,000 Kbps。");
-    }
-    const auto Next = static_cast<unsigned>(Requested);
-    const auto File = Profile_ / L"file-speed.txt";
-    const auto Temporary = Profile_ / L"file-speed.tmp";
-    std::ofstream Output(Temporary, std::ios::trunc);
-    Output << Next << '\n';
-    Output.close();
-    if (!Output || !MoveFileExW(Temporary.c_str(), File.c_str(), MOVEFILE_REPLACE_EXISTING))
-    {
-        throw std::runtime_error("无法保存文件限速。");
-    }
-    Service_->SetFileLimit(Next);
-    FileLimitKbps_ = Next;
-}
-
 auto WorkspaceBridge::State::SetHostAudio(bool Enabled)
     -> void
 {

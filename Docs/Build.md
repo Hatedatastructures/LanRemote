@@ -7,14 +7,14 @@ Windows 客户端从 `Apps/CrossPlatform` 构建，使用 Flutter 3.50.1 和 Dar
 ~~~powershell
 .\Scripts\Build-FlutterWorkspace.ps1 -FlutterSdk 'C:\SDKs\flutter' -RunChecks -ReleasePackage
 .\Scripts\Build-LanRemote.ps1 -Configuration Release -RunTests
-.\Scripts\Test-FlutterProduct.ps1 -Archive '.\dist\windows\LanRemote-0.6.47-win11-x64.zip'
+.\Scripts\Test-FlutterProduct.ps1 -Archive '.\dist\windows\LanRemote-0.6.52-win11-x64.zip'
 ~~~
 
 `-RunChecks` 运行 Flutter 静态检查和测试。`-ReleasePackage` 输出正式命名的客户端 ZIP、SHA-256 和包内清单。`-DeveloperShell` 使用已加载 MSVC/SDK 的 x64 NMake 环境，应用暂存于 `out/FlutterBundle`。
 
 `Test-FlutterProduct.ps1` 结束时清理解包副本和临时测试配置，保留验收报告和截图。调试时可传 `-KeepWorkFiles`。生成的自建服务测试身份是 `PrepareHubFixture` 的输出。
 
-用 `-Mode Appearance` 在隔离配置中验收 Windows 工作区。固定主窗的验收包括启动位置、按 DPI 计算的 848 × 584 逻辑像素目标尺寸、边缘命中、拒绝改变尺寸与最大化、最小化和托盘恢复。随后检查浅色和深色、画质偏好重启、协助方向、设置分组、设备目录和长备注。受限工作区和放大文字由 Flutter 工作区测试覆盖。
+用 `-Mode Appearance` 在隔离配置中验收 Windows 工作区。主窗口验收包括启动位置、按 DPI 计算的 848 × 584 逻辑像素固定尺寸、两个工具与两个窗口按钮命中、边缘禁止拉伸、标题栏双击与系统命令均不能最大化、最小化和托盘恢复。随后检查浅色和深色、画质偏好重启、协助方向、设置分组、设备目录和长备注。受限工作区和放大文字由 Flutter 工作区测试覆盖。
 
 普通用户的解包界面验收在独立的 `TEST-*` 配置中预置关闭接收，避免便携版首次启动时自动监听。仅验收中继登记和数字配对时，使用 `-Mode Pair -PairingOnly -LoopbackServerArchive <Windows 中继 ZIP>`。此模式通过两个隔离的解包客户端完成配对并核对设备行。需要验收画面时运行完整 `-Mode Pair`。
 
@@ -23,7 +23,7 @@ Windows 客户端从 `Apps/CrossPlatform` 构建，使用 Flutter 3.50.1 和 Dar
 Windows 客户端交付一个 x64 MSI，包含主界面、LanRemoteReceiverService.exe 与 LanRemoteReceiverAgent.exe。Flutter ZIP 用于构建暂存和普通用户回环验收。提供 WiX 5 CLI 以及同版本的 Firewall 和 Util 扩展。Util 可与 Firewall 放在同一目录、从 WiX 扩展缓存读取，或用 `-UtilExtension` 指定。打包会核对 ZIP 内清单并登记服务恢复与同子网防火墙规则。
 
 ~~~powershell
-.\Scripts\Package-WindowsInstaller.ps1 -Archive '.\dist\windows\LanRemote-0.6.47-win11-x64.zip' -Wix 'C:\SDKs\wix\wix.exe' -FirewallExtension 'C:\SDKs\wix\WixToolset.Firewall.wixext.dll'
+.\Scripts\Package-WindowsInstaller.ps1 -Archive '.\dist\windows\LanRemote-0.6.52-win11-x64.zip' -Wix 'C:\SDKs\wix\wix.exe' -FirewallExtension 'C:\SDKs\wix\WixToolset.Firewall.wixext.dll'
 ~~~
 
 安装、升级和卸载先在获授权的独立 Windows 机器验收。卸载由 Windows Installer 停止服务并移除同子网规则。接收设备的信任和配置留在程序目录下的 ReceiverData，供再次安装使用。
@@ -94,7 +94,7 @@ TLS 信令和 WebRTC DTLS 共用应用目录中的 OpenSSL 3.5.9。GStreamer 运
 在交互式 Windows 桌面运行。`Test-FlutterProduct.ps1` 核验包内文件，并可用独立用户数据目录和本机中继启动两个客户端。原生媒体探针随 CMake 测试构建。
 
 ~~~powershell
-$Zip = '.\dist\windows\LanRemote-0.6.47-win11-x64.zip'
+$Zip = '.\dist\windows\LanRemote-0.6.52-win11-x64.zip'
 $Probe = '.\out\windows-x64-nmake\lr_remote_tests.exe'
 .\Scripts\Test-FlutterProduct.ps1 -Archive $Zip
 ~~~
@@ -151,7 +151,7 @@ Windows 原生服务需要 x64 MSVC、OpenSSL 3、Boost 和 Go 1.26。准备好 
 在交互式 Windows 11 桌面使用客户端和中继 ZIP。双客户端测试使用隔离设备身份和用户目录，通过本机中继配对。添加 `-PairingOnly` 可聚焦添加码和配对，完整 `Pair` 模式继续检查串流。网络探针另测服务停止及 UDP 不通，路径换成实际解包的位置。
 
 ~~~powershell
-$ServerZip = '.\dist\server\LanRemote-Server-0.6.7-win-x64.zip'
+$ServerZip = '.\dist\server\LanRemote-Server-0.6.52-win-x64.zip'
 .\Scripts\Test-FlutterProduct.ps1 -Archive $Zip -Mode Pair -LoopbackServerArchive $ServerZip
 .\Scripts\Test-HubRemote.ps1 -ApplicationDirectory .\LanRemote -ServerDirectory .\LanRemote-Server-Windows -DesktopProbe $Probe -EvidenceDirectory .\out\hub-run
 ~~~

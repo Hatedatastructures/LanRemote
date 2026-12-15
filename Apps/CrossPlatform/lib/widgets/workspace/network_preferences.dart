@@ -1,4 +1,3 @@
-import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/services.dart';
@@ -230,11 +229,11 @@ class _NetworkPreferencesState extends State<NetworkPreferences> {
       ].join(' · ');
       if (defaultTargetPlatform == TargetPlatform.windows) {
         return WinUiSettingsRow(
-          IconValue: fluent.FluentIcons.settings,
+          IconValue: WorkspaceSymbols.Settings,
           Title: '网络偏好',
           Description: Summary,
           Trailing: Icon(
-            fluent.FluentIcons.chevron_right,
+            WorkspaceSymbols.ChevronRight,
             size: 11,
             color: FluentTokens.FromContext(Context).InkTertiary,
           ),
@@ -245,7 +244,7 @@ class _NetworkPreferencesState extends State<NetworkPreferences> {
         contentPadding: EdgeInsets.zero,
         title: const Text('网络偏好'),
         subtitle: Text(Summary),
-        trailing: const Icon(Icons.edit_outlined, size: 18),
+        trailing: const Icon(WorkspaceSymbols.Pencil, size: 18),
         onTap: _Edit,
       );
     }

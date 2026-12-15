@@ -1,4 +1,3 @@
-import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/services.dart';
@@ -380,8 +379,8 @@ class _AssistanceControlsState extends State<AssistanceControls> {
             Selected: _HelpOther,
             OnChanged: (Value) => setState(() => _HelpOther = Value),
             Segments: const [
-              (Value: false, Label: '请别人协助', Icon: fluent.FluentIcons.share),
-              (Value: true, Label: '协助别人', Icon: fluent.FluentIcons.remote),
+              (Value: false, Label: '请别人协助', Icon: WorkspaceSymbols.Send),
+              (Value: true, Label: '协助别人', Icon: WorkspaceSymbols.ScreenShare),
             ],
           ),
           const SizedBox(height: 14),
@@ -492,13 +491,13 @@ class _AssistanceControlsState extends State<AssistanceControls> {
                   runSpacing: 8,
                   children: [
                     OutlinedButton.icon(
-                      icon: const Icon(Icons.copy_outlined, size: 17),
+                      icon: const Icon(WorkspaceSymbols.Copy, size: 17),
                       label: const Text('复制设备 ID'),
                       onPressed: () =>
                           Clipboard.setData(ClipboardData(text: Device)),
                     ),
                     FilledButton.tonalIcon(
-                      icon: const Icon(Icons.key_outlined, size: 17),
+                      icon: const Icon(WorkspaceSymbols.KeyRound, size: 17),
                       label: const Text('复制协助密钥'),
                       onPressed: () =>
                           Clipboard.setData(ClipboardData(text: KeyValue)),

@@ -122,9 +122,7 @@ class QualityChoiceTile extends StatelessWidget {
                 width: Selected ? 1.5 : 1,
               );
             }
-            return Windows
-                ? BorderSide(color: T!.CardStroke)
-                : BorderSide.none;
+            return Windows ? BorderSide(color: T!.CardStroke) : BorderSide.none;
           }),
         );
     return Semantics(
@@ -276,13 +274,17 @@ class QualitySizePicker extends StatelessWidget {
       Codec: Codec,
       Codecs: Codecs,
     );
-    Widget Pick(String Value, String Label, String? DetailValue, bool Enabled) =>
-        QualityChoiceTile(
-          Label: Label,
-          Detail: DetailValue,
-          Selected: SelectedSize == Value,
-          Choose: Enabled ? () => OnSelectSize(Value) : null,
-        );
+    Widget Pick(
+      String Value,
+      String Label,
+      String? DetailValue,
+      bool Enabled,
+    ) => QualityChoiceTile(
+      Label: Label,
+      Detail: DetailValue,
+      Selected: SelectedSize == Value,
+      Choose: Enabled ? () => OnSelectSize(Value) : null,
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -342,6 +344,26 @@ class QualitySizePicker extends StatelessWidget {
   }
 }
 
+String? QualityRateLimit(
+  WorkspaceSnapshot View,
+  int Width,
+  int Height,
+  int Fps,
+  bool Software,
+  Set<String> Codecs,
+) {
+  final Pixels = InQualitySizeRange(Width, Height) ? Width * Height : 0;
+  return Software && Fps > 30
+      ? '软件兼容最高 30'
+      : Fps > 60 && View.SourceRefresh > 0 && Fps > View.SourceRefresh
+      ? '远端仅 ${View.SourceRefresh} Hz'
+      : (Pixels == 7680 * 4320 && Fps > 120) || Pixels * Fps > 4278190080
+      ? '超出当前尺寸能力'
+      : Fps > 60 && !CanUseQualityAv1(Codecs, View)
+      ? QualityAv1Requirement(Codecs, View)
+      : null;
+}
+
 class QualityRatePicker extends StatelessWidget {
   const QualityRatePicker({
     super.key,
@@ -366,17 +388,15 @@ class QualityRatePicker extends StatelessWidget {
 
   @override
   Widget build(BuildContext Context) {
-    final Pixels = InQualitySizeRange(Width, Height) ? Width * Height : 0;
     DropdownMenuItem<int> Option(int Fps) {
-      final Reason = Software && Fps > 30
-          ? '软件兼容最高 30'
-          : Fps > 60 && View.SourceRefresh > 0 && Fps > View.SourceRefresh
-          ? '远端仅 ${View.SourceRefresh} Hz'
-          : (Pixels == 7680 * 4320 && Fps > 120) || Pixels * Fps > 4278190080
-          ? '超出当前尺寸能力'
-          : Fps > 60 && !CanUseQualityAv1(Codecs, View)
-          ? QualityAv1Requirement(Codecs, View)
-          : null;
+      final Reason = QualityRateLimit(
+        View,
+        Width,
+        Height,
+        Fps,
+        Software,
+        Codecs,
+      );
       final Detail = Reason ?? (Fps > 60 && Codec == 'h264' ? '需 AV1' : null);
       return DropdownMenuItem(
         value: Fps,
@@ -434,7 +454,8 @@ class QualityDraftSummary extends StatelessWidget {
 
   @override
   Widget build(BuildContext Context) {
-    final NeedsAv1 = Codec == 'h264' && (QualityNeedsAv1(Width, Height) || Fps > 60);
+    final NeedsAv1 =
+        Codec == 'h264' && (QualityNeedsAv1(Width, Height) || Fps > 60);
     final Follow = switch (SelectedSize) {
       'viewport' => (View.ViewerWidth, View.ViewerHeight),
       'source' => (View.SourceWidth, View.SourceHeight),
@@ -477,10 +498,7 @@ class QualityDraftSummary extends StatelessWidget {
               style: Theme.of(Context).textTheme.bodySmall,
             ),
         if (Software && (Width > 1280 || Height > 720 || Fps > 30))
-          TextButton(
-            onPressed: OnExitSoftware,
-            child: const Text('退出软件兼容模式'),
-          ),
+          TextButton(onPressed: OnExitSoftware, child: const Text('退出软件兼容模式')),
         if (Codec != Initial.Codec || ColorValue != Initial.ColorValue)
           const Text('提交后先核对两端能力，再切换画面。'),
       ],
@@ -577,8 +595,7 @@ class QualityAdvancedSection extends StatelessWidget {
             OnChanged: OnNonFixedDimensionsChanged,
           ),
         ],
-        if (Q.HasAdaptSize)
-          _Toggle('自动调整分辨率', AdaptSize, OnAdaptSizeChanged),
+        if (Q.HasAdaptSize) _Toggle('自动调整分辨率', AdaptSize, OnAdaptSizeChanged),
         if (Q.HasAdaptFps)
           _Toggle(
             '自动调整帧率',

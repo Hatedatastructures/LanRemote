@@ -25,6 +25,30 @@ class PhoneHostBeacon(private val context: Context) {
         private const val PROBE_MAGIC = "LRPROBE2"
         private const val BEACON_MAGIC = "LRDISC2"
 
+        // 只读取厂商公开的商品名，不广播用户自定义的蓝牙名称或个人设备名称。
+        // 首次发送时在发现线程读取一次。没有可读属性的机型继续使用品牌和型号。
+        private val marketName: String? by lazy {
+            val keys = when (Build.BRAND.lowercase()) {
+                "oneplus", "oppo", "realme" -> listOf("ro.vendor.oplus.market.name", "ro.oplus.market.name")
+                else -> listOf("ro.product.marketname", "ro.product.vendor.marketname", "ro.product.odm.marketname")
+            }
+            keys.firstNotNullOfOrNull { key ->
+                runCatching {
+                    val process = ProcessBuilder("/system/bin/getprop", key).start()
+                    try {
+                        process.inputStream.bufferedReader(Charsets.UTF_8).use { it.readLine() }?.trim()
+                    } finally {
+                        process.errorStream.close()
+                        process.outputStream.close()
+                        process.destroy()
+                    }
+                }.getOrNull()?.takeIf {
+                    it.isNotBlank() && !it.equals("unknown", true) && !it.equals(Build.MODEL, true) &&
+                        it.none { ch -> ch.isISOControl() } && it.toByteArray(Charsets.UTF_8).size <= 96
+                }
+            }
+        }
+
         fun defaultDeviceName(): String {
             val brand = Build.BRAND?.replaceFirstChar { it.uppercase() } ?: "Android"
             val model = Build.MODEL ?: "Phone"
@@ -145,7 +169,11 @@ class PhoneHostBeacon(private val context: Context) {
         }
         flags.add(if (cfg.daemonReady) "phone_ready=1" else "phone_ready=0")
         sb.append(flags.joinToString(",")).append('\n')
-        return sb.toString().toByteArray(Charsets.UTF_8)
+        // 保持旧版的型号行和标志行不变，扩展行超出发现报文上限时省略。
+        val original = sb.toString().toByteArray(Charsets.UTF_8)
+        val label = marketName ?: return original
+        val extra = "market=$label\n".toByteArray(Charsets.UTF_8)
+        return if (original.size + extra.size <= 512) original + extra else original
     }
 
     private fun sendOnce() {

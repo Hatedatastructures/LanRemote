@@ -226,6 +226,7 @@ namespace lr::windows
         Touch.Reset();
         Captured.reset();
         PressedKeys.reset();
+        PasteKeys.clear();
         if (NotifyPeer && Ready && HadInput && Callbacks.Input)
         {
             Callbacks.Input({InputKind::Release});
@@ -336,19 +337,26 @@ namespace lr::windows
                      detail::ClipboardReadId, detail::ClipboardSyncId, detail::ReportModeId,
                      detail::ReportId, detail::FirstQualityId, detail::FirstQualityId + 1,
                      detail::FirstQualityId + 2, detail::FirstQualityId + 3, detail::FollowRateId,
-                     detail::DisplayOptionsId, detail::QualityOptionsId, detail::FullscreenId,
+                     detail::DisplayOptionsId, detail::FullscreenId,
                      detail::DisconnectId})
             {
                 Add(Control(Id));
             }
-            for (unsigned Id = detail::FirstRateId; Id <= detail::LastQualityId; ++Id)
+            Add(Control(detail::SwitchDisplayId));
+            Add(Control(detail::CustomBitrateId));
+            for (unsigned Index = static_cast<unsigned>(detail::FrameRates.size()); Index > 0; --Index)
+            {
+                Add(Control(detail::FirstRateId + Index - 1));
+            }
+            Add(Control(detail::BitrateSliderId));
+            for (unsigned Id = detail::FirstBitrateId; Id <= detail::LastQualityId; ++Id)
             {
                 Add(Control(Id));
             }
-            Add(Control(detail::BitrateSliderId));
-            for (unsigned Index = 0; Index < detail::ScreenScaleSteps.size(); ++Index)
+            Add(Control(detail::MoreScalesId));
+            for (const auto Id : detail::ScaleIds)
             {
-                Add(Control(detail::FirstScaleId + Index));
+                Add(Control(Id));
             }
         }
         else

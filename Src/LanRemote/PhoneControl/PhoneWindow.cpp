@@ -1,4 +1,5 @@
 #include "PhoneWire.hpp"
+#include "PhoneMirror.hpp"
 
 #include <windows.h>
 #include <windowsx.h>
@@ -37,6 +38,7 @@ namespace lr::phone::detail
         constexpr UINT MsgSyncApps = WM_APP + 12;
         constexpr UINT_PTR TimerInputPassThrough = 1;
         constexpr UINT_PTR TimerFlexResize = 2;
+        constexpr UINT_PTR TimerMirrorResize = 3;
 
         constexpr std::uint16_t AndroidKeyHome = 3;
         constexpr std::uint16_t AndroidKeyBack = 4;
@@ -57,6 +59,7 @@ namespace lr::phone::detail
             FpsMode,
             AudioToggle,
             PowerToggle,
+            DimToggle,
             NavBack,
             NavHome,
             NavRecents,
@@ -542,24 +545,38 @@ namespace lr::phone::detail
             }
             else
             {
-                const std::wstring PowerLabel = Telemetry_.ScreenOff ? L"点亮手机" : L"息屏控制";
-                AddTopRight(PillId::PowerToggle, PowerLabel, 82.0f,
+                const bool Compact = DipW < (Telemetry_.CanDim ? 520.0f : 435.0f);
+                const std::wstring PowerLabel = Telemetry_.ScreenOff ? (Compact ? L"点亮" : L"点亮手机")
+                    : (Compact ? L"息屏" : L"息屏控制");
+                AddTopRight(PillId::PowerToggle, PowerLabel, Compact ? 42.0f : 82.0f,
                     !Telemetry_.ScreenOff, Telemetry_.ScreenOff, Telemetry_.Connected && Telemetry_.CanScreenOff);
+                if (Telemetry_.CanDim)
+                {
+                    const auto DimLabel = Telemetry_.Dim ? (Compact ? L"恢复" : L"恢复亮度")
+                        : (Compact ? L"暗屏" : L"暗屏高刷");
+                    AddTopRight(PillId::DimToggle, DimLabel, Compact ? 42.0f : 78.0f,
+                        Telemetry_.Dim, false, Telemetry_.Connected);
+                }
 
                 AddTopRight(PillId::AudioToggle, AudioLabel, AudioWidth, false, false,
                     Telemetry_.Connected, !Telemetry_.AudioEnabled);
 
-                const std::wstring FpsLabel = std::to_wstring(Telemetry_.TargetFpsSetting) + L" Hz";
-                AddTopRight(PillId::FpsMode, FpsLabel, 58.0f, false, false, Telemetry_.Connected);
+                const bool ShowRate = Compact && Telemetry_.ScreenOff && Telemetry_.PresentFps >= 0;
+                const std::wstring FpsLabel = ShowRate
+                    ? std::to_wstring(static_cast<int>(Telemetry_.PresentFps + 0.5)) + L"帧"
+                    : std::to_wstring(Telemetry_.TargetFpsSetting) + (Compact ? L"" : L" Hz");
+                AddTopRight(PillId::FpsMode, FpsLabel, Compact ? 36.0f : 58.0f, false, false, Telemetry_.Connected);
 
-                if (DipW >= 540.0f)
-                {
-                    const bool HighFpsScale = Telemetry_.MaxDimSetting >= 720;
-                    AddTopRight(PillId::QualityMode, HighFpsScale ? L"2K高帧" : L"原画",
-                        HighFpsScale ? 60.0f : 48.0f, HighFpsScale, false, Telemetry_.Connected);
-                }
+                const bool Automatic = Quality_ == MirrorQuality::Automatic;
+                const bool HighFps = Quality_ == MirrorQuality::HighFps;
+                const auto ReceivedEdge = std::max(Telemetry_.VideoWidth, Telemetry_.VideoHeight);
+                const bool Limited = Telemetry_.MirrorSourceEdge > ReceivedEdge + 7 && !HighFps && !Automatic;
+                const auto QualityLabel = Automatic ? L"自动" :
+                    (HighFps ? (Compact ? L"2K" : L"2K高帧") : (Limited ? L"降载" : L"原画"));
+                AddTopRight(PillId::QualityMode, QualityLabel, Compact ? 40.0f : (HighFps ? 60.0f : 48.0f),
+                    Automatic, false, Telemetry_.Connected);
 
-                AddTopRight(PillId::VirtualToggle, L"虚拟屏", 62.0f, false, false, Telemetry_.Connected);
+                AddTopRight(PillId::VirtualToggle, L"虚拟屏", Compact ? 52.0f : 62.0f, false, false, Telemetry_.Connected);
             }
             TopStatusRightLimit_ = RightX - 6.0f;
 
@@ -632,23 +649,26 @@ namespace lr::phone::detail
             RenderTarget_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(DotX, DotY), 4.0f, 4.0f), Brush_.Get());
 
             const float TextLeft = 32.0f;
-            const float TextRight = std::max(TextLeft + 40.0f, TopStatusRightLimit_);
+            const float TextRight = std::max(TextLeft, TopStatusRightLimit_);
             if (Telemetry_.Connected && Telemetry_.VideoWidth >= 64)
             {
                 std::wstring MainText = Telemetry_.VirtualDisplayActive
                     ? L"独立虚拟屏"
-                    : (Telemetry_.ScreenOff ? L"真息屏" : L"亮屏中");
+                    : (Telemetry_.ScreenOff ? L"真息屏" : (Telemetry_.Dim ? L"暗屏中" : L"亮屏中"));
                 std::wstring Meta;
                 const float AvailW = TextRight - TextLeft;
                 if (AvailW >= 340.0f)
                 {
-                    Meta = (Telemetry_.VirtualDisplayActive ? L" · " : L" · 原生 ")
+                    Meta = std::wstring(L" · ")
                         + std::to_wstring(Telemetry_.VideoWidth) + L"×" +
                         std::to_wstring(Telemetry_.VideoHeight);
                 }
                 if (Telemetry_.Fps >= 0.5)
                 {
-                    Meta += L" · " + std::to_wstring(static_cast<int>(Telemetry_.Fps + 0.5)) + L" fps";
+                    const bool NativePresent = Telemetry_.PresentFps >= 0;
+                    const double Rate = NativePresent ? Telemetry_.PresentFps : Telemetry_.Fps;
+                    Meta += NativePresent ? L" · 呈现 " : L" · 收 ";
+                    Meta += std::to_wstring(static_cast<int>(Rate + 0.5)) + L" fps";
                 }
                 if (AvailW >= 220.0f && Telemetry_.BitrateMbps >= 0.1)
                 {
@@ -656,7 +676,7 @@ namespace lr::phone::detail
                 }
                 if (Telemetry_.RttMs > 0)
                 {
-                    Meta += L" · " + std::to_wstring(Telemetry_.RttMs) + L" ms";
+                    Meta += L" · RTT " + std::to_wstring(Telemetry_.RttMs) + L" ms";
                 }
                 if (Telemetry_.UsbFastPath && AvailW >= 165.0f)
                 {
@@ -801,11 +821,12 @@ namespace lr::phone::detail
                 FlexCustomSize_ = false;
                 LastDispatchedFlexW_ = 0;
                 LastDispatchedFlexH_ = 0;
+                KillTimer(Hwnd, TimerMirrorResize);
                 if (Callbacks_.OnVirtualDisplay)
                 {
                     if (Telemetry_.VirtualDisplayActive)
                     {
-                        Callbacks_.OnVirtualDisplay(0u, 0u, 0u, Telemetry_.TargetFpsSetting, 36000u);
+                        ApplyMirrorQuality(Hwnd, true);
                     }
                     else
                     {
@@ -816,6 +837,12 @@ namespace lr::phone::detail
                 break;
             case PillId::AppLauncher:
                 ToggleAppDrawer(Hwnd);
+                break;
+            case PillId::DimToggle:
+                if (Telemetry_.CanDim && Callbacks_.OnToggleDim)
+                {
+                    Callbacks_.OnToggleDim(!Telemetry_.Dim);
+                }
                 break;
             case PillId::PowerToggle:
                 if (Callbacks_.OnTogglePower) Callbacks_.OnTogglePower(Telemetry_.ScreenOff);
@@ -843,9 +870,9 @@ namespace lr::phone::detail
                 }
                 else if (Callbacks_.OnStreamConfig)
                 {
-                    const std::uint16_t NextMaxDim = (Telemetry_.MaxDimSetting >= 720) ? 0u : 2160u;
-                    Telemetry_.MaxDimSetting = NextMaxDim;
-                    Callbacks_.OnStreamConfig(NextMaxDim, Telemetry_.TargetFpsSetting, 36000u);
+                    Quality_ = Quality_ == MirrorQuality::Automatic ? MirrorQuality::Native :
+                        (Quality_ == MirrorQuality::Native ? MirrorQuality::HighFps : MirrorQuality::Automatic);
+                    ApplyMirrorQuality(Hwnd, false);
                     InvalidateRect(Hwnd, nullptr, FALSE);
                 }
                 break;
@@ -878,7 +905,7 @@ namespace lr::phone::detail
                 }
                 else if (Callbacks_.OnStreamConfig)
                 {
-                    Callbacks_.OnStreamConfig(Telemetry_.MaxDimSetting, NextFps, 36000u);
+                    ApplyMirrorQuality(Hwnd, true);
                 }
                 InvalidateRect(Hwnd, nullptr, FALSE);
                 break;
@@ -974,6 +1001,24 @@ namespace lr::phone::detail
             AllowVirtualAutoFit_ = false;
             Callbacks_.OnResizeVirtualDisplay(TargetW, TargetH, TargetDpi);
             InvalidateRect(Hwnd, nullptr, FALSE);
+        }
+
+        auto ApplyMirrorQuality(HWND Parent, bool Force)
+            -> void
+        {
+            if (!Stage_ || !Callbacks_.OnStreamConfig || !Telemetry_.Connected || IsIconic(Parent))
+            {
+                return;
+            }
+            RECT StageRect{};
+            GetClientRect(Stage_, &StageRect);
+            const auto Edge = static_cast<unsigned>(std::max(StageRect.right, StageRect.bottom));
+            const auto Limit = MirrorLimit(Quality_, Edge, Telemetry_.MirrorSourceEdge, MirrorLimit_);
+            if (Force || Limit != MirrorLimit_)
+            {
+                MirrorLimit_ = Limit;
+                Callbacks_.OnStreamConfig(Limit, Telemetry_.TargetFpsSetting, Limit == 1920 ? 28000u : 36000u);
+            }
         }
 
         auto FitAspectForVideo(HWND Parent, unsigned VideoW, unsigned VideoH)
@@ -1238,6 +1283,14 @@ namespace lr::phone::detail
             }
             case WM_TIMER:
                 if (WParam == TimerInputPassThrough) Self->PassThroughRendererInput();
+                else if (WParam == TimerMirrorResize)
+                {
+                    KillTimer(Hwnd, TimerMirrorResize);
+                    if (!Self->Telemetry_.VirtualDisplayActive && !Self->InSizeMove_)
+                    {
+                        Self->ApplyMirrorQuality(Hwnd, false);
+                    }
+                }
                 else if (WParam == TimerFlexResize)
                 {
                     KillTimer(Hwnd, TimerFlexResize);
@@ -1246,6 +1299,7 @@ namespace lr::phone::detail
                 return 0;
             case WM_ENTERSIZEMOVE:
                 Self->InSizeMove_ = true;
+                KillTimer(Hwnd, TimerMirrorResize);
                 KillTimer(Hwnd, TimerFlexResize);
                 return 0;
             case WM_EXITSIZEMOVE:
@@ -1254,6 +1308,10 @@ namespace lr::phone::detail
                 if (Self->Telemetry_.VirtualDisplayActive && Self->Telemetry_.Connected)
                 {
                     Self->DispatchFlexResize(Hwnd);
+                }
+                else if (Self->Quality_ == MirrorQuality::Automatic && Self->Telemetry_.MirrorSourceEdge)
+                {
+                    SetTimer(Hwnd, TimerMirrorResize, 350, nullptr);
                 }
                 return 0;
             case WM_SIZING:
@@ -1267,7 +1325,7 @@ namespace lr::phone::detail
             {
                 if (auto* Mmi = reinterpret_cast<MINMAXINFO*>(LParam))
                 {
-                    Mmi->ptMinTrackSize.x = Self->ScalePx(300);
+                    Mmi->ptMinTrackSize.x = Self->ScalePx(350);
                     Mmi->ptMinTrackSize.y = Self->ScalePx(320);
                 }
                 return 0;
@@ -1278,6 +1336,11 @@ namespace lr::phone::detail
                     Self->Telemetry_.VirtualDisplayActive && Self->Telemetry_.Connected)
                 {
                     SetTimer(Hwnd, TimerFlexResize, 220, nullptr);
+                }
+                else if (WParam != SIZE_MINIMIZED && !Self->InSizeMove_ && !Self->Telemetry_.VirtualDisplayActive &&
+                    Self->Telemetry_.MirrorSourceEdge && Self->Quality_ == MirrorQuality::Automatic)
+                {
+                    SetTimer(Hwnd, TimerMirrorResize, 350, nullptr);
                 }
                 return 0;
             case WM_ERASEBKGND:
@@ -1345,6 +1408,27 @@ namespace lr::phone::detail
                     std::scoped_lock Lock(Self->StateMtx_);
                     Next = Self->PendingTelemetry_;
                 }
+                if (!Next.MirrorSourceEdge)
+                {
+                    Self->MirrorLimit_ = 0;
+                }
+                if (!Self->Telemetry_.MirrorSourceEdge && Next.MirrorSourceEdge && !Next.VirtualDisplayActive)
+                {
+                    const auto Edge = std::max(Next.VideoWidth, Next.VideoHeight);
+                    if (Edge == 2048 && Next.MirrorSourceEdge > 2160)
+                    {
+                        Self->MirrorLimit_ = 2160;
+                    }
+                    else if ((Edge == 1920 || Edge == 2160) && Next.MirrorSourceEdge > Edge + 7)
+                    {
+                        Self->MirrorLimit_ = static_cast<std::uint16_t>(Edge);
+                    }
+                }
+                if (Next.MirrorSourceEdge && !Next.VirtualDisplayActive &&
+                    (!Self->Telemetry_.MirrorSourceEdge || Self->Telemetry_.VirtualDisplayActive))
+                {
+                    SetTimer(Hwnd, TimerMirrorResize, 350, nullptr);
+                }
                 Self->Telemetry_ = std::move(Next);
                 Self->FitAspectForVideo(Hwnd, Self->Telemetry_.VideoWidth, Self->Telemetry_.VideoHeight);
                 Self->PassThroughRendererInput();
@@ -1390,6 +1474,7 @@ namespace lr::phone::detail
                 return 0;
             case WM_DESTROY:
                 KillTimer(Hwnd, TimerInputPassThrough);
+                KillTimer(Hwnd, TimerMirrorResize);
                 KillTimer(Hwnd, TimerFlexResize);
                 PostQuitMessage(0);
                 return 0;
@@ -1422,6 +1507,8 @@ namespace lr::phone::detail
         PhoneTelemetry Telemetry_;
         std::vector<PhoneAppEntry> PendingApps_;
         std::shared_ptr<PhoneAppDrawer> AppDrawer_;
+        MirrorQuality Quality_ = MirrorQuality::Automatic;
+        std::uint16_t MirrorLimit_ = 0;
         std::uint8_t VirtualPreset_ = 0;
         std::vector<PillItem> Pills_;
         float TopStatusRightLimit_ = 200.0f;

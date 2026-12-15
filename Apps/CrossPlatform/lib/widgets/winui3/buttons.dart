@@ -112,15 +112,17 @@ class WinUiIconButton extends StatelessWidget {
   const WinUiIconButton({
     super.key,
     required this.Label,
-    required this.IconValue,
+    this.IconValue,
+    this.IconBuilder,
     required this.OnPressed,
     this.Outlined = false,
     this.SizeValue = 32,
-    this.IconSize = 14,
-  });
+    this.IconSize = 17,
+  }) : assert((IconValue == null) != (IconBuilder == null));
 
   final String Label;
-  final IconData IconValue;
+  final IconData? IconValue;
+  final Widget Function(Color Ink)? IconBuilder;
   final VoidCallback? OnPressed;
   final bool Outlined;
   final double SizeValue;
@@ -143,6 +145,11 @@ class WinUiIconButton extends StatelessWidget {
           onPressed: OnPressed,
           builder: (Context, States) {
             final Disabled = OnPressed == null;
+            final Ink = Disabled
+                ? T.InkTertiary
+                : States.isHovered || States.isFocused
+                ? T.Accent
+                : T.Ink;
             final Bg = Disabled
                 ? Colors.transparent
                 : States.isPressed
@@ -162,11 +169,9 @@ class WinUiIconButton extends StatelessWidget {
                     : null,
               ),
               child: Center(
-                child: Icon(
-                  IconValue,
-                  size: IconSize,
-                  color: Disabled ? T.InkTertiary : T.Ink,
-                ),
+                child:
+                    IconBuilder?.call(Ink) ??
+                    Icon(IconValue, size: IconSize, color: Ink),
               ),
             );
           },

@@ -2,54 +2,11 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
-import '../../mobile/coloros_icons.dart';
 import '../../os_icons.dart';
+import '../../workspace_icons.dart';
 import 'tokens.dart';
 
-/// 操作系统原生品牌矢量图标（基于 Simple Icons / Font Awesome Brands 标准矢量路径）。
-enum DeviceOsKind {
-  Windows,
-  MacOs,
-  Ubuntu,
-  Debian,
-  ArchLinux,
-  Fedora,
-  Linux,
-  Android,
-  Ios,
-  Mobile,
-  Desktop,
-}
-
-DeviceOsKind DetectDeviceOs(String System) {
-  final Low = System.trim().toLowerCase();
-  if (Low.contains('win')) return DeviceOsKind.Windows;
-  if (Low.contains('mac') || Low.contains('darwin') || Low.contains('osx')) {
-    return DeviceOsKind.MacOs;
-  }
-  if (Low.contains('ubuntu')) return DeviceOsKind.Ubuntu;
-  if (Low.contains('debian')) return DeviceOsKind.Debian;
-  if (Low.contains('arch') || Low.contains('manjaro')) {
-    return DeviceOsKind.ArchLinux;
-  }
-  if (Low.contains('fedora')) return DeviceOsKind.Fedora;
-  if (Low.contains('linux') ||
-      Low.contains('nixos') ||
-      Low.contains('opensuse') ||
-      Low.contains('centos') ||
-      Low.contains('rhel')) {
-    return DeviceOsKind.Linux;
-  }
-  if (Low.contains('android') || Low.contains('harmony')) {
-    return DeviceOsKind.Android;
-  }
-  if (Low.contains('ios') || Low.contains('iphone') || Low.contains('ipad')) {
-    return DeviceOsKind.Ios;
-  }
-  if (Low.contains('mobile')) return DeviceOsKind.Mobile;
-  return DeviceOsKind.Desktop;
-}
-
+/// 已知平台使用对应系统标记，只有未知系统才回退到设备类型图标。
 class OsDeviceIcon extends StatelessWidget {
   const OsDeviceIcon(
     this.System, {
@@ -57,55 +14,162 @@ class OsDeviceIcon extends StatelessWidget {
     this.SizeValue = 18,
     this.ColorOverride,
   });
-
   final String System;
   final double SizeValue;
   final Color? ColorOverride;
 
   @override
   Widget build(BuildContext Context) {
+    final Type = System.trim().toLowerCase();
     final T = FluentTokens.FromContext(Context);
     final Dark = Theme.of(Context).brightness == Brightness.dark;
-    final Kind = DetectDeviceOs(System);
-    final Color Ink =
-        ColorOverride ??
-        switch (Kind) {
-          DeviceOsKind.Windows =>
-            Dark ? const Color(0xFF4CC2FF) : const Color(0xFF0078D4),
-          DeviceOsKind.MacOs || DeviceOsKind.Ios =>
-            Dark ? const Color(0xFFDCE4F0) : const Color(0xFF27303F),
-          DeviceOsKind.Ubuntu ||
-          DeviceOsKind.Debian ||
-          DeviceOsKind.ArchLinux ||
-          DeviceOsKind.Fedora ||
-          DeviceOsKind.Linux =>
-            Dark ? const Color(0xFFDCE4F0) : const Color(0xFF2D3748),
-          DeviceOsKind.Android ||
-          DeviceOsKind.Mobile ||
-          DeviceOsKind.Desktop => T.InkSecondary,
-        };
-    final OsSvgIconData? BrandData = switch (Kind) {
-      DeviceOsKind.Windows => OsBrandIcons.Windows,
-      DeviceOsKind.MacOs || DeviceOsKind.Ios => OsBrandIcons.Apple,
-      DeviceOsKind.Ubuntu => OsBrandIcons.Ubuntu,
-      DeviceOsKind.Debian => OsBrandIcons.Debian,
-      DeviceOsKind.ArchLinux => OsBrandIcons.ArchLinux,
-      DeviceOsKind.Fedora => OsBrandIcons.Fedora,
-      DeviceOsKind.Linux => OsBrandIcons.Linux,
-      DeviceOsKind.Android => OsBrandIcons.Android,
-      DeviceOsKind.Mobile || DeviceOsKind.Desktop => null,
+    final Brand = switch (Type) {
+      _ when Type.contains('android') => OsBrandIcons.Android,
+      _
+          when Type.contains('mac') ||
+              Type.contains('darwin') ||
+              Type.contains('ios') ||
+              Type.contains('iphone') ||
+              Type.contains('ipad') ||
+              Type.contains('apple') =>
+        OsBrandIcons.Apple,
+      _ when Type.startsWith('win') || Type.contains('windows') =>
+        OsBrandIcons.Windows,
+      _ when Type.contains('ubuntu') => OsBrandIcons.Ubuntu,
+      _ when Type.contains('debian') => OsBrandIcons.Debian,
+      _ when Type.contains('fedora') => OsBrandIcons.Fedora,
+      _ when Type.contains('arch linux') || Type.contains('archlinux') =>
+        OsBrandIcons.ArchLinux,
+      _ when Type.contains('linux') => OsBrandIcons.Linux,
+      _ => null,
     };
-    if (BrandData != null) {
-      return OsSvgIcon(Data: BrandData, ColorValue: Ink, SizeValue: SizeValue);
-    }
-    return FluentLineIcon(
-      Kind == DeviceOsKind.Mobile
-          ? FluentLineGlyph.Phone
-          : FluentLineGlyph.MyDevices,
-      SizeValue: SizeValue,
-      ColorValue: Ink,
+    final Ink = switch (Brand) {
+      OsBrandIcons.Windows =>
+        Dark ? const Color(0xff58baff) : const Color(0xff0876da),
+      OsBrandIcons.Android =>
+        Dark ? const Color(0xff63d6a2) : const Color(0xff128358),
+      OsBrandIcons.Ubuntu => const Color(0xffe95420),
+      OsBrandIcons.Debian => const Color(0xffd5275e),
+      OsBrandIcons.Fedora || OsBrandIcons.ArchLinux => T.Accent,
+      _ => ColorOverride ?? T.Ink,
+    };
+    final Mark = Brand == null
+        ? Icon(
+            Type.contains('tablet')
+                ? WorkspaceSymbols.Tablet
+                : Type.contains('mobile') ||
+                      Type.contains('phone') ||
+                      Type.contains('harmony')
+                ? WorkspaceSymbols.Smartphone
+                : WorkspaceSymbols.Laptop,
+            color: Ink,
+            size: SizeValue,
+          )
+        : OsSvgIcon(Data: Brand, ColorValue: Ink, SizeValue: SizeValue);
+    return Type.isEmpty ? Mark : Tooltip(message: System, child: Mark);
+  }
+}
+
+/// 顶栏两枚图标共用 24 DIP 网格，轮廓与系统窗口按钮对齐。
+class WirelessDisplayIcon extends StatelessWidget {
+  const WirelessDisplayIcon({
+    super.key,
+    required this.Ink,
+    this.SizeValue = 22,
+  });
+  final Color Ink;
+  final double SizeValue;
+
+  @override
+  Widget build(BuildContext Context) => CustomPaint(
+    size: Size.square(SizeValue),
+    painter: _ToolbarPainter(Ink, Account: false),
+  );
+}
+
+class AccountAvatar extends StatelessWidget {
+  const AccountAvatar({super.key, required this.User, required this.Ink});
+  final String User;
+  final Color Ink;
+
+  @override
+  Widget build(BuildContext Context) {
+    final T = FluentTokens.FromContext(Context);
+    return SizedBox.square(
+      dimension: 22,
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: CustomPaint(painter: _ToolbarPainter(Ink, Account: true)),
+          ),
+          if (User.trim().isNotEmpty)
+            Positioned(
+              right: 0,
+              bottom: 1,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: T.Accent,
+                  border: Border.all(color: T.MicaBase, width: 1.5),
+                ),
+                child: const SizedBox.square(dimension: 5),
+              ),
+            ),
+        ],
+      ),
     );
   }
+}
+
+class _ToolbarPainter extends CustomPainter {
+  const _ToolbarPainter(this.Ink, {required this.Account});
+  final Color Ink;
+  final bool Account;
+
+  @override
+  void paint(Canvas CanvasValue, Size SizeValue) {
+    CanvasValue.save();
+    CanvasValue.scale(SizeValue.width / 24);
+    final Pen = Paint()
+      ..color = Ink
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..strokeWidth = 1.65;
+    if (Account) {
+      CanvasValue.drawCircle(const Offset(12, 6.8), 4, Pen);
+      final Profile = Path()
+        ..moveTo(6.5, 14)
+        ..lineTo(17.5, 14)
+        ..quadraticBezierTo(20, 14, 19.5, 16.1)
+        ..cubicTo(18.2, 23.3, 5.8, 23.3, 4.5, 16.1)
+        ..quadraticBezierTo(4, 14, 6.5, 14)
+        ..close();
+      CanvasValue.drawPath(Profile, Pen);
+    } else {
+      final Back = Path()
+        ..moveTo(6, 6)
+        ..quadraticBezierTo(6, 3.5, 8.5, 3.5)
+        ..lineTo(19.5, 3.5)
+        ..quadraticBezierTo(22, 3.5, 22, 6)
+        ..lineTo(22, 13)
+        ..quadraticBezierTo(22, 15.5, 19.5, 15.5);
+      CanvasValue.drawPath(Back, Pen);
+      CanvasValue.drawRRect(
+        RRect.fromRectAndRadius(
+          const Rect.fromLTRB(2, 8, 17, 20.5),
+          const Radius.circular(2.5),
+        ),
+        Pen,
+      );
+      CanvasValue.drawLine(const Offset(8, 17.7), const Offset(11, 17.7), Pen);
+    }
+    CanvasValue.restore();
+  }
+
+  @override
+  bool shouldRepaint(_ToolbarPainter Old) =>
+      Old.Ink != Ink || Old.Account != Account;
 }
 
 /// LanRemote 纯矢量蓝 × 浅蓝双菱环互扣品牌徽标（与 SVG / Android VectorDrawable / Windows AppIcon.ico 几何完全一致）。
@@ -204,18 +268,6 @@ class _LanRemoteBrandMarkPainter extends CustomPainter {
   bool shouldRepaint(covariant _LanRemoteBrandMarkPainter Old) => false;
 }
 
-/// 极简单色导航与功能图标（与 Android 端 ColorOsIcon 共享同一套矢量几何语言，零花哨配色）。
-enum FluentLineGlyph {
-  Brand,
-  MyDevices,
-  AllDevices,
-  Receive,
-  Assist,
-  Settings,
-  QrCode,
-  Phone,
-}
-
 class FluentLineIcon extends StatelessWidget {
   const FluentLineIcon(
     this.Glyph, {
@@ -225,161 +277,18 @@ class FluentLineIcon extends StatelessWidget {
     this.Active = false,
   });
 
-  final FluentLineGlyph Glyph;
+  final IconData Glyph;
   final double SizeValue;
   final Color? ColorValue;
   final bool Active;
 
   @override
   Widget build(BuildContext Context) {
-    if (Glyph == FluentLineGlyph.Brand) {
-      return LanRemoteBrandMark(SizeValue: SizeValue);
-    }
     final T = FluentTokens.FromContext(Context);
-    final Ink = ColorValue ?? (Active ? T.Accent : T.InkSecondary);
-    // 与 Android 端（mobile_home.dart）使用完全一致的 ColorOsGlyph：
-    // 我的设备 -> ColorOsGlyph.Devices，远程协助 -> ColorOsGlyph.Assist，设置 -> ColorOsGlyph.Settings
-    final ColorOsGlyph? Shared = switch (Glyph) {
-      FluentLineGlyph.MyDevices => ColorOsGlyph.Devices,
-      FluentLineGlyph.Assist => ColorOsGlyph.Assist,
-      FluentLineGlyph.Settings => ColorOsGlyph.Settings,
-      _ => null,
-    };
-    if (Shared != null) {
-      return ColorOsIcon(
-        Shared,
-        ColorValue: Ink,
-        Size: SizeValue,
-        Filled: Active,
-        StrokeWidth: 1.35,
-      );
-    }
-    return SizedBox.square(
-      dimension: SizeValue,
-      child: CustomPaint(
-        painter: _FluentLineIconPainter(
-          Glyph: Glyph,
-          ColorValue: Ink,
-          Active: Active,
-        ),
-      ),
+    return Icon(
+      Glyph,
+      size: SizeValue,
+      color: ColorValue ?? (Active ? T.Accent : T.InkSecondary),
     );
   }
-}
-
-class _FluentLineIconPainter extends CustomPainter {
-  const _FluentLineIconPainter({
-    required this.Glyph,
-    required this.ColorValue,
-    required this.Active,
-  });
-
-  final FluentLineGlyph Glyph;
-  final Color ColorValue;
-  final bool Active;
-
-  @override
-  void paint(Canvas CanvasValue, Size SizeValue) {
-    CanvasValue.save();
-    CanvasValue.scale(SizeValue.width / 24, SizeValue.height / 24);
-    final Stroke = Paint()
-      ..color = ColorValue
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.45
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round
-      ..isAntiAlias = true;
-    final SoftFill = Paint()
-      ..color = ColorValue.withValues(alpha: Active ? 0.18 : 0.08)
-      ..style = PaintingStyle.fill
-      ..isAntiAlias = true;
-    final Solid = Paint()
-      ..color = ColorValue
-      ..style = PaintingStyle.fill
-      ..isAntiAlias = true;
-
-    switch (Glyph) {
-      case FluentLineGlyph.AllDevices:
-        void Dot(double X, double Y) {
-          final Box = RRect.fromRectAndRadius(
-            Rect.fromLTWH(X, Y, 6.2, 6.2),
-            const Radius.circular(1.8),
-          );
-          if (Active) CanvasValue.drawRRect(Box, SoftFill);
-          CanvasValue.drawRRect(Box, Stroke);
-        }
-        Dot(4.2, 4.2);
-        Dot(13.6, 4.2);
-        Dot(4.2, 13.6);
-        Dot(13.6, 13.6);
-
-      case FluentLineGlyph.Receive:
-        final Box = RRect.fromRectAndRadius(
-          const Rect.fromLTWH(3.5, 4.2, 17.0, 15.6),
-          const Radius.circular(2.8),
-        );
-        if (Active) CanvasValue.drawRRect(Box, SoftFill);
-        CanvasValue.drawRRect(Box, Stroke);
-        final Arrow = Path()
-          ..moveTo(12.0, 8.2)
-          ..lineTo(12.0, 15.4)
-          ..moveTo(8.8, 12.5)
-          ..lineTo(12.0, 15.6)
-          ..lineTo(15.2, 12.5);
-        CanvasValue.drawPath(Arrow, Stroke);
-
-      case FluentLineGlyph.QrCode:
-        void Corner(double X, double Y) => CanvasValue.drawRRect(
-          RRect.fromRectAndRadius(
-            Rect.fromLTWH(X, Y, 6.2, 6.2),
-            const Radius.circular(1.3),
-          ),
-          Stroke,
-        );
-        Corner(3.8, 3.8);
-        Corner(14.0, 3.8);
-        Corner(3.8, 14.0);
-        CanvasValue.drawRRect(
-          RRect.fromRectAndRadius(
-            const Rect.fromLTWH(14.0, 14.0, 2.5, 2.5),
-            const Radius.circular(0.6),
-          ),
-          Solid,
-        );
-        CanvasValue.drawRRect(
-          RRect.fromRectAndRadius(
-            const Rect.fromLTWH(17.7, 17.7, 2.5, 2.5),
-            const Radius.circular(0.6),
-          ),
-          Solid,
-        );
-
-      case FluentLineGlyph.Phone:
-        CanvasValue.drawRRect(
-          RRect.fromRectAndRadius(
-            const Rect.fromLTWH(6.5, 2.8, 11.0, 18.4),
-            const Radius.circular(2.4),
-          ),
-          Stroke,
-        );
-        CanvasValue.drawLine(
-          const Offset(10.5, 18.2),
-          const Offset(13.5, 18.2),
-          Stroke,
-        );
-
-      case FluentLineGlyph.Brand:
-      case FluentLineGlyph.MyDevices:
-      case FluentLineGlyph.Assist:
-      case FluentLineGlyph.Settings:
-        break;
-    }
-    CanvasValue.restore();
-  }
-
-  @override
-  bool shouldRepaint(covariant _FluentLineIconPainter Old) =>
-      Old.Glyph != Glyph ||
-      Old.ColorValue != ColorValue ||
-      Old.Active != Active;
 }

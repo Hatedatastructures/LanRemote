@@ -203,63 +203,64 @@ void main() {
     await Tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('installed receiver keeps saved relay and exposes single receive toggle', (
-    Tester,
-  ) async {
-    final Calls = <MethodCall>[];
-    var Unattended = true;
-    Messenger.setMockMethodCallHandler(Workspace.Channel, (Call) async {
-      if (Call.method == 'snapshot') {
-        return {
-          ...SnapshotValue(),
-          'supportsUnattendedAccess': true,
-          'unattendedAccessEnabled': Unattended,
-          'trustedLanDirectEnabled': Unattended,
-          'hub': {
-            'enabled': true,
-            'online': true,
-            'address': '192.0.2.12',
-            'port': 443,
-            'pin': List.filled(64, '1').join(),
-          },
-        };
-      }
-      if (Call.method == 'unattendedAccess') {
-        Unattended = (Call.arguments as Map)['enabled'] == true;
-      }
-      Calls.add(Call);
-      return null;
-    });
-    Tester.view.physicalSize = const Size(980, 900);
-    Tester.view.devicePixelRatio = 1;
-    addTearDown(Tester.view.resetPhysicalSize);
-    addTearDown(Tester.view.resetDevicePixelRatio);
-    await Tester.pumpWidget(const LanRemoteApp(ReceiverOnly: true));
-    await Tester.pumpAndSettle();
+  testWidgets(
+    'installed receiver keeps saved relay and exposes single receive toggle',
+    (Tester) async {
+      final Calls = <MethodCall>[];
+      var Unattended = true;
+      Messenger.setMockMethodCallHandler(Workspace.Channel, (Call) async {
+        if (Call.method == 'snapshot') {
+          return {
+            ...SnapshotValue(),
+            'supportsUnattendedAccess': true,
+            'unattendedAccessEnabled': Unattended,
+            'trustedLanDirectEnabled': Unattended,
+            'hub': {
+              'enabled': true,
+              'online': true,
+              'address': '192.0.2.12',
+              'port': 443,
+              'pin': List.filled(64, '1').join(),
+            },
+          };
+        }
+        if (Call.method == 'unattendedAccess') {
+          Unattended = (Call.arguments as Map)['enabled'] == true;
+        }
+        Calls.add(Call);
+        return null;
+      });
+      Tester.view.physicalSize = const Size(980, 900);
+      Tester.view.devicePixelRatio = 1;
+      addTearDown(Tester.view.resetPhysicalSize);
+      addTearDown(Tester.view.resetDevicePixelRatio);
+      await Tester.pumpWidget(const LanRemoteApp(ReceiverOnly: true));
+      await Tester.pumpAndSettle();
 
-    expect(find.text('免确认连接'), findsNothing);
-    expect(find.text('允许局域网直连'), findsNothing);
-    expect(find.text('允许控制 Windows 安全桌面'), findsNothing);
-    expect(find.widgetWithText(ListTile, '书房工作站'), findsOneWidget);
-    await Tester.tap(find.widgetWithText(SwitchListTile, '允许远控'));
-    await Tester.pumpAndSettle();
-    expect(Calls.last.method, 'accept');
-    expect((Calls.last.arguments as Map)['enabled'], isTrue);
+      expect(find.text('免确认连接'), findsNothing);
+      expect(find.text('允许局域网直连'), findsNothing);
+      expect(find.text('允许控制 Windows 安全桌面'), findsNothing);
+      expect(find.widgetWithText(ListTile, '书房工作站'), findsOneWidget);
+      await Tester.tap(find.widgetWithText(SwitchListTile, '允许远控'));
+      await Tester.pumpAndSettle();
+      expect(Calls.last.method, 'accept');
+      expect((Calls.last.arguments as Map)['enabled'], isTrue);
 
-    await Tester.tap(find.text('中继设置'));
-    await Tester.pumpAndSettle();
-    expect(find.text('已保存的服务 · 192.0.2.12:443'), findsOneWidget);
-    expect(find.text('服务连接码'), findsNothing);
-    await Tester.tap(find.text('更换中继'));
-    await Tester.pumpAndSettle();
-    expect(find.text('服务连接码'), findsOneWidget);
-    await Tester.tap(find.text('取消').last);
-    await Tester.pumpAndSettle();
-    await Tester.tap(find.text('返回主窗口'));
-    await Tester.pumpAndSettle();
-    expect(Calls.last.method, 'closeInstalledReceiver');
-    await Tester.pumpWidget(const SizedBox.shrink());
-  });
+      await Tester.tap(find.text('中继设置'));
+      await Tester.pumpAndSettle();
+      expect(find.text('已保存的服务 · 192.0.2.12:443'), findsOneWidget);
+      expect(find.text('服务连接码'), findsNothing);
+      await Tester.tap(find.text('更换中继'));
+      await Tester.pumpAndSettle();
+      expect(find.text('服务连接码'), findsOneWidget);
+      await Tester.tap(find.text('取消').last);
+      await Tester.pumpAndSettle();
+      await Tester.tap(find.text('返回主窗口'));
+      await Tester.pumpAndSettle();
+      expect(Calls.last.method, 'closeInstalledReceiver');
+      await Tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets('Linux submits LR1 and omits unsupported actions', (
     Tester,
@@ -345,11 +346,16 @@ void main() {
     expect(find.byType(NavigationBar), findsNothing);
     final Selected = find.byKey(const ValueKey('selected-device-trusted-peer'));
     expect(Selected.hitTestable(), findsOneWidget);
-    expect(find.text('添加设备'), findsOneWidget);
+    expect(find.text('添加设备'), findsNothing);
     expect(find.byTooltip('收起侧栏'), findsNothing);
-    expect(NativeCalls.first.arguments, [44, 46, 0, 0]);
+    expect(NativeCalls.first.arguments, [44, 46, 0, 96]);
     expect(find.byTooltip('最大化'), findsNothing);
     expect(find.byTooltip('还原'), findsNothing);
+    expect(Tester.getCenter(find.byTooltip('最小化')), const Offset(779, 22));
+    expect(Tester.getCenter(find.byTooltip('关闭窗口')), const Offset(825, 22));
+    expect(Tester.getCenter(find.bySemanticsLabel('账号')).dx, 720);
+    expect(Tester.getCenter(find.bySemanticsLabel('无线副屏')).dx, 680);
+    expect(find.bySemanticsLabel('刷新设备'), findsNothing);
     await Tester.tap(find.byTooltip('最小化'));
     expect(NativeCalls.last.method, 'minimize');
     await Tester.tap(find.byTooltip('关闭窗口'));
@@ -371,7 +377,7 @@ void main() {
       44,
       46,
       0,
-      0,
+      96,
     ]);
     expect(find.text('接收已关闭'), findsNothing);
     await Tester.tap(find.byKey(const ValueKey(1)).hitTestable());
@@ -415,10 +421,11 @@ void main() {
     );
     await Tester.tap(find.byKey(const ValueKey('all-devices')));
     await Tester.pumpAndSettle();
-    expect(find.widgetWithText(ListTile, '工作室电脑'), findsOneWidget);
-    await Tester.tap(find.widgetWithText(ListTile, '工作室电脑'));
+    expect(find.byKey(const ValueKey('directory-studio-peer')), findsOneWidget);
+    await Tester.tap(find.byKey(const ValueKey('directory-studio-peer')));
     await Tester.pumpAndSettle();
-    await Tester.tap(find.text('连接桌面').hitTestable());
+    final Cover = find.byKey(const ValueKey('device-cover-action'));
+    await Tester.tapAt(Tester.getTopLeft(Cover) + const Offset(18, 18));
     await Tester.pumpAndSettle();
     expect(Calls.single.method, 'connect');
     expect(Calls.single.arguments, {'id': 'studio-peer'});
@@ -470,7 +477,7 @@ void main() {
     );
     await Tester.tap(find.text('取消'));
     await Tester.pumpAndSettle();
-    final Receive = find.text('管理本机接收').hitTestable();
+    final Receive = find.byKey(const ValueKey(1)).hitTestable();
     expect(Receive, findsOneWidget);
     await Tester.tap(Receive);
     await Tester.pumpAndSettle();
@@ -614,10 +621,37 @@ void main() {
       await Tester.pumpAndSettle();
       expect(find.text('书房工作站'), findsWidgets);
       expect(find.text('卧室备用机'), findsWidgets);
-      await Tester.tap(find.text('已置顶'));
+      await Tester.tap(find.text('置顶'));
       await Tester.pumpAndSettle();
-      expect(find.widgetWithText(ListTile, '书房工作站'), findsOneWidget);
-      expect(find.widgetWithText(ListTile, '卧室备用机'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('directory-trusted-peer')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('directory-offline-peer')),
+        findsNothing,
+      );
+      await Tester.tap(find.text('全部 2'));
+      await Tester.pumpAndSettle();
+      await Tester.enterText(
+        find.byKey(const ValueKey('directory-search')),
+        '192.0.2.33',
+      );
+      await Tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('directory-trusted-peer')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('directory-offline-peer')),
+        findsOneWidget,
+      );
+      await Tester.tap(find.bySemanticsLabel('清空搜索'));
+      await Tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('directory-trusted-peer')),
+        findsOneWidget,
+      );
       expect(Tester.takeException(), isNull);
       await Tester.pumpWidget(const SizedBox.shrink());
     },

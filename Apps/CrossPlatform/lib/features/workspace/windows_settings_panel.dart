@@ -8,13 +8,11 @@ enum _SettingsSection { General, Network, Device }
 class WindowsSettingsPanel extends StatefulWidget {
   const WindowsSettingsPanel({
     super.key,
-    required this.Account,
     required this.General,
     required this.Network,
     required this.Device,
   });
 
-  final Widget? Account;
   final List<Widget> General, Network, Device;
 
   @override
@@ -45,46 +43,30 @@ class _WindowsSettingsPanelState extends State<WindowsSettingsPanel> {
           OnChanged: (Value) => setState(() => _Section = Value),
           Segments: [
             for (final Group in Sections)
-              (Value: Group.Value, Label: Group.Label, Icon: null),
+              (
+                Value: Group.Value,
+                Label: Group.Label,
+                Icon: switch (Group.Value) {
+                  _SettingsSection.General =>
+                    WorkspaceSymbols.SlidersHorizontal,
+                  _SettingsSection.Network => WorkspaceSymbols.Globe,
+                  _SettingsSection.Device => WorkspaceSymbols.Monitor,
+                },
+              ),
           ],
         ),
         const SizedBox(height: 14),
-        AnimatedSwitcher(
-          duration: const Duration(milliseconds: 130),
-          switchInCurve: Curves.easeOutCubic,
-          switchOutCurve: Curves.easeInCubic,
-          layoutBuilder: (Current, Previous) => Stack(
-            alignment: Alignment.topCenter,
-            children: [
-              ...Previous,
-              if (Current != null) Current,
-            ],
-          ),
-          transitionBuilder: (Child, Anim) => FadeTransition(
-            opacity: Anim,
-            child: SlideTransition(
-              position: Tween<Offset>(
-                begin: const Offset(0, 0.015),
-                end: Offset.zero,
-              ).animate(Anim),
-              child: Child,
-            ),
-          ),
-          child: () {
-            final Group = Sections.firstWhere(
-              (Item) => Item.Value == Active,
-              orElse: () => Sections.first,
-            );
-            return Column(
-              key: ValueKey(Group.Value),
+        // 编辑中的网络偏好跟随分组保留，隐藏时不占用其他分组的滚动高度。
+        for (final Group in Sections)
+          Visibility(
+            key: ValueKey(Group.Value),
+            visible: Group.Value == Active,
+            maintainState: Group.Value == _SettingsSection.Network,
+            child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (Group.Value == _SettingsSection.General &&
-                    widget.Account != null) ...[
-                  widget.Account!,
-                  const SizedBox(height: 12),
-                ],
                 WinUiSurface(
+                  Radius: 8,
                   Child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -92,7 +74,7 @@ class _WindowsSettingsPanelState extends State<WindowsSettingsPanel> {
                         if (I > 0)
                           Divider(
                             height: 1,
-                            indent: 18,
+                            indent: 53,
                             endIndent: 18,
                             color: T.DividerStroke,
                           ),
@@ -102,9 +84,8 @@ class _WindowsSettingsPanelState extends State<WindowsSettingsPanel> {
                   ),
                 ),
               ],
-            );
-          }(),
-        ),
+            ),
+          ),
       ],
     );
   }
