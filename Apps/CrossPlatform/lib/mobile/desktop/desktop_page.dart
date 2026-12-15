@@ -29,8 +29,16 @@ import '../lan_link.dart';
 import '../live_island.dart';
 import '../mobile_pairing.dart';
 import '../native_bridges.dart';
+import '../files_page.dart';
+import '../task_center.dart';
+import '../transfer_queue.dart';
 import '../terminals_page.dart';
+import 'performance_hud.dart';
+import 'session_ink.dart';
+import 'session_style.dart';
+import 'session_viewport.dart';
 
+part 'desktop_controls.dart';
 part 'desktop_display_sheet.dart';
 part 'desktop_hud_controls.dart';
 part 'desktop_input_layer.dart';
@@ -40,13 +48,7 @@ part 'desktop_quality_sheets.dart';
 part 'desktop_web_session.dart';
 
 const _CanvasBg = Color(0xFF000000);
-const _DrawerBg = Color(0xEE10151E);
-const _GroupBg = Color(0xFF18202D);
-const _GlassBg = Color(0xCC111620);
-const _Hairline = Color(0x26FFFFFF);
-const _UuBlue = Color(0xFF2474FF);
-const _Green = Color(0xFF22C55E);
-const _Muted = Color(0xFF94A3B8);
+const _UuBlue = Color(0xFF2868BF);
 const _ConditionsChannel = MethodChannel('lanremote/conditions');
 const _ExtendedScancodes = <int>{
   0x5B, // Left Win
@@ -63,28 +65,9 @@ const _ExtendedScancodes = <int>{
   0x51, // PageDown
 };
 
-class _DesktopTelemetry {
-  const _DesktopTelemetry({
-    this.Width = 0,
-    this.Height = 0,
-    this.Fps = 0,
-    this.Low1Fps = 0,
-    this.RttMs = 0,
-    this.DecodeMs = 0,
-    this.Mbps = 0,
-    this.Codec = '',
-    this.Stats = '',
-  });
-  final int Width;
-  final int Height;
-  final int Fps;
-  final int Low1Fps;
-  final double RttMs;
-  final double DecodeMs;
-  final double Mbps;
-  final String Codec;
-  final String Stats;
-}
+double _PanelWidth(Size Window) => Window.width > Window.height
+    ? (Window.width * .40).clamp(324.0, 376.0)
+    : 500;
 
 class _ResolutionPreset {
   const _ResolutionPreset({
@@ -112,6 +95,10 @@ class MobileDesktopPage extends StatefulWidget {
     this.Peer,
     this.Identity, {
     super.key,
+    this.OnConnected,
+    this.Tasks,
+    this.Transfers,
+    this.Capabilities,
     this.ViewOnly = false,
     this.BackdropBytes,
     this.InitialVirtualDisplayReady = false,
@@ -119,7 +106,11 @@ class MobileDesktopPage extends StatefulWidget {
     this.ExtendSecondScreen = false,
   });
 
+  final TaskCenterController? Tasks;
+  final TransferQueueController? Transfers;
+  final int? Capabilities;
   final bool ViewOnly;
+  final VoidCallback? OnConnected;
   final PairedDevice Peer;
   final DeviceIdentity Identity;
   final Uint8List? BackdropBytes;
@@ -134,6 +125,7 @@ class MobileDesktopPage extends StatefulWidget {
 class _MobileDesktopPageState extends State<MobileDesktopPage>
     with WidgetsBindingObserver {
   static int _OrientationToken = 0;
+  int _DisplayOwner = 0;
 
   late final WebViewController _Web;
   DesktopSession? _Active;
@@ -166,18 +158,44 @@ class _MobileDesktopPageState extends State<MobileDesktopPage>
       _Background = false;
   final Completer<void> _WebReady = Completer<void>();
   Timer? _HudIdleTimer;
-  bool _ToolbarExpanded = false;
   bool _HudDimmed = false;
   bool _DockRight = true;
   double _BallYRatio = 0.16;
   late bool _Landscape = widget.AutoLandscape;
   bool _UseTls = false;
   bool _InlineIme = false;
+  bool _Watching = false;
+  bool _Annotating = false;
+  bool _ChangingMode = false;
+  bool _ClipboardEnabled = true;
+  bool _Pip = false;
+  bool _ToolOpen = false;
+  bool _PanelOpen = false;
+  late SessionStyle _Colors;
+
+  int _InputVersion = 0;
+  StreamSubscription<bool>? _PipSub;
+  _ControlGroup _Group = _ControlGroup.Input;
+  bool get _Viewing => widget.ViewOnly || _Watching;
+  bool get _CanInput =>
+      _Ready &&
+      !_Viewing &&
+      !_ChangingMode &&
+      !_Background &&
+      !_Pip &&
+      !_Exiting &&
+      !_ToolOpen;
+  bool get _CanSync => _CanInput && _ClipboardEnabled;
+
   bool _PrivacyBlank = false;
   bool _LockOnDisconnect = false;
   bool _MicMuted = true;
+  bool _MicPending = false;
+  String? _MicIssue;
   bool _HostAudioEnabled = true;
-  bool _ShowPerfHud = true;
+  final _ActivePads = <int>{};
+  bool _ShowPerfHud = false;
+  bool _DetailedHud = false;
   bool _PreferHevc = true;
   bool _PreferHdr10 = false;
   bool _ActiveHdr10 = false;
@@ -205,8 +223,8 @@ class _MobileDesktopPageState extends State<MobileDesktopPage>
     return _MaxScreenFps;
   }
 
-  final ValueNotifier<_DesktopTelemetry> _Telemetry = ValueNotifier(
-    const _DesktopTelemetry(),
+  final ValueNotifier<DesktopTelemetry> _Telemetry = ValueNotifier(
+    const DesktopTelemetry(),
   );
   Uint8List? _BackdropBytes;
   bool _ExtendedDisplayActive = false;
@@ -236,7 +254,7 @@ class _MobileDesktopPageState extends State<MobileDesktopPage>
     int,
     ({Offset Pos, Offset Start, bool Moved, double Scroll, int LastMs})
   >
-      _NativePointers = {};
+  _NativePointers = {};
   final Map<int, ({int Slot, int X12, int Y12, int LastMs})> _NativeTouchSlots =
       {};
   Timer? _NativeTouchKeepalive;
@@ -251,12 +269,13 @@ class _MobileDesktopPageState extends State<MobileDesktopPage>
   final ValueNotifier<({double Scale, Offset Pan})> _NativeTransform =
       ValueNotifier((Scale: 1.0, Pan: Offset.zero));
   final ValueNotifier<({int Current, int Recommended, List<int> Values})>
-      _HostScale = ValueNotifier((Current: 0, Recommended: 0, Values: const []));
+  _HostScale = ValueNotifier((Current: 0, Recommended: 0, Values: const []));
   Timer? _NativeHoldTimer;
   Timer? _Recovery;
   int _Retries = 0, _PressureSamples = 0;
   String _Status = '正在连接…';
   bool _Failed = false;
+  int? _LossSequence;
   int _SessionStartedAtMs = 0;
 
   String get _LiveId => 'session_${widget.Peer.Fingerprint}';
@@ -298,12 +317,10 @@ class _MobileDesktopPageState extends State<MobileDesktopPage>
   }
 
   Future<void> _ApplySessionOrientation({required bool Landscape}) async {
-    ++_OrientationToken;
-    await DisplayModeBridge.SetSessionDisplay(
-      KeepScreenOn: true,
-      Immersive: true,
-    );
-    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    if (!mounted || _Exiting) return;
+    final Token = ++_OrientationToken;
+    _DisplayOwner = Token;
+    // 先发方向请求，避免等待系统栏期间退出或连续翻转后旧请求覆盖新方向。
     await SystemChrome.setPreferredOrientations(
       Landscape
           ? const [
@@ -312,50 +329,44 @@ class _MobileDesktopPageState extends State<MobileDesktopPage>
             ]
           : const [DeviceOrientation.portraitUp],
     );
+    if (!mounted || _Exiting || Token != _OrientationToken) return;
+    await DisplayModeBridge.SetSessionDisplay(
+      KeepScreenOn: true,
+      Immersive: true,
+    );
+    if (!mounted || _Exiting || Token != _OrientationToken) return;
+    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
   }
 
   void _RestoreSystemDisplay() {
-    final Token = ++_OrientationToken;
+    if (_DisplayOwner != _OrientationToken) return;
+    ++_OrientationToken;
     unawaited(
-      DisplayModeBridge.SetSessionDisplay(KeepScreenOn: false, Immersive: false),
+      DisplayModeBridge.SetSessionDisplay(
+        KeepScreenOn: false,
+        Immersive: false,
+      ),
     );
     unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
-    final View = WidgetsBinding.instance.platformDispatcher.views.firstOrNull;
-    final ShortestSide = View == null || View.devicePixelRatio <= 0
-        ? 0.0
-        : (View.physicalSize / View.devicePixelRatio).shortestSide;
-    // 平板（shortestSide >= 600dp）退出远控直接恢复自由旋转，避免强行扭转到竖屏造成抽动。
-    if (ShortestSide >= 600) {
-      unawaited(SystemChrome.setPreferredOrientations(const []));
-      return;
-    }
-    unawaited(
-      SystemChrome.setPreferredOrientations(const [
-        DeviceOrientation.portraitUp,
-      ]),
-    );
-    Timer(const Duration(milliseconds: 500), () {
-      if (_OrientationToken == Token) {
-        unawaited(SystemChrome.setPreferredOrientations(const []));
+    // 直接交还系统，避免横屏手机退出时先被强制切到竖屏。
+    unawaited(SystemChrome.setPreferredOrientations(const []));
+  }
+
+  void _TouchHud() {
+    _HudIdleTimer?.cancel();
+    if (!mounted || _Exiting || _Pip || _ToolOpen || _PanelOpen) return;
+    if (_HudDimmed) setState(() => _HudDimmed = false);
+    _HudIdleTimer = Timer(const Duration(milliseconds: 3600), () {
+      if (mounted && _VideoLive && !_PanelOpen && !_Exiting) {
+        setState(() => _HudDimmed = true);
       }
     });
   }
 
-  void _TouchHud({bool Expand = false}) {
-    _HudIdleTimer?.cancel();
-    if (mounted && (_HudDimmed || (Expand && !_ToolbarExpanded))) {
-      setState(() {
-        _HudDimmed = false;
-        if (Expand) _ToolbarExpanded = true;
-      });
-    }
-    _HudIdleTimer = Timer(const Duration(milliseconds: 3600), () {
-      if (!mounted || !_VideoLive) return;
-      setState(() {
-        _ToolbarExpanded = false;
-        _HudDimmed = true;
-      });
-    });
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _Colors = SessionStyle.of(context);
   }
 
   @override
@@ -366,11 +377,13 @@ class _MobileDesktopPageState extends State<MobileDesktopPage>
     _Status = '正在连接 ${widget.Peer.Name}…';
     _Web = WebViewController();
     unawaited(_ApplySessionOrientation(Landscape: _Landscape));
+    _PipSub = DisplayModeBridge.SessionPipChanges().listen(_OnPipChanged);
     _NetworkSub = NetworkBridge.StreamChanges().listen(_OnNetworkChange);
     _AudioSub = AudioNativeBridge.Events().listen((Event) {
       if (!mounted) return;
       final Muted = Event['muted'] as bool? ?? true;
       final Reason = Event['reason'] as String? ?? '';
+      if (!Muted && !_CanInput) return;
       setState(() => _MicMuted = Muted);
       if (Muted && _UsingNative) {
         NativeDesktopBridge.SetMicEnabled(false);
@@ -380,12 +393,13 @@ class _MobileDesktopPageState extends State<MobileDesktopPage>
       }
     });
     _GamepadSub = GamepadNativeBridge.Events().listen((Event) {
-      if (!mounted || !_Ready || widget.ViewOnly) return;
+      if (!mounted || !_CanInput || _PanelOpen) return;
       final Type = Event['type'] as String?;
       if (Type == 'disconnected') {
         _Report('外接手柄已断开，已自动归零防粘键。');
         if (_UsingNative) {
           final Slot = ((Event['slot'] as num?)?.toInt() ?? 0).clamp(0, 3);
+          _ActivePads.remove(Slot);
           for (int Ch = 0; Ch <= 6; Ch++) {
             _SendNativeInput(11, (Slot << 8) | Ch, 0);
           }
@@ -394,6 +408,7 @@ class _MobileDesktopPageState extends State<MobileDesktopPage>
       }
       if (Type == 'input' && _UsingNative) {
         final Slot = ((Event['slot'] as num?)?.toInt() ?? 0).clamp(0, 3);
+        _ActivePads.add(Slot);
         final Channel = ((Event['channel'] as num?)?.toInt() ?? 0).clamp(0, 6);
         final Val = ((Event['value'] as num?)?.toInt() ?? 0) & 0xFFFF;
         _SendNativeInput(11, (Slot << 8) | Channel, Val);
@@ -409,6 +424,7 @@ class _MobileDesktopPageState extends State<MobileDesktopPage>
 
   void _ExitPage() {
     if (_Exiting) return;
+    _ReleaseNativeInput();
     _Exiting = true;
     _HudIdleTimer?.cancel();
     LiveIslandController.Instance.Remove(_LiveId);
@@ -417,7 +433,7 @@ class _MobileDesktopPageState extends State<MobileDesktopPage>
   }
 
   void _OnNetworkChange(String Kind) {
-    if (!mounted || Kind == _Network) return;
+    if (!mounted || _Exiting || Kind == _Network) return;
     final Previous = _Network;
     _Network = Kind;
     if (Kind == 'offline') {
@@ -485,6 +501,8 @@ class _MobileDesktopPageState extends State<MobileDesktopPage>
       'preferHevc': _PreferHevc,
       'hostAudio': _HostAudioEnabled,
       'showPerfHud': _ShowPerfHud,
+      'detailedHud': _DetailedHud,
+      'syncClipboard': _ClipboardEnabled,
     };
     try {
       await _Store.UpdateMap(
@@ -509,17 +527,27 @@ class _MobileDesktopPageState extends State<MobileDesktopPage>
 
   Future<void> _ToggleOrientation() async {
     HapticCue.ModifierLock();
+    if (!mounted || _Exiting) return;
+    _ReleaseNativeInput();
+    if (!_UsingNative && _WebMounted)
+      unawaited(_Web.runJavaScript('ReleaseInput()').catchError((Object _) {}));
+    FocusManager.instance.primaryFocus?.unfocus();
     final Next = !_Landscape;
-    setState(() => _Landscape = Next);
+    setState(() {
+      _Landscape = Next;
+      _InlineIme = false;
+    });
     await _ApplySessionOrientation(Landscape: Next);
-    _TouchHud();
+    if (mounted && !_Exiting) _TouchHud();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState State) {
     if (State == AppLifecycleState.paused) {
-      _Background = true;
+      // Android 的可见画中画处于 inactive，真正不可见时仍须暂停。
+      _Pip = false;
       _Pause('已释放输入，桌面已暂停。');
+      _Background = true;
     } else if (State == AppLifecycleState.resumed && _Background) {
       _Background = false;
       _Retries = 0;
@@ -529,14 +557,21 @@ class _MobileDesktopPageState extends State<MobileDesktopPage>
   }
 
   Future<void> _ToggleMic() async {
+    if (!_CanInput) return;
+    final Version = _InputVersion;
     final WantEnable = _MicMuted;
     if (WantEnable) {
       final Granted = await AudioNativeBridge.RequestMicPermission();
+      if (!mounted || !_CanInput || Version != _InputVersion) return;
       if (!Granted) {
-        if (mounted) _Report('未授予麦克风权限。');
+        _MicIssue = '未授予麦克风权限';
         return;
       }
       final Next = await AudioNativeBridge.SetMicMuted(false);
+      if (!mounted || !_CanInput || Version != _InputVersion) {
+        await AudioNativeBridge.SetMicMuted(true);
+        return;
+      }
       if (_UsingNative) {
         NativeDesktopBridge.SetMicEnabled(!Next.Muted);
       }
@@ -548,16 +583,6 @@ class _MobileDesktopPageState extends State<MobileDesktopPage>
       final Next = await AudioNativeBridge.SetMicMuted(true);
       if (mounted) setState(() => _MicMuted = Next.Muted);
     }
-  }
-
-  void _SwitchToPureTerminal() {
-    _RestoreSystemDisplay();
-    Navigator.pushReplacement(
-      context,
-      MaterialPageRoute(
-        builder: (_) => TerminalsPage(widget.Peer, widget.Identity),
-      ),
-    );
   }
 
   void _ReconnectAfterPause(String Message) {
@@ -575,6 +600,7 @@ class _MobileDesktopPageState extends State<MobileDesktopPage>
     LiveIslandController.Instance.Remove(_LiveId);
     WidgetsBinding.instance.removeObserver(this);
     _RestoreSystemDisplay();
+    unawaited(_PipSub?.cancel());
     unawaited(_NetworkSub?.cancel());
     unawaited(_AudioSub?.cancel());
     unawaited(_GamepadSub?.cancel());
@@ -582,9 +608,9 @@ class _MobileDesktopPageState extends State<MobileDesktopPage>
     unawaited(NativeDesktopBridge.Stop());
     if (_WebMounted && _Loaded) {
       unawaited(
-        _Web
-            .runJavaScript('ExitGame(); ReleaseInput(); EndDesktop()')
-            .catchError((Object _) {}),
+        _Web.runJavaScript(
+          'ExitGame(); ReleaseInput(); EndDesktop()',
+        ).catchError((Object _) {}),
       );
       unawaited(
         _Web.removeJavaScriptChannel('DesktopUi').catchError((Object _) {}),
@@ -608,62 +634,81 @@ class _MobileDesktopPageState extends State<MobileDesktopPage>
   }
 
   @override
-  Widget build(BuildContext Context) {
-    final Connected = _VideoLive && _Active != null;
+  Widget build(BuildContext Context) => Platform.isAndroid
+      ? SessionViewport(
+          Landscape: _Landscape,
+          Child: Builder(builder: _BuildSession),
+        )
+      : _BuildSession(Context);
+
+  Widget _BuildSession(BuildContext Context) {
+    final Connected = _VideoLive && _Active != null && !_Exiting;
+    final Screen = MediaQuery.sizeOf(Context);
+    final Safe = MediaQuery.paddingOf(Context);
+    final BesidePanel = _PanelOpen && Screen.width > Screen.height;
+    final Inset = BesidePanel || _DetailedHud ? 12.0 : 62.0;
+    final PanelEdge = BesidePanel
+        ? math.min(
+            Screen.width - Safe.horizontal - 48,
+            _PanelWidth(Screen) + (Screen.height >= 460 ? 32 : 20),
+          )
+        : 62.0;
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.light,
-      child: Theme(
-        data: ThemeData(
-          useMaterial3: true,
-          brightness: Brightness.dark,
-          colorScheme: ColorScheme.fromSeed(
-            seedColor: _UuBlue,
-            brightness: Brightness.dark,
-          ),
-        ),
-        child: PopScope(
-          canPop: _Exiting,
-          onPopInvokedWithResult: (DidPop, _) {
-            if (DidPop) return;
-            if (_InlineIme) {
-              setState(() => _InlineIme = false);
-              return;
-            }
-            if (_ToolbarExpanded) {
-              setState(() => _ToolbarExpanded = false);
-              return;
-            }
-            _ExitPage();
-          },
-          child: Scaffold(
-            backgroundColor: _CanvasBg,
-            resizeToAvoidBottomInset: true,
-            body: Stack(
-              fit: StackFit.expand,
-              children: [
-                // 底层 100% 边到边全屏桌面画布：Android 局域网优先原生零拷贝 MediaCodec Texture，中继/非 Android 自动回退 WebView WebRTC
-                if (!_Exiting && _UsingNative && _NativeTextureId != null)
-                  Positioned.fill(
-                    child: _BuildNativeVideoSurface(Context),
-                  )
-                else if (_WebMounted && !_Exiting)
-                  Positioned.fill(
-                    child: WebViewWidget(controller: _Web),
+      child: PopScope(
+        canPop: _Exiting,
+        onPopInvokedWithResult: (DidPop, _) {
+          if (DidPop) return;
+          if (_Annotating) {
+            setState(() => _Annotating = false);
+            return;
+          }
+          if (_InlineIme) {
+            _HideKeyboard();
+            return;
+          }
+          _ExitPage();
+        },
+        child: Scaffold(
+          backgroundColor: _CanvasBg,
+          resizeToAvoidBottomInset: true,
+          body: Stack(
+            fit: StackFit.expand,
+            children: [
+              // 底层 100% 边到边全屏桌面画布：Android 局域网优先原生零拷贝 MediaCodec Texture，中继/非 Android 自动回退 WebView WebRTC
+              if (!_Exiting && _UsingNative && _NativeTextureId != null)
+                Positioned.fill(child: _BuildNativeVideoSurface(Context))
+              else if (_WebMounted && !_Exiting)
+                Positioned.fill(child: WebViewWidget(controller: _Web)),
+
+              // 全屏毛玻璃壁纸过渡层（首帧抵达后 240ms 平滑淡出）
+              _BuildConnectingBackdrop(Connected: Connected),
+
+              // 画面就绪后显示边缘可拖拽磁吸悬浮球
+              if (Connected && !_Pip && !_PanelOpen && _Viewing && !_Annotating)
+                _ViewingBadge(Context),
+              if (Connected && !_Pip && !_PanelOpen && !_Annotating)
+                _BuildFloatingHud(Context),
+              if (Connected && !_Pip && _Viewing && _Annotating)
+                SessionInk(
+                  key: ValueKey(MediaQuery.sizeOf(Context)),
+                  OnClose: () => setState(() => _Annotating = false),
+                ),
+
+              // 底部快捷组合键 + 中文/英文文字输入条（按需弹出）
+              if (_InlineIme && _CanInput) _BuildInlineImeBar(Context),
+              if (Connected && !_Pip && _ShowPerfHud)
+                Positioned(
+                  left: Safe.left + Inset,
+                  right: Safe.right + PanelEdge,
+                  top: Safe.top + 8,
+                  child: PerformanceHud(
+                    Detailed: _DetailedHud,
+                    Source: _Telemetry,
+                    StartedAtMs: _SessionStartedAtMs,
                   ),
-
-                // 全屏毛玻璃壁纸过渡层（首帧抵达后 240ms 平滑淡出）
-                _BuildConnectingBackdrop(Connected: Connected),
-
-                // 画面就绪后显示顶部实时性能与连接延迟浮窗（零重建，点击可打开控制面板）
-                if (Connected && _ShowPerfHud) _BuildPerfHud(Context),
-
-                // 画面就绪后显示边缘可拖拽磁吸悬浮球
-                if (Connected) _BuildFloatingHud(Context),
-
-                // 底部快捷组合键 + 中文/英文文字输入条（按需弹出）
-                if (_InlineIme) _BuildInlineImeBar(),
-              ],
-            ),
+                ),
+            ],
           ),
         ),
       ),

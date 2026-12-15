@@ -49,6 +49,10 @@ class _LiquidGlassTabBarState extends State<LiquidGlassTabBar>
   }
 
   void _SpringTo(double Target, [double Velocity = 0.0]) {
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _Pos.value = Target;
+      return;
+    }
     final Sim = SpringSimulation(
       FluidSprings.LiquidPill,
       _Pos.value,
@@ -73,20 +77,20 @@ class _LiquidGlassTabBarState extends State<LiquidGlassTabBar>
     final BottomInset = MediaQuery.paddingOf(Context).bottom;
     final ScreenWidth = MediaQuery.sizeOf(Context).width;
     final CompactCapsule = ScreenWidth >= 520;
+    final Tablet =
+        ScreenWidth >= 600 && MediaQuery.sizeOf(Context).height >= 460;
     final Count = widget.Items.length;
 
     final Bar = ClipRRect(
       borderRadius: BorderRadius.circular(31),
       child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+        filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
         child: Container(
           height: 62,
           padding: const EdgeInsets.all(4),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(31),
-            color: Dark
-                ? const Color(0xE8161C28)
-                : const Color(0xF0FFFFFF),
+            color: Dark ? const Color(0xE8161C28) : const Color(0xF0FFFFFF),
             border: Border.all(
               color: Dark
                   ? Colors.white.withValues(alpha: 0.11)
@@ -195,8 +199,10 @@ class _LiquidGlassTabBarState extends State<LiquidGlassTabBar>
                                 Expanded(
                                   child: LiquidGlassTabSlot(
                                     Item: widget.Items[I],
-                                    ActiveFraction: (1.0 - (P - I).abs())
-                                        .clamp(0.0, 1.0),
+                                    ActiveFraction: (1.0 - (P - I).abs()).clamp(
+                                      0.0,
+                                      1.0,
+                                    ),
                                     Pressed: _PressedIndex == I,
                                     Accent: Accent,
                                     Muted: Muted,
@@ -240,7 +246,7 @@ class _LiquidGlassTabBarState extends State<LiquidGlassTabBar>
               alignment: Alignment.bottomCenter,
               heightFactor: 1.0,
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 344),
+                constraints: BoxConstraints(maxWidth: Tablet ? 440 : 344),
                 child: Bar,
               ),
             )
@@ -287,7 +293,9 @@ class LiquidGlassTabSlot extends StatelessWidget {
         onTap: OnTap,
         child: AnimatedScale(
           scale: Pressed ? 0.91 : 1.0,
-          duration: const Duration(milliseconds: 110),
+          duration: MediaQuery.disableAnimationsOf(Context)
+              ? Duration.zero
+              : const Duration(milliseconds: 110),
           curve: Curves.easeOut,
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,

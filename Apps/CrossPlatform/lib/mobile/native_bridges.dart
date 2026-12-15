@@ -10,7 +10,10 @@ final class HapticCue {
   static bool Enabled = true;
   static const _Channel = MethodChannel('lanremote/haptics');
 
-  static Future<void> _Play(String Kind, Future<void> Function() Fallback) async {
+  static Future<void> _Play(
+    String Kind,
+    Future<void> Function() Fallback,
+  ) async {
     if (!Enabled) return;
     if (Platform.isAndroid) {
       try {
@@ -28,7 +31,8 @@ final class HapticCue {
   static Future<void> Tap() => _Play('tap', HapticFeedback.selectionClick);
 
   /// 磁吸档位感（底栏划过、分段器切换）
-  static Future<void> Detent() => _Play('detent', HapticFeedback.selectionClick);
+  static Future<void> Detent() =>
+      _Play('detent', HapticFeedback.selectionClick);
 
   /// 开关拨动（开启与关闭具备不同上升/回落质感）
   static Future<void> Toggle(bool On) => _Play(
@@ -46,12 +50,36 @@ final class HapticCue {
   static Future<void> ModifierLock() => Detent();
 
   /// 克制沉稳双轻顿（拒绝、输错、空输入）
-  static Future<void> ErrorReject() => _Play('reject', HapticFeedback.mediumImpact);
+  static Future<void> ErrorReject() =>
+      _Play('reject', HapticFeedback.mediumImpact);
 }
 
 /// 远控会话屏幕常亮与挖孔全面屏沉浸控制桥接。
 final class DisplayModeBridge {
   static const _Channel = MethodChannel('lanremote/display');
+
+  static final _PipEvents = StreamController<bool>.broadcast();
+
+  static Stream<bool> SessionPipChanges() {
+    if (!Platform.isAndroid) return const Stream<bool>.empty();
+    _Channel.setMethodCallHandler((Call) async {
+      if (Call.method == 'sessionPipChanged' && Call.arguments is bool) {
+        _PipEvents.add(Call.arguments as bool);
+      }
+    });
+    return _PipEvents.stream;
+  }
+
+  static Future<bool> EnterSessionPip() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _Channel.invokeMethod<bool>('enterSessionPip') ?? false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
 
   static Future<void> SetSessionDisplay({
     required bool KeepScreenOn,
@@ -91,10 +119,12 @@ final class NativeDesktopBridge {
   static Stream<Map<String, dynamic>> Events() {
     if (!Platform.isAndroid) return const Stream<Map<String, dynamic>>.empty();
     try {
-      return _Events.receiveBroadcastStream().map((Event) {
-        if (Event is Map) return Map<String, dynamic>.from(Event);
-        return const <String, dynamic>{};
-      }).handleError((Object _) {});
+      return _Events.receiveBroadcastStream()
+          .map((Event) {
+            if (Event is Map) return Map<String, dynamic>.from(Event);
+            return const <String, dynamic>{};
+          })
+          .handleError((Object _) {});
     } catch (_) {
       return const Stream<Map<String, dynamic>>.empty();
     }
@@ -140,18 +170,18 @@ final class NativeDesktopBridge {
   static void SendInput(Uint8List Packet) {
     if (!Platform.isAndroid || Packet.length != 5) return;
     unawaited(
-      _Channel
-          .invokeMethod<bool>('sendInput', {'packet': Packet})
-          .catchError((Object _) => false),
+      _Channel.invokeMethod<bool>('sendInput', {
+        'packet': Packet,
+      }).catchError((Object _) => false),
     );
   }
 
   static void SetBitrate(int Kbps) {
     if (!Platform.isAndroid || Kbps <= 0) return;
     unawaited(
-      _Channel
-          .invokeMethod<bool>('setBitrate', {'kbps': Kbps})
-          .catchError((Object _) => false),
+      _Channel.invokeMethod<bool>('setBitrate', {
+        'kbps': Kbps,
+      }).catchError((Object _) => false),
     );
   }
 
@@ -161,42 +191,38 @@ final class NativeDesktopBridge {
   }) {
     if (!Platform.isAndroid) return;
     unawaited(
-      _Channel
-          .invokeMethod<bool>('setStreamPerformance', {
-            'fullFps': FullFps,
-            'fullBitrate': FullBitrate,
-          })
-          .catchError((Object _) => false),
+      _Channel.invokeMethod<bool>('setStreamPerformance', {
+        'fullFps': FullFps,
+        'fullBitrate': FullBitrate,
+      }).catchError((Object _) => false),
     );
   }
 
   static void SetAudioEnabled(bool Enabled) {
     if (!Platform.isAndroid) return;
     unawaited(
-      _Channel
-          .invokeMethod<bool>('setAudioEnabled', {'enabled': Enabled})
-          .catchError((Object _) => false),
+      _Channel.invokeMethod<bool>('setAudioEnabled', {
+        'enabled': Enabled,
+      }).catchError((Object _) => false),
     );
   }
 
   static void SetMicEnabled(bool Enabled) {
     if (!Platform.isAndroid) return;
     unawaited(
-      _Channel
-          .invokeMethod<bool>('setMicEnabled', {'enabled': Enabled})
-          .catchError((Object _) => false),
+      _Channel.invokeMethod<bool>('setMicEnabled', {
+        'enabled': Enabled,
+      }).catchError((Object _) => false),
     );
   }
 
   static void SetGyroAim(bool Enabled, {double Sensitivity = 1.0}) {
     if (!Platform.isAndroid) return;
     unawaited(
-      _Channel
-          .invokeMethod<bool>('setGyroAim', {
-            'enabled': Enabled,
-            'sensitivity': Sensitivity,
-          })
-          .catchError((Object _) => false),
+      _Channel.invokeMethod<bool>('setGyroAim', {
+        'enabled': Enabled,
+        'sensitivity': Sensitivity,
+      }).catchError((Object _) => false),
     );
   }
 
@@ -217,12 +243,14 @@ final class NetworkBridge {
 
   static Stream<String> StreamChanges() {
     try {
-      return _Events.receiveBroadcastStream().map((Event) {
-        if (Event is Map && Event['network'] is String) {
-          return Event['network'] as String;
-        }
-        return 'unknown';
-      }).handleError((Object _) {});
+      return _Events.receiveBroadcastStream()
+          .map((Event) {
+            if (Event is Map && Event['network'] is String) {
+              return Event['network'] as String;
+            }
+            return 'unknown';
+          })
+          .handleError((Object _) {});
     } catch (_) {
       return const Stream<String>.empty();
     }
@@ -247,6 +275,7 @@ class LiveActivityCapabilities {
 /// 通知与实时活动（Android 13+ 通知权限、Android 16 实况灵动岛、跨应用悬浮胶囊、iOS 降级）封装。
 final class TaskNotificationBridge {
   static const _Channel = MethodChannel('lanremote/notifications');
+  static String? _PendingTask;
   static void Function(String Link)? _DeepLinkHandler;
   static void Function(String Action, String Id)? _LiveActionHandler;
   static bool _HandlerBound = false;
@@ -259,7 +288,14 @@ final class TaskNotificationBridge {
       if (Call.method == 'openTaskLink' &&
           Args is Map &&
           Args['link'] is String) {
-        _DeepLinkHandler?.call(Args['link'] as String);
+        final Link = Args['link'] as String;
+        final Handler = _DeepLinkHandler;
+        if (Handler == null) {
+          _PendingTask = Link;
+        } else {
+          Handler(Link);
+        }
+        return true;
       } else if (Call.method == 'liveAction' &&
           Args is Map &&
           Args['action'] is String) {
@@ -273,11 +309,14 @@ final class TaskNotificationBridge {
 
   static void RegisterDeepLinkHandler(void Function(String Link) OnLink) {
     _DeepLinkHandler = OnLink;
+    final Pending = _PendingTask;
+    _PendingTask = null;
+    if (Pending != null) OnLink(Pending);
     _EnsureBound();
   }
 
   static void UnregisterDeepLinkHandler(void Function(String Link) OnLink) {
-    if (identical(_DeepLinkHandler, OnLink)) {
+    if (_DeepLinkHandler == OnLink) {
       _DeepLinkHandler = null;
     }
   }
@@ -469,7 +508,8 @@ final class AudioNativeBridge {
   static const _Method = MethodChannel('lanremote/audio');
   static const _Events = EventChannel('lanremote/audio_events');
 
-  static Future<({bool Muted, bool HasPermission, String Reason})> Status() async {
+  static Future<({bool Muted, bool HasPermission, String Reason})>
+  Status() async {
     try {
       final Raw = await _Method.invokeMethod<Map<dynamic, dynamic>>('status');
       return (
@@ -547,7 +587,11 @@ final class WakeOnLanSender {
     return Packet;
   }
 
-  static Future<bool> Send(String MacText, {String BroadcastIp = '255.255.255.255', int Port = 9}) async {
+  static Future<bool> Send(
+    String MacText, {
+    String BroadcastIp = '255.255.255.255',
+    int Port = 9,
+  }) async {
     final Mac = ParseMac(MacText);
     if (Mac == null) return false;
     final Packet = BuildMagicPacket(Mac);

@@ -12,7 +12,7 @@ internal class DesktopTelemetryTracker {
     private val DecodedCount = AtomicLong(0)
     private val DroppedCount = AtomicLong(0)
     private val ReceivedBytes = AtomicLong(0)
-    private val EnqueueNs = ConcurrentHashMap<Long, Long>()
+    private val EnqueueNs = ConcurrentHashMap<Long, Pair<Long, Long>>()
 
     @Volatile
     private var SmoothedRttMs: Double = 0.0
@@ -32,31 +32,88 @@ internal class DesktopTelemetryTracker {
     private var BurstArrived = false
     private var BurstJustStarted = false
 
-    fun RecordReceivedBytes(Bytes: Long) {
-        ReceivedBytes.addAndGet(Bytes)
+    private var Path: String? = null
+    private var RttNs = 0L
+    private var LossNs = 0L
+    private var LossSequence = 0L
+    private var Expected = 0
+    private var Missing = 0
+    private var Recovered = 0
+    private var ProcessingMs = 0.0
+    private var LastRate: Double? = null
+    private var RateStart = 0L
+    private var RateBytes = 0L
+    private val Presentations = LongArray(512)
+    private var Presented = 0
+    private var PathStart = 0L
+
+    @Synchronized
+    fun RecordVideo(NewPath: String, Bytes: Int) {
+        if (Path != NewPath) {
+            Path = NewPath
+            RttNs = 0
+            SmoothedRttMs = 0.0
+            LossNs = 0
+            LastRate = null
+            PathStart = System.nanoTime()
+            RateStart = PathStart
+            RateBytes = ReceivedBytes.get()
+            WindowBytesStart = RateBytes
+            WindowStartNs = PathStart
+            Presented = 0
+            Presentations.fill(0)
+            PrevRenderNs = 0
+            RecentCount = 0
+            Deltas.clear()
+            EnqueueNs.clear()
+            DecodeSumMs = 0.0
+            ProcessingMs = 0.0
+            DecodeSamples = 0
+        }
+        ReceivedBytes.addAndGet(Bytes.toLong())
+    }
+
+    @Synchronized
+    fun RecordPresentation(TimeNs: Long) {
+        if (TimeNs >= PathStart) Presentations[Presented++ and 511] = TimeNs
+    }
+
+    @Synchronized
+    fun RecordLoss(Total: Int, Absent: Int, Fixed: Int) {
+        if (Path != "UDP LAN") return
+        LossSequence++
+        Expected = Total
+        Missing = Absent
+        Recovered = Fixed
+        LossNs = System.nanoTime()
     }
 
     fun RecordDropped(Count: Long = 1L) {
         if (Count == 1L) DroppedCount.incrementAndGet() else DroppedCount.addAndGet(Count)
     }
 
-    fun RecordRttSampleMs(SampleMs: Double) {
+    @Synchronized
+    fun RecordRttSampleMs(Source: String, SampleMs: Double) {
+        if (Source != Path) return
         if (SampleMs in 0.0..5000.0) {
+            RttNs = System.nanoTime()
             SmoothedRttMs = if (SmoothedRttMs <= 0.0) SampleMs else SmoothedRttMs * 0.5 + SampleMs * 0.5
         }
     }
 
     fun RecordFrameEnqueued(PtsUs: Long, EnqueueTimeNs: Long) {
         if (EnqueueNs.size > 128) EnqueueNs.clear()
-        EnqueueNs[PtsUs] = EnqueueTimeNs
+        EnqueueNs[PtsUs] = EnqueueTimeNs to System.nanoTime()
     }
 
+    @Synchronized
     fun ResetWindowClock() {
         val NowNs = System.nanoTime()
         WindowStartNs = NowNs
         LastEmitNs = NowNs
     }
 
+    @Synchronized
     fun OnFrameRendered(PtsUs: Long, NowNs: Long) {
         DecodedCount.incrementAndGet()
         RecentFrameNs[RecentHead] = NowNs
@@ -64,8 +121,9 @@ internal class DesktopTelemetryTracker {
         if (RecentCount < 32) RecentCount++
 
         val StartNs = EnqueueNs.remove(PtsUs)
-        if (StartNs != null && NowNs >= StartNs) {
-            DecodeSumMs += (NowNs - StartNs) / 1_000_000.0
+        if (StartNs != null && NowNs >= StartNs.second && StartNs.first >= PathStart) {
+            ProcessingMs += (NowNs - StartNs.first) / 1_000_000.0
+            DecodeSumMs += (NowNs - StartNs.second) / 1_000_000.0
             DecodeSamples++
         }
 
@@ -88,6 +146,7 @@ internal class DesktopTelemetryTracker {
         PrevRenderNs = NowNs
     }
 
+    @Synchronized
     fun MaybeEmitStats(
         FirstFrame: Boolean,
         Width: Int,
@@ -136,7 +195,16 @@ internal class DesktopTelemetryTracker {
         }
         val CurBytes = ReceivedBytes.get()
         val DeltaBytes = maxOf(0L, CurBytes - WindowBytesStart)
-        val Mbps = Math.round((DeltaBytes * 8.0 / (ElapsedSec * 1_000_000.0)) * 10.0) / 10.0
+        val RateNs = StatNowNs - RateStart
+        if (Path != null && RateNs >= 250_000_000L) {
+            LastRate = (CurBytes - RateBytes) * 8e9 / RateNs
+            RateStart = StatNowNs
+            RateBytes = CurBytes
+        }
+        val HasLoss = LossNs != 0L && Expected > 0 && StatNowNs - LossNs <= 750_000_000L
+        val VisibleFps = if (Presented == 0) null else Presentations.count {
+            it > 0 && StatNowNs - it in 0L..999_999_999L
+        }
         val MbPerMin = DeltaBytes * 60.0 / (ElapsedSec * 1024.0 * 1024.0)
         val RttRounded = Math.round(SmoothedRttMs * 10.0) / 10.0
         val AgeMs = if (PrevRenderNs > 0L) ((StatNowNs - PrevRenderNs) / 1_000_000L).toInt() else 0
@@ -148,19 +216,26 @@ internal class DesktopTelemetryTracker {
                     "width" to Width,
                     "height" to Height,
                     "fps" to PresentFps,
-                    "presentFps" to PresentFps,
+                    "presentFps" to VisibleFps,
+                    "path" to Path,
                     "low1Fps" to Low1Fps,
                     "maxGapMs" to MaxGapMs,
                     "p95Ms" to P95Ms,
-                    "decodeMs" to AvgDecMs,
-                    "rttMs" to RttRounded,
-                    "mbps" to Mbps,
+                    "decodeMs" to AvgDecMs.takeIf { DecodeSamples > 0 },
+                    "frameMs" to if (DecodeSamples > 0) ProcessingMs / DecodeSamples else null,
+                    "rttMs" to RttRounded.takeIf { RttNs != 0L && StatNowNs - RttNs <= 5_000_000_000L },
+                    "bps" to LastRate,
+                    "mbps" to LastRate?.div(1e6),
                     "codec" to CodecKind.uppercase(),
-                    "jbMs" to 0.0,
+                    "jbMs" to null,
                     "dropped" to DroppedCount.get(),
                     "decoder" to DecoderName,
-                    "lost" to 0,
-                    "lossPercent" to 0,
+                    "lossSequence" to LossSequence,
+                    "lost" to Missing.takeIf { HasLoss },
+                    "recovered" to Recovered.takeIf { HasLoss },
+                    "expected" to Expected.takeIf { HasLoss },
+                    "lossPercent" to if (HasLoss) 100.0 * Missing / Expected else null,
+                    "residualLossPercent" to if (HasLoss) 100.0 * (Missing - Recovered) / Expected else null,
                     "mbPerMinute" to MbPerMin,
                     "age" to AgeMs,
                     "frames" to DecodedCount.get(),
@@ -173,6 +248,7 @@ internal class DesktopTelemetryTracker {
             Deltas.clear()
             WindowStartNs = StatNowNs
             WindowBytesStart = CurBytes
+            ProcessingMs = 0.0
             DecodeSumMs = 0.0
             DecodeSamples = 0
         }

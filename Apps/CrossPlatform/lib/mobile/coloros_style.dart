@@ -37,22 +37,32 @@ Future<void> SetMobileThemeMode(ThemeMode Mode) async {
 
 /// 网易 UU远程 移动端双色语义色阶（浅色冰白蓝白 + 深色深空蓝黑，极简高对比）。
 abstract final class ColorOsPalette {
-  static Color Accent(bool Dark) => Dark ? const Color(0xFF2B7FFF) : const Color(0xFF1677FF);
-  static Color AccentMint(bool Dark) => Dark ? const Color(0xFF22C55E) : const Color(0xFF16A34A);
-  static Color AccentViolet(bool Dark) => Dark ? const Color(0xFF8A96AC) : const Color(0xFF64728A);
-  static Color AccentAmber(bool Dark) => Dark ? const Color(0xFF8A96AC) : const Color(0xFF64728A);
-  static Color AccentRed(bool Dark) => Dark ? const Color(0xFFF43F5E) : const Color(0xFFE11D48);
-  static Color AccentGray(bool Dark) => Dark ? const Color(0xFF8A96AC) : const Color(0xFF64728A);
+  static Color Accent(bool Dark) =>
+      Dark ? const Color(0xFF2B7FFF) : const Color(0xFF1677FF);
+  static Color AccentMint(bool Dark) =>
+      Dark ? const Color(0xFF22C55E) : const Color(0xFF16A34A);
+  static Color AccentViolet(bool Dark) =>
+      Dark ? const Color(0xFF8A96AC) : const Color(0xFF64728A);
+  static Color AccentAmber(bool Dark) =>
+      Dark ? const Color(0xFF8A96AC) : const Color(0xFF64728A);
+  static Color AccentRed(bool Dark) =>
+      Dark ? const Color(0xFFF43F5E) : const Color(0xFFE11D48);
+  static Color AccentGray(bool Dark) =>
+      Dark ? const Color(0xFF8A96AC) : const Color(0xFF64728A);
 
-  static Color Canvas(bool Dark) => Dark ? const Color(0xFF10141D) : const Color(0xFFF3F6FA);
-  static Color Surface(bool Dark) => Dark ? const Color(0xFF1A2130) : const Color(0xFFFFFFFF);
+  static Color Canvas(bool Dark) =>
+      Dark ? const Color(0xFF10141D) : const Color(0xFFF3F6FA);
+  static Color Surface(bool Dark) =>
+      Dark ? const Color(0xFF1A2130) : const Color(0xFFFFFFFF);
   static Color SurfaceSubtle(bool Dark) =>
       Dark ? const Color(0xFF232C3E) : const Color(0xFFEEF2F6);
   static Color Hairline(bool Dark) =>
       Dark ? const Color(0xFF283244) : const Color(0xFFE5EAF2);
 
-  static Color Ink(bool Dark) => Dark ? const Color(0xFFF0F4FA) : const Color(0xFF141B29);
-  static Color Muted(bool Dark) => Dark ? const Color(0xFF8A96AC) : const Color(0xFF667085);
+  static Color Ink(bool Dark) =>
+      Dark ? const Color(0xFFF0F4FA) : const Color(0xFF141B29);
+  static Color Muted(bool Dark) =>
+      Dark ? const Color(0xFF8A96AC) : const Color(0xFF667085);
 }
 
 /// 专用于移动端（Android / iOS）的 OPPO ColorOS 17 扁平高可读 ThemeData。
@@ -66,31 +76,38 @@ ThemeData BuildColorOsTheme(Brightness BrightnessValue) {
   final Muted = ColorOsPalette.Muted(Dark);
   final Hairline = ColorOsPalette.Hairline(Dark);
 
-  final Scheme = ColorScheme.fromSeed(
-    seedColor: Accent,
-    brightness: BrightnessValue,
-  ).copyWith(
-    primary: Accent,
-    onPrimary: Colors.white,
-    primaryContainer: Dark ? const Color(0xFF2C2C2E) : const Color(0xFFEFEFF4),
-    onPrimaryContainer: Accent,
-    secondary: ColorOsPalette.AccentMint(Dark),
-    secondaryContainer: Subtle,
-    onSecondaryContainer: Accent,
-    surface: Canvas,
-    onSurface: Ink,
-    onSurfaceVariant: Muted,
-    outlineVariant: Hairline,
-    outline: Dark ? const Color(0xFF3A3A3C) : const Color(0xFFD1D1D6),
-    surfaceTint: Colors.transparent,
-    surfaceContainerLowest: CardColor,
-    surfaceContainerLow: Canvas,
-    surfaceContainer: CardColor,
-    surfaceContainerHigh: Subtle,
-    surfaceContainerHighest: Dark ? const Color(0xFF3A3A3C) : const Color(0xFFE5E5EA),
-  );
+  final Scheme =
+      ColorScheme.fromSeed(
+        seedColor: Accent,
+        brightness: BrightnessValue,
+      ).copyWith(
+        primary: Accent,
+        onPrimary: Colors.white,
+        primaryContainer: Dark
+            ? const Color(0xFF2C2C2E)
+            : const Color(0xFFEFEFF4),
+        onPrimaryContainer: Accent,
+        secondary: ColorOsPalette.AccentMint(Dark),
+        secondaryContainer: Subtle,
+        onSecondaryContainer: Accent,
+        surface: Canvas,
+        onSurface: Ink,
+        onSurfaceVariant: Muted,
+        outlineVariant: Hairline,
+        outline: Dark ? const Color(0xFF3A3A3C) : const Color(0xFFD1D1D6),
+        surfaceTint: Colors.transparent,
+        surfaceContainerLowest: CardColor,
+        surfaceContainerLow: Canvas,
+        surfaceContainer: CardColor,
+        surfaceContainerHigh: Subtle,
+        surfaceContainerHighest: Dark
+            ? const Color(0xFF3A3A3C)
+            : const Color(0xFFE5E5EA),
+      );
 
-  final PillShape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(999));
+  final PillShape = RoundedRectangleBorder(
+    borderRadius: BorderRadius.circular(999),
+  );
   final FieldBorder = OutlineInputBorder(
     borderRadius: BorderRadius.circular(14),
     borderSide: BorderSide.none,
@@ -101,7 +118,12 @@ ThemeData BuildColorOsTheme(Brightness BrightnessValue) {
     colorScheme: Scheme,
     scaffoldBackgroundColor: Canvas,
     dividerColor: Hairline,
-    fontFamilyFallback: const ['OPPO Sans', 'PingFang SC', 'Noto Sans CJK SC', 'sans-serif'],
+    fontFamilyFallback: const [
+      'OPPO Sans',
+      'PingFang SC',
+      'Noto Sans CJK SC',
+      'sans-serif',
+    ],
     appBarTheme: AppBarTheme(
       backgroundColor: Colors.transparent,
       surfaceTintColor: Colors.transparent,
@@ -165,9 +187,7 @@ ThemeData BuildColorOsTheme(Brightness BrightnessValue) {
       ),
     ),
     iconButtonTheme: IconButtonThemeData(
-      style: IconButton.styleFrom(
-        minimumSize: const Size(44, 44),
-      ),
+      style: IconButton.styleFrom(minimumSize: const Size(44, 44)),
     ),
     cardTheme: CardThemeData(
       color: CardColor,
@@ -235,7 +255,11 @@ ThemeData BuildColorOsTheme(Brightness BrightnessValue) {
       side: BorderSide.none,
       backgroundColor: CardColor,
       selectedColor: Scheme.primaryContainer,
-      labelStyle: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Ink),
+      labelStyle: TextStyle(
+        fontSize: 13,
+        fontWeight: FontWeight.w600,
+        color: Ink,
+      ),
     ),
   );
 }
@@ -255,81 +279,90 @@ class ColorOsBackdrop extends StatelessWidget {
       statusBarBrightness: Dark ? Brightness.dark : Brightness.light,
       systemNavigationBarColor: Colors.transparent,
       systemNavigationBarDividerColor: Colors.transparent,
-      systemNavigationBarIconBrightness:
-          Dark ? Brightness.light : Brightness.dark,
+      systemNavigationBarIconBrightness: Dark
+          ? Brightness.light
+          : Brightness.dark,
       systemNavigationBarContrastEnforced: false,
       systemStatusBarContrastEnforced: false,
     );
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: Overlay,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                stops: const [0.0, 0.42, 1.0],
-                colors: Dark
-                    ? const [
-                        Color(0xFF12192B),
-                        Color(0xFF0E131F),
-                        Color(0xFF0B0F18),
-                      ]
-                    : const [
-                        Color(0xFFE9F1FC),
-                        Color(0xFFF2F5FB),
-                        Color(0xFFF6F7FB),
-                      ],
-              ),
-            ),
-          ),
-          // 左上天光柔和光晕
-          IgnorePointer(
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: RadialGradient(
-                  center: const Alignment(-0.75, -0.88),
-                  radius: 0.95,
-                  colors: Dark
-                      ? [
-                          const Color(0xFF1D4ED8).withValues(alpha: 0.22),
-                          Colors.transparent,
-                        ]
-                      : [
-                          const Color(0xFF93C5FD).withValues(alpha: 0.30),
-                          Colors.transparent,
-                        ],
-                ),
-              ),
-            ),
-          ),
-          // 右上淡雾柔光层次
-          IgnorePointer(
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: RadialGradient(
-                  center: const Alignment(0.85, -0.65),
-                  radius: 0.85,
-                  colors: Dark
-                      ? [
-                          const Color(0xFF0EA5E9).withValues(alpha: 0.12),
-                          Colors.transparent,
-                        ]
-                      : [
-                          const Color(0xFFC4B5FD).withValues(alpha: 0.16),
-                          Colors.transparent,
-                        ],
-                ),
-              ),
-            ),
-          ),
-          Child,
-        ],
-      ),
+      child: ColoredBox(color: ColorOsPalette.Canvas(Dark), child: Child),
     );
   }
+}
+
+class DeviceWallpaper extends StatelessWidget {
+  const DeviceWallpaper({super.key, required this.Bytes, required this.Online});
+  final Uint8List? Bytes;
+  final bool Online;
+
+  @override
+  Widget build(BuildContext Context) {
+    final Dark = Theme.of(Context).brightness == Brightness.dark;
+    final Placeholder = ColoredBox(
+      color: ColorOsPalette.SurfaceSubtle(Dark),
+      child: Center(
+        child: Icon(
+          Icons.desktop_windows_outlined,
+          size: 34,
+          color: ColorOsPalette.Muted(Dark),
+        ),
+      ),
+    );
+    if (Bytes == null) return Placeholder;
+    final ImageView = Image.memory(
+      Bytes!,
+      fit: BoxFit.cover,
+      width: double.infinity,
+      height: double.infinity,
+      errorBuilder: (_, _, _) => Placeholder,
+    );
+    if (Online) return ImageView;
+    return ColorFiltered(
+      colorFilter: const ColorFilter.matrix([
+        .50,
+        .28,
+        .04,
+        0,
+        -6,
+        .10,
+        .68,
+        .04,
+        0,
+        -6,
+        .10,
+        .28,
+        .44,
+        0,
+        -6,
+        0,
+        0,
+        0,
+        1,
+        0,
+      ]),
+      child: ImageView,
+    );
+  }
+}
+
+/// Keep forms readable on tablets while full-screen media use the entire viewport.
+class MobileContent extends StatelessWidget {
+  const MobileContent({super.key, required this.child, this.MaxWidth = 720});
+  final Widget child;
+  final double MaxWidth;
+
+  @override
+  Widget build(BuildContext Context) => SafeArea(
+    child: Align(
+      alignment: Alignment.topCenter,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: MaxWidth),
+        child: child,
+      ),
+    ),
+  );
 }
 
 /// ColorOS 17 实底纯白圆角卡片（带真实弹簧按压反馈，无冗余灰投影）。
@@ -380,8 +413,8 @@ class LuminousGlassCard extends StatelessWidget {
               color: HeroGradient
                   ? Colors.white.withValues(alpha: 0.12)
                   : (Dark
-                      ? Colors.white.withValues(alpha: 0.06)
-                      : Colors.black.withValues(alpha: 0.04)),
+                        ? Colors.white.withValues(alpha: 0.06)
+                        : Colors.black.withValues(alpha: 0.04)),
               width: 0.65,
             ),
           ),
@@ -434,7 +467,10 @@ class GlassCircleAction extends StatelessWidget {
           decoration: BoxDecoration(
             color: ColorOsPalette.Surface(Dark),
             shape: BoxShape.circle,
-            border: Border.all(color: ColorOsPalette.Hairline(Dark), width: 0.6),
+            border: Border.all(
+              color: ColorOsPalette.Hairline(Dark),
+              width: 0.6,
+            ),
           ),
           child: Center(
             child: ColorOsIcon(Glyph, ColorValue: IconColor, Size: 19),
@@ -469,7 +505,8 @@ class LuminousIconBadge extends StatelessWidget {
     final Dark = Theme.of(Context).brightness == Brightness.dark;
     // 极简克制单色容器：无论内容页还是设置页均使用中性微描边底 + 克制主字色/语意色图标，彻底告别彩虹块。
     final bool IsSemanticHighlight =
-        Tone == ColorOsPalette.Accent(Dark) || Tone == ColorOsPalette.AccentRed(Dark);
+        Tone == ColorOsPalette.Accent(Dark) ||
+        Tone == ColorOsPalette.AccentRed(Dark);
     final Color IconInk = IsSemanticHighlight ? Tone : ColorOsPalette.Ink(Dark);
     return Container(
       width: Size,
@@ -542,15 +579,17 @@ class ColorOsSettingRow extends StatelessWidget {
               children: [
                 Text(
                   Title,
-                  maxLines: 1,
+                  maxLines: 3,
                   overflow: TextOverflow.ellipsis,
-                  style: ThemeValue.textTheme.titleMedium?.copyWith(fontSize: 15),
+                  style: ThemeValue.textTheme.titleMedium?.copyWith(
+                    fontSize: 15,
+                  ),
                 ),
                 if (Subtitle != null && Subtitle!.isNotEmpty) ...[
                   const SizedBox(height: 2),
                   Text(
                     Subtitle!,
-                    maxLines: 1,
+                    maxLines: 3,
                     overflow: TextOverflow.ellipsis,
                     style: ThemeValue.textTheme.bodySmall,
                   ),
@@ -559,7 +598,12 @@ class ColorOsSettingRow extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 10),
-          Trailing ?? ColorOsIcon(ColorOsGlyph.ChevronRight, ColorValue: ColorOsPalette.Muted(Dark), Size: 18),
+          Trailing ??
+              ColorOsIcon(
+                ColorOsGlyph.ChevronRight,
+                ColorValue: ColorOsPalette.Muted(Dark),
+                Size: 18,
+              ),
         ],
       ),
     );

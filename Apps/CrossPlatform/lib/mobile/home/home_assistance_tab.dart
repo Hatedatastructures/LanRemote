@@ -3,7 +3,7 @@ part of 'mobile_home.dart';
 extension _HomeAssistanceTab on _MobileHomeState {
   /// 远程协助真实连接逻辑：支持 LR1/LR2 添加码、8 位中继码或匹配已配对主机 IP/名称直接进入远控。
   Future<void> _SubmitAssist() async {
-    if (_AssistBusy || _Identity == null) return;
+    if (_AssistBusy || _Busy || _Identity == null) return;
     final Input = _AssistCode.text.trim();
     if (Input.isEmpty) {
       HapticCue.ErrorReject();
@@ -17,10 +17,9 @@ extension _HomeAssistanceTab on _MobileHomeState {
       (D) =>
           D.Address.toLowerCase() == Input.toLowerCase() ||
           D.Name.toLowerCase() == Input.toLowerCase(),
-    ).firstOrNull;
-    if (Matched != null) {
-      HapticCue.Grab();
-      _Open(Matched, Mode);
+    ).toList();
+    if (Matched.isNotEmpty) {
+      await _ConfirmAssist(Matched, Mode);
       return;
     }
 
@@ -58,16 +57,19 @@ extension _HomeAssistanceTab on _MobileHomeState {
 
       if (!mounted) return;
       final Merged = Peer.Merge(
-        _Devices.where((Other) => Other.Fingerprint == Peer.Fingerprint)
-            .firstOrNull,
+        _Devices.where(
+          (Other) => Other.Fingerprint == Peer.Fingerprint,
+        ).firstOrNull,
       );
       await _Save([
         Merged,
         ..._Devices.where((Other) => Other.Fingerprint != Peer.Fingerprint),
       ]);
+      if (!mounted || !identical(_AssistAttempt, Attempt)) return;
       _AssistCode.clear();
+      _SetState(() => _Issue = null);
       HapticCue.Grab();
-      _Open(Merged, Mode);
+      await _ConfirmAssist([Merged], Mode);
     } catch (Error) {
       HapticCue.ErrorReject();
       _SetState(() => _Issue = ConnectionMessage(Error));
@@ -77,17 +79,60 @@ extension _HomeAssistanceTab on _MobileHomeState {
     }
   }
 
+  PairedDevice? get _LastConnected =>
+      _Devices.where((D) => D.Fingerprint == _RecentPeer).firstOrNull;
+
+  Future<void> _ConfirmAssist(List<PairedDevice> Targets, String Mode) async {
+    if (!mounted || _Confirming || _DesktopOpen) return;
+    _Confirming = true;
+    FocusManager.instance.primaryFocus?.unfocus();
+    try {
+      final Id = await showModalBottomSheet<String>(
+        context: context,
+        useSafeArea: true,
+        showDragHandle: true,
+        isScrollControlled: true,
+        builder: (Sheet) => SafeArea(
+          child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 18),
+            children: [
+              ListTile(
+                title: Text(
+                  Targets.length > 1 ? '选择要连接的电脑' : '确认连接 · $Mode',
+                  style: Theme.of(Sheet).textTheme.titleLarge,
+                ),
+              ),
+              for (final Peer in Targets)
+                ListTile(
+                  leading: const Icon(Icons.computer_rounded),
+                  title: Text(Peer.Name),
+                  subtitle: Text(
+                    '${Peer.Address}:${Peer.Port} · ${_Directory.DisplayStatus(Peer.Fingerprint)}\n${Peer.Fingerprint}',
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => Navigator.pop(Sheet, Peer.Fingerprint),
+                ),
+            ],
+          ),
+        ),
+      );
+      if (!mounted || Id == null) return;
+      final Peer = _Devices.where((D) => D.Fingerprint == Id).firstOrNull;
+      if (Peer != null) _Open(Peer, Mode);
+    } finally {
+      _Confirming = false;
+    }
+  }
+
   void _ConnectRecent() {
-    final Recent = _RecentPeer == null
-        ? _Devices.firstOrNull
-        : _Devices.where((D) => D.Fingerprint == _RecentPeer).firstOrNull ??
-            _Devices.firstOrNull;
+    final Recent = _LastConnected;
     if (Recent == null) {
       _SetState(() => _Issue = '暂无最近连接记录，请先添加或扫码配对电脑。');
       return;
     }
     HapticCue.Grab();
-    _Open(Recent, _RecentTask ?? '桌面');
+    unawaited(_ConfirmAssist([Recent], _RecentTask ?? '桌面'));
   }
 
   // ================= TAB 2：远程协助（手机极简大卡片 / 平板居中对称双卡工作区） =================
@@ -103,11 +148,7 @@ extension _HomeAssistanceTab on _MobileHomeState {
     final Muted = ColorOsPalette.Muted(Dark);
     final Hairline = ColorOsPalette.Hairline(Dark);
     final HorizontalPad = IsWide ? 28.0 : (IsMedium ? 24.0 : 16.0);
-    final RecentPeer = _RecentPeer == null
-        ? _Devices.firstOrNull
-        : _Devices.where((D) => D.Fingerprint == _RecentPeer).firstOrNull ??
-              _Devices.firstOrNull;
-
+    final RecentPeer = _LastConnected;
     final MainCard = LuminousGlassCard(
       Radius: 22,
       Padding: const EdgeInsets.fromLTRB(22, 24, 22, 22),
@@ -115,7 +156,7 @@ extension _HomeAssistanceTab on _MobileHomeState {
       Child: ValueListenableBuilder<TextEditingValue>(
         valueListenable: _AssistCode,
         builder: (Context, Value, _) {
-          final Ready = Value.text.trim().isNotEmpty && !_AssistBusy;
+          final Ready = Value.text.trim().isNotEmpty && !_AssistBusy && !_Busy;
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -129,12 +170,8 @@ extension _HomeAssistanceTab on _MobileHomeState {
               ),
               const SizedBox(height: 8),
               Text(
-                '输入对方添加码、8 位中继码或局域网 IP，连接后原生支持触控与键鼠控制',
-                style: TextStyle(
-                  fontSize: 13.5,
-                  height: 1.5,
-                  color: Muted,
-                ),
+                '输入添加码、8 位中继码，或已配对电脑的名称、IP。',
+                style: TextStyle(fontSize: 13.5, height: 1.5, color: Muted),
               ),
               const SizedBox(height: 22),
               Text(
@@ -153,7 +190,7 @@ extension _HomeAssistanceTab on _MobileHomeState {
                 onSubmitted: (_) => unawaited(_SubmitAssist()),
                 style: TextStyle(fontSize: 15, color: Ink),
                 decoration: InputDecoration(
-                  hintText: '粘贴添加码或输入主机 IP',
+                  hintText: '添加码、电脑名称或 IP',
                   hintStyle: TextStyle(color: Muted, fontSize: 14),
                   filled: true,
                   fillColor: Subtle,
@@ -210,9 +247,7 @@ extension _HomeAssistanceTab on _MobileHomeState {
                       borderRadius: BorderRadius.circular(14),
                     ),
                   ),
-                  onPressed: _AssistBusy
-                      ? null
-                      : () => unawaited(_SubmitAssist()),
+                  onPressed: !Ready ? null : () => unawaited(_SubmitAssist()),
                   child: Text(
                     _AssistBusy ? '正在建立连接…' : '开始远控',
                     style: const TextStyle(
@@ -228,7 +263,9 @@ extension _HomeAssistanceTab on _MobileHomeState {
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     TextButton(
-                      onPressed: _ConnectRecent,
+                      onPressed: RecentPeer == null || _AssistBusy
+                          ? null
+                          : _ConnectRecent,
                       child: Text(
                         '最近连接',
                         style: TextStyle(
@@ -245,7 +282,7 @@ extension _HomeAssistanceTab on _MobileHomeState {
                       color: Hairline,
                     ),
                     TextButton(
-                      onPressed: _Busy ? null : _ScanAndAdd,
+                      onPressed: _Busy || _AssistBusy ? null : _ScanAndAdd,
                       child: Text(
                         '扫码添加',
                         style: TextStyle(
@@ -274,7 +311,7 @@ extension _HomeAssistanceTab on _MobileHomeState {
           Child: Column(
             children: [
               InkWell(
-                onTap: _Busy ? null : _ScanAndAdd,
+                onTap: _Busy || _AssistBusy ? null : _ScanAndAdd,
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(18, 18, 16, 18),
                   child: Row(
@@ -322,14 +359,11 @@ extension _HomeAssistanceTab on _MobileHomeState {
                   ),
                 ),
               ),
-              Divider(
-                height: 0.5,
-                thickness: 0.5,
-                indent: 72,
-                color: Hairline,
-              ),
+              Divider(height: 0.5, thickness: 0.5, indent: 72, color: Hairline),
               InkWell(
-                onTap: _ConnectRecent,
+                onTap: RecentPeer == null || _AssistBusy
+                    ? null
+                    : _ConnectRecent,
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(18, 18, 16, 18),
                   child: Row(
@@ -420,6 +454,7 @@ extension _HomeAssistanceTab on _MobileHomeState {
           ),
           Expanded(
             child: ListView(
+              key: const PageStorageKey('assist-scroll'),
               padding: EdgeInsets.fromLTRB(
                 HorizontalPad,
                 IsWide ? 14 : 4,

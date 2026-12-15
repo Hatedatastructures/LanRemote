@@ -24,10 +24,7 @@ List<int> DeriveAccountLanSecret(String User, String Password) {
 /// 与 Windows C++ `DeriveAccountLanTag` 逐字节一致：
 /// `SHA256("LanRemote-BeaconTag-v1|" + Secret)[0..16]` -> 32 位小写十六进制标签。
 String DeriveAccountLanTag(List<int> Secret) {
-  final Bytes = <int>[
-    ...utf8.encode('LanRemote-BeaconTag-v1|'),
-    ...Secret,
-  ];
+  final Bytes = <int>[...utf8.encode('LanRemote-BeaconTag-v1|'), ...Secret];
   final Prefix = sha256.convert(Bytes).bytes.sublist(0, 16);
   return BytesToHex(Prefix);
 }
@@ -84,7 +81,9 @@ class AccountPage extends StatefulWidget {
 }
 
 class _AccountPageState extends State<AccountPage> {
-  late final TextEditingController _Name = TextEditingController(text: widget.InitialName);
+  late final TextEditingController _Name = TextEditingController(
+    text: widget.InitialName,
+  );
   final TextEditingController _Password = TextEditingController();
   bool _Obscure = true;
   bool _Copied = false;
@@ -209,7 +208,9 @@ class _AccountPageState extends State<AccountPage> {
     final Hairline = ColorOsPalette.Hairline(Dark);
     final Active = _NormalizedUser.isNotEmpty;
     final Ready = _Tag.isNotEmpty;
-    final InitialChar = Active ? _NormalizedUser.characters.first.toUpperCase() : '';
+    final InitialChar = Active
+        ? _NormalizedUser.characters.first.toUpperCase()
+        : '';
 
     final Content = ListView(
       padding: EdgeInsets.fromLTRB(
@@ -234,236 +235,284 @@ class _AccountPageState extends State<AccountPage> {
           ),
         ],
         // 顶部居中头像与状态（Apple Account 经典视觉锚点）
-              Column(
-                children: [
-                  Container(
-                    width: 78,
-                    height: 78,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: Ready ? Accent : ColorOsPalette.SurfaceSubtle(Dark),
-                    ),
-                    child: Center(
-                      child: Active
-                          ? Text(
-                              InitialChar,
-                              style: TextStyle(
-                                color: Ready ? Colors.white : ColorOsPalette.Ink(Dark),
-                                fontSize: 32,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            )
-                          : ColorOsIcon(ColorOsGlyph.Account, ColorValue: Gray, Size: 36),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    Active ? _NormalizedUser : '未设置账号',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(Context).textTheme.titleLarge?.copyWith(fontSize: 22),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    Ready ? '同局域网免中继、免批准直连已就绪' : '与电脑端填写相同账号与密码即可离线直连',
-                    style: Theme.of(Context).textTheme.bodySmall,
-                  ),
-                ],
+        Column(
+          children: [
+            Container(
+              width: 78,
+              height: 78,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: Ready ? Accent : ColorOsPalette.SurfaceSubtle(Dark),
               ),
-              const SizedBox(height: 24),
+              child: Center(
+                child: Active
+                    ? Text(
+                        InitialChar,
+                        style: TextStyle(
+                          color: Ready
+                              ? Colors.white
+                              : ColorOsPalette.Ink(Dark),
+                          fontSize: 32,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      )
+                    : ColorOsIcon(
+                        ColorOsGlyph.Account,
+                        ColorValue: Gray,
+                        Size: 36,
+                      ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              Active ? _NormalizedUser : '未设置账号',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(
+                Context,
+              ).textTheme.titleLarge?.copyWith(fontSize: 22),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              Ready ? '同局域网免中继、免批准直连已就绪' : '与电脑端填写相同账号与密码即可离线直连',
+              style: Theme.of(Context).textTheme.bodySmall,
+            ),
+          ],
+        ),
+        const SizedBox(height: 24),
 
-              // 分组一：账号标识表单
-              const ColorOsSectionTitle('局域网同账号凭证'),
-              LuminousGlassCard(
-                Padding: EdgeInsets.zero,
-                Child: Column(
+        // 分组一：账号标识表单
+        const ColorOsSectionTitle('局域网同账号凭证'),
+        LuminousGlassCard(
+          Padding: EdgeInsets.zero,
+          Child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 6,
+                ),
+                child: Row(
                   children: [
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                      child: Row(
-                        children: [
-                          SizedBox(
-                            width: 72,
-                            child: Text('账号名称', style: Theme.of(Context).textTheme.bodyLarge),
-                          ),
-                          Expanded(
-                            child: TextField(
-                              controller: _Name,
-                              autocorrect: false,
-                              enableSuggestions: false,
-                              textInputAction: TextInputAction.next,
-                              onChanged: (_) => setState(() => _Error = null),
-                              decoration: const InputDecoration(
-                                filled: false,
-                                border: InputBorder.none,
-                                enabledBorder: InputBorder.none,
-                                focusedBorder: InputBorder.none,
-                                contentPadding: EdgeInsets.symmetric(vertical: 10),
-                                hintText: '3–64 位小写字母、数字或 ._-',
-                              ),
-                            ),
-                          ),
-                          if (Active)
-                            GestureDetector(
-                              onTap: () => setState(() {
-                                _Name.clear();
-                                _Error = null;
-                              }),
-                              child: Padding(
-                                padding: const EdgeInsets.all(4),
-                                child: ColorOsIcon(ColorOsGlyph.Close, ColorValue: Gray, Size: 16),
-                              ),
-                            ),
-                        ],
+                    SizedBox(
+                      width: 72,
+                      child: Text(
+                        '账号名称',
+                        style: Theme.of(Context).textTheme.bodyLarge,
                       ),
                     ),
-                    Divider(height: 0.5, thickness: 0.5, indent: 16, color: Hairline),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                      child: Row(
-                        children: [
-                          SizedBox(
-                            width: 72,
-                            child: Text('账号密码', style: Theme.of(Context).textTheme.bodyLarge),
-                          ),
-                          Expanded(
-                            child: TextField(
-                              controller: _Password,
-                              obscureText: _Obscure,
-                              autocorrect: false,
-                              enableSuggestions: false,
-                              textInputAction: TextInputAction.done,
-                              onChanged: (_) => setState(() => _Error = null),
-                              onSubmitted: (_) => _Save(),
-                              decoration: InputDecoration(
-                                filled: false,
-                                border: InputBorder.none,
-                                enabledBorder: InputBorder.none,
-                                focusedBorder: InputBorder.none,
-                                contentPadding: const EdgeInsets.symmetric(vertical: 10),
-                                hintText: widget.InitialSecretHex.isNotEmpty &&
-                                        _NormalizedUser == widget.InitialName.trim().toLowerCase()
-                                    ? '已保存密钥，留空保持不变'
-                                    : '与电脑端一致的 6–96 位密码',
-                              ),
-                            ),
-                          ),
-                          GestureDetector(
-                            onTap: () => setState(() => _Obscure = !_Obscure),
-                            child: Padding(
-                              padding: const EdgeInsets.all(6),
-                              child: Text(
-                                _Obscure ? '显示' : '隐藏',
-                                style: TextStyle(color: Accent, fontSize: 13, fontWeight: FontWeight.w500),
-                              ),
-                            ),
-                          ),
-                        ],
+                    Expanded(
+                      child: TextField(
+                        controller: _Name,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        textInputAction: TextInputAction.next,
+                        onChanged: (_) => setState(() => _Error = null),
+                        decoration: const InputDecoration(
+                          filled: false,
+                          border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                          contentPadding: EdgeInsets.symmetric(vertical: 10),
+                          hintText: '3–64 位小写字母、数字或 ._-',
+                        ),
                       ),
                     ),
-                    if (Ready) ...[
-                      Divider(height: 0.5, thickness: 0.5, indent: 16, color: Hairline),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-                        child: Row(
-                          children: [
-                            Text('局域网标签', style: Theme.of(Context).textTheme.bodyLarge),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Text(
-                                _Tag,
-                                textAlign: TextAlign.right,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontFamily: 'monospace',
-                                  fontSize: 12.5,
-                                  color: ColorOsPalette.Muted(Dark),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-                            GestureDetector(
-                              onTap: _CopyTag,
-                              child: Text(
-                                _Copied ? '已复制' : '复制',
-                                style: TextStyle(
-                                  color: _Copied ? Green : Accent,
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                          ],
+                    if (Active)
+                      GestureDetector(
+                        onTap: () => setState(() {
+                          _Name.clear();
+                          _Error = null;
+                        }),
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: ColorOsIcon(
+                            ColorOsGlyph.Close,
+                            ColorValue: Gray,
+                            Size: 16,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              Divider(height: 0.5, thickness: 0.5, indent: 16, color: Hairline),
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 6,
+                ),
+                child: Row(
+                  children: [
+                    SizedBox(
+                      width: 72,
+                      child: Text(
+                        '账号密码',
+                        style: Theme.of(Context).textTheme.bodyLarge,
+                      ),
+                    ),
+                    Expanded(
+                      child: TextField(
+                        controller: _Password,
+                        obscureText: _Obscure,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        textInputAction: TextInputAction.done,
+                        onChanged: (_) => setState(() => _Error = null),
+                        onSubmitted: (_) => _Save(),
+                        decoration: InputDecoration(
+                          filled: false,
+                          border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                          contentPadding: const EdgeInsets.symmetric(
+                            vertical: 10,
+                          ),
+                          hintText:
+                              widget.InitialSecretHex.isNotEmpty &&
+                                  _NormalizedUser ==
+                                      widget.InitialName.trim().toLowerCase()
+                              ? '已保存密钥，留空保持不变'
+                              : '与电脑端一致的 6–96 位密码',
+                        ),
+                      ),
+                    ),
+                    GestureDetector(
+                      onTap: () => setState(() => _Obscure = !_Obscure),
+                      child: Padding(
+                        padding: const EdgeInsets.all(6),
+                        child: Text(
+                          _Obscure ? '显示' : '隐藏',
+                          style: TextStyle(
+                            color: Accent,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (Ready) ...[
+                Divider(
+                  height: 0.5,
+                  thickness: 0.5,
+                  indent: 16,
+                  color: Hairline,
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 13,
+                  ),
+                  child: Row(
+                    children: [
+                      Text(
+                        '局域网标签',
+                        style: Theme.of(Context).textTheme.bodyLarge,
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          _Tag,
+                          textAlign: TextAlign.right,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 12.5,
+                            color: ColorOsPalette.Muted(Dark),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      GestureDetector(
+                        onTap: _CopyTag,
+                        child: Text(
+                          _Copied ? '已复制' : '复制',
+                          style: TextStyle(
+                            color: _Copied ? Green : Accent,
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
                     ],
-                  ],
-                ),
-              ),
-              if (_Error != null)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
-                  child: Text(
-                    _Error!,
-                    style: TextStyle(color: Red, fontSize: 13, fontWeight: FontWeight.w500),
-                  ),
-                ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 0, 12, 18),
-                child: Text(
-                  '仅在本地派生不可逆 SHA-256 密钥与局域网广播标签，与电脑端账号密码一致时自动发现并免批准直连。',
-                  style: Theme.of(Context).textTheme.bodySmall,
-                ),
-              ),
-
-              // 分组二：当前生效能力
-              const ColorOsSectionTitle('能力与设备'),
-              LuminousGlassCard(
-                Padding: EdgeInsets.zero,
-                Child: Column(
-                  children: [
-                    _InfoRow(
-                      Label: '离线自动发现',
-                      Value: Ready ? '已开启' : '未启用',
-                      ValueColor: Ready ? Green : Gray,
-                    ),
-                    Divider(height: 0.5, thickness: 0.5, indent: 16, color: Hairline),
-                    _InfoRow(
-                      Label: '同账号免批准直连',
-                      Value: Ready ? '已开启' : '需手动同意',
-                      ValueColor: Ready ? Green : Gray,
-                    ),
-                    Divider(height: 0.5, thickness: 0.5, indent: 16, color: Hairline),
-                    _InfoRow(
-                      Label: '已配对电脑',
-                      Value: '${widget.PairedCount} 台',
-                      ValueColor: ColorOsPalette.Muted(Dark),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 16),
-
-              FilledButton(
-                onPressed: _Save,
-                child: const Text('保存账号设置'),
-              ),
-              if (widget.InitialName.isNotEmpty) ...[
-                const SizedBox(height: 10),
-                LuminousGlassCard(
-                  OnTap: _Clear,
-                  Padding: const EdgeInsets.symmetric(vertical: 14),
-                  Child: Center(
-                    child: Text(
-                      '退出并清除本地账号标识',
-                      style: TextStyle(color: Red, fontSize: 15, fontWeight: FontWeight.w600),
-                    ),
                   ),
                 ),
               ],
             ],
-          );
+          ),
+        ),
+        if (_Error != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+            child: Text(
+              _Error!,
+              style: TextStyle(
+                color: Red,
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 18),
+          child: Text(
+            '仅在本地派生不可逆 SHA-256 密钥与局域网广播标签，与电脑端账号密码一致时自动发现并免批准直连。',
+            style: Theme.of(Context).textTheme.bodySmall,
+          ),
+        ),
+
+        // 分组二：当前生效能力
+        const ColorOsSectionTitle('能力与设备'),
+        LuminousGlassCard(
+          Padding: EdgeInsets.zero,
+          Child: Column(
+            children: [
+              _InfoRow(
+                Label: '离线自动发现',
+                Value: Ready ? '已开启' : '未启用',
+                ValueColor: Ready ? Green : Gray,
+              ),
+              Divider(height: 0.5, thickness: 0.5, indent: 16, color: Hairline),
+              _InfoRow(
+                Label: '同账号免批准直连',
+                Value: Ready ? '已开启' : '需手动同意',
+                ValueColor: Ready ? Green : Gray,
+              ),
+              Divider(height: 0.5, thickness: 0.5, indent: 16, color: Hairline),
+              _InfoRow(
+                Label: '已配对电脑',
+                Value: '${widget.PairedCount} 台',
+                ValueColor: ColorOsPalette.Muted(Dark),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+
+        FilledButton(onPressed: _Save, child: const Text('保存账号设置')),
+        if (widget.InitialName.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          LuminousGlassCard(
+            OnTap: _Clear,
+            Padding: const EdgeInsets.symmetric(vertical: 14),
+            Child: Center(
+              child: Text(
+                '退出并清除本地账号标识',
+                style: TextStyle(
+                  color: Red,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
 
     if (widget.Embedded) {
       return Align(
@@ -495,12 +544,19 @@ class _AccountPageState extends State<AccountPage> {
                 padding: const EdgeInsets.only(right: 12),
                 child: TextButton(
                   onPressed: _Save,
-                  child: Text('完成', style: TextStyle(color: Accent, fontSize: 16, fontWeight: FontWeight.w600)),
+                  child: Text(
+                    '完成',
+                    style: TextStyle(
+                      color: Accent,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
                 ),
               ),
           ],
         ),
-        body: SafeArea(
+        body: MobileContent(
           child: Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 640),
@@ -650,7 +706,7 @@ class _FingerprintPageState extends State<FingerprintPage> {
           centerTitle: true,
           title: const Text('本机证书指纹'),
         ),
-        body: SafeArea(
+        body: MobileContent(
           child: Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 640),
@@ -681,7 +737,14 @@ class _InfoRow extends StatelessWidget {
       children: [
         Text(Label, style: Theme.of(Context).textTheme.bodyLarge),
         const Spacer(),
-        Text(Value, style: TextStyle(fontSize: 14, color: ValueColor, fontWeight: FontWeight.w500)),
+        Text(
+          Value,
+          style: TextStyle(
+            fontSize: 14,
+            color: ValueColor,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
       ],
     ),
   );

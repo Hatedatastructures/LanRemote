@@ -35,10 +35,7 @@ bool IsLanRemotePairCode(String Value) {
 /// - 120Hz 阻尼弹簧实时驱动矩形四角框：发现二维码时直接飞跃缩放并贴合至二维码真实位置
 /// - 识别到有效 LanRemote 码后触发锁定脉冲、翠绿高光与触觉确认，随后自动完成配对
 class QrScannerPage extends StatefulWidget {
-  const QrScannerPage({
-    super.key,
-    this.AllowManualSwitch = false,
-  });
+  const QrScannerPage({super.key, this.AllowManualSwitch = false});
 
   final bool AllowManualSwitch;
 
@@ -90,7 +87,7 @@ class _QrScannerPageState extends State<QrScannerPage>
     _SweepController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 2200),
-    )..repeat();
+    );
     _LockController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 340),
@@ -100,6 +97,16 @@ class _QrScannerPageState extends State<QrScannerPage>
       curve: Curves.easeOutBack,
     );
     _PhysicsTicker = createTicker(_OnPhysicsTick)..start();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context) || _Locked) {
+      _SweepController.stop();
+    } else if (!_SweepController.isAnimating) {
+      _SweepController.repeat();
+    }
   }
 
   @override
@@ -373,10 +380,8 @@ class _QrScannerPageState extends State<QrScannerPage>
                     onDetect: _OnDetect,
                     errorBuilder: (_, Error) => _CameraErrorFallback(
                       AllowManualSwitch: widget.AllowManualSwitch,
-                      OnManual: () => Navigator.pop(
-                        Context,
-                        const QrScanResult.Manual(),
-                      ),
+                      OnManual: () =>
+                          Navigator.pop(Context, const QrScanResult.Manual()),
                     ),
                   ),
 
@@ -443,10 +448,8 @@ class _QrScannerPageState extends State<QrScannerPage>
                           tween: Tween(begin: 1.35, end: 1.0),
                           duration: const Duration(milliseconds: 220),
                           curve: Curves.easeOutCubic,
-                          builder: (_, Scale, Child) => Transform.scale(
-                            scale: Scale,
-                            child: Child,
-                          ),
+                          builder: (_, Scale, Child) =>
+                              Transform.scale(scale: Scale, child: Child),
                           child: Container(
                             width: 60,
                             height: 60,

@@ -18,6 +18,7 @@ Route<T> ColorOsDesktopPageRoute<T>(WidgetBuilder Builder) =>
       opaque: false,
       pageBuilder: (Context, _, __) => Builder(Context),
       transitionsBuilder: (Context, Primary, _, Child) {
+        if (MediaQuery.disableAnimationsOf(Context)) return Child;
         const Forward = Cubic(0.22, 1.0, 0.36, 1.0);
         final CurveValue = Primary.status == AnimationStatus.reverse
             ? Forward.flipped
@@ -33,11 +34,7 @@ Route<T> ColorOsDesktopPageRoute<T>(WidgetBuilder Builder) =>
 
 /// 用于 Navigator.pages 的 120Hz 顺滑横向推进 Page（动态跟随 settings.Child 重建，零掉帧、零闪跳）。
 class ColorOsTransitionPage<T> extends Page<T> {
-  const ColorOsTransitionPage({
-    required this.Child,
-    super.key,
-    super.name,
-  });
+  const ColorOsTransitionPage({required this.Child, super.key, super.name});
 
   final Widget Child;
 
@@ -47,7 +44,7 @@ class ColorOsTransitionPage<T> extends Page<T> {
 
 class _ColorOsPageRoute<T> extends PageRoute<T> {
   _ColorOsPageRoute(ColorOsTransitionPage<T> PageValue)
-      : super(settings: PageValue);
+    : super(settings: PageValue);
 
   ColorOsTransitionPage<T> get _Page => settings as ColorOsTransitionPage<T>;
 
@@ -71,8 +68,7 @@ class _ColorOsPageRoute<T> extends PageRoute<T> {
     BuildContext Context,
     Animation<double> Primary,
     Animation<double> Secondary,
-  ) =>
-      _Page.Child;
+  ) => _Page.Child;
 
   @override
   Widget buildTransitions(
@@ -80,8 +76,7 @@ class _ColorOsPageRoute<T> extends PageRoute<T> {
     Animation<double> Primary,
     Animation<double> Secondary,
     Widget Child,
-  ) =>
-      _BuildSlideTransition(Context, Primary, Secondary, Child);
+  ) => _BuildSlideTransition(Context, Primary, Secondary, Child);
 }
 
 Widget _BuildSlideTransition(
@@ -90,6 +85,7 @@ Widget _BuildSlideTransition(
   Animation<double> Secondary,
   Widget Child,
 ) {
+  if (MediaQuery.disableAnimationsOf(Context)) return Child;
   const FluidCurve = Cubic(0.22, 1.0, 0.36, 1.0);
   // 关键：返回（reverse）时必须翻转曲线，确保离场同样是“初速干脆、尾段丝滑阻尼减速”，彻底杜绝卡顿后突然甩出抽搐。
   final InCurve = Primary.status == AnimationStatus.reverse

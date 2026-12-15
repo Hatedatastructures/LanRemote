@@ -18,6 +18,7 @@ import '../lan_link.dart';
 import '../mobile_pairing.dart';
 import '../native_bridges.dart';
 import '../phone_host/phone_host_bridge.dart';
+import '../phone_host/phone_host_page.dart';
 import '../nearby_devices.dart';
 import '../qr_scanner_page.dart';
 import '../relay.dart';
@@ -54,8 +55,10 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
   final _Store = MobileStore();
   final _Directory = DeviceDirectory();
   late final TaskCenterController _Tasks = TaskCenterController(_Store);
-  late final TransferQueueController _Transfers =
-      TransferQueueController(Store: _Store, Tasks: _Tasks);
+  late final TransferQueueController _Transfers = TransferQueueController(
+    Store: _Store,
+    Tasks: _Tasks,
+  );
   final _Navigator = GlobalKey<NavigatorState>();
 
   // 远程协助页表单状态
@@ -63,6 +66,7 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
   bool _AssistBusy = false;
   MobilePairing? _AssistAttempt;
 
+  bool _SettingsOpen = false;
   Widget? _DetailPage;
   int _DetailId = 0;
   int _TabIndex = 0; // 0: 我的设备, 1: 远程协助, 2: 我的
@@ -70,9 +74,16 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
   PairedDevice? _LastInspectedPeer; // 抽屉滑出动画期间保留内容，彻底杜绝关闭瞬间闪白抽搐
   double _DrawerDragDx = 0.0;
   String _ProfileSubPane = 'settings'; // 平板「我的」右侧分栏当前子页
+  final _SearchText = TextEditingController();
   String _Query = '';
-  bool _OnlineExpanded = true;
-  bool _OfflineExpanded = true;
+  final _CollapsedGroups = <String>{};
+  bool _Confirming = false;
+  bool _TasksReady = false;
+  String? _PendingLink;
+  final _OpenTaskLinks = <String>{};
+  bool _DesktopOpen = false;
+  int _LoadVersion = 0;
+  int _WriteVersion = 0;
   bool _ProbingBackground = false;
   bool _SweepingStatus = false;
   bool _AppForeground = true;
@@ -113,14 +124,11 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
 
   void _StartStatusHeartbeat() {
     _StatusHeartbeatTimer?.cancel();
-    _StatusHeartbeatTimer = Timer.periodic(
-      const Duration(seconds: 3),
-      (_) {
-        if (_AppForeground && mounted) {
-          unawaited(_QuickStatusSweep());
-        }
-      },
-    );
+    _StatusHeartbeatTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+      if (_AppForeground && mounted) {
+        unawaited(_QuickStatusSweep());
+      }
+    });
   }
 
   @override
@@ -146,6 +154,7 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
     TaskNotificationBridge.UnregisterDeepLinkHandler(_HandleDeepLink);
     WidgetsBinding.instance.removeObserver(this);
     _Directory.Dispose();
+    _SearchText.dispose();
     _AssistCode.dispose();
     _Transfers.dispose();
     _Tasks.dispose();
@@ -153,8 +162,11 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
   }
 
   void _SelectTab(int Next) {
-    if (Next == _TabIndex) return;
+    if (Next == _TabIndex && _DetailPage == null && !_SettingsOpen) return;
+    FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
+      _DetailPage = null;
+      _SettingsOpen = false;
       _TabIndex = Next;
       _InspectedPeerFingerprint = null;
       _Issue = null;
@@ -163,10 +175,108 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
 
   void _HandleDeepLink(String Link) {
     if (!mounted) return;
-    _SelectTab(0);
+    final Target = Uri.tryParse(Link);
+    if (Target == null ||
+        Target.scheme != 'lanremote' ||
+        !const {'tasks', 'transfer'}.contains(Target.host) ||
+        Target.pathSegments.length != 1 ||
+        Target.pathSegments.single.isEmpty)
+      return;
+    if (!_TasksReady) {
+      _PendingLink = Link;
+      return;
+    }
+    unawaited(_ShowTasks(Target.pathSegments.single));
+  }
+
+  Future<void> _ShowTasks([String? Selected]) async {
+    final Key = Selected ?? '';
+    if (!mounted || !_OpenTaskLinks.add(Key)) return;
+    try {
+      await Navigator.of(context).push<void>(
+        ColorOsPageRoute(
+          (Page) => Scaffold(
+            appBar: AppBar(title: Text(Selected == null ? '任务中心' : '任务详情')),
+            body: MobileContent(
+              child: ListenableBuilder(
+                listenable: Listenable.merge([_Tasks, _Transfers]),
+                builder: (Context, _) {
+                  final Items = _Tasks.AllTasks.where(
+                    (T) => Selected == null || T.Id == Selected,
+                  ).toList();
+                  final Extra = _Transfers.All.where(
+                    (E) =>
+                        (Selected == null || E.Id == Selected) &&
+                        !Items.any((T) => T.Id == E.Id),
+                  );
+                  if (Items.isEmpty && Extra.isEmpty)
+                    return Center(
+                      child: Text(Selected == null ? '暂无任务' : '任务已移除或已过期'),
+                    );
+                  Widget RowFor(
+                    String Id,
+                    String Name,
+                    String Title,
+                    String Detail,
+                    IconData IconValue,
+                    double Progress,
+                  ) => Card(
+                    child: Column(
+                      children: [
+                        ListTile(
+                          leading: Icon(IconValue),
+                          title: Text(Title),
+                          subtitle: Text('$Name\n$Detail'),
+                          onTap: Selected == null
+                              ? () => unawaited(_ShowTasks(Id))
+                              : null,
+                        ),
+                        if (Progress > 0 && Progress < 1)
+                          LinearProgressIndicator(value: Progress),
+                      ],
+                    ),
+                  );
+                  return ListView(
+                    padding: const EdgeInsets.all(16),
+                    children: [
+                      for (final Task in Items)
+                        RowFor(
+                          Task.Id,
+                          Task.DeviceName,
+                          Task.Title,
+                          Task.Detail,
+                          switch (Task.Kind) {
+                            TaskKind.Terminal => Icons.terminal_rounded,
+                            TaskKind.Transfer => Icons.swap_vert_rounded,
+                            TaskKind.Session => Icons.desktop_windows_outlined,
+                            TaskKind.Batch => Icons.checklist_rounded,
+                          },
+                          Task.Progress,
+                        ),
+                      for (final Entry in Extra)
+                        RowFor(
+                          Entry.Id,
+                          Entry.DeviceName,
+                          Entry.FileName,
+                          Entry.Message,
+                          Icons.swap_vert_rounded,
+                          Entry.Progress,
+                        ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+    } finally {
+      _OpenTaskLinks.remove(Key);
+    }
   }
 
   Future<void> _Load() async {
+    final Version = ++_LoadVersion;
     _Busy = true;
     _Issue = null;
     try {
@@ -179,6 +289,7 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
         _Store.Read('account'),
         _Store.Read('preferences'),
       ]);
+      if (!mounted || Version != _LoadVersion) return;
       final Saved = Loaded[0] as String?;
       final Identity = Loaded[2] as DeviceIdentity;
       final Profile = Loaded[3] as String?;
@@ -195,12 +306,10 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
       final Devices = PairedDevice.Deduplicate(RawDevices);
       if (Devices.length != RawDevices.length) {
         unawaited(
-          _Store
-              .Write(
-                'devices',
-                jsonEncode(Devices.map((Device) => Device.ToJson()).toList()),
-              )
-              .catchError((Object _) {}),
+          _Store.Write(
+            'devices',
+            jsonEncode(Devices.map((Device) => Device.ToJson()).toList()),
+          ).catchError((Object _) {}),
         );
       }
       final Relay = Profile == null || Profile.isEmpty
@@ -210,10 +319,12 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
       if (AccountRaw != null && AccountRaw.isNotEmpty) {
         try {
           final AccountData = jsonDecode(AccountRaw) as Map<String, dynamic>;
-          _AccountName =
-              (AccountData['name'] as String? ?? '').trim().toLowerCase();
-          _AccountSecretHex =
-              (AccountData['secretHex'] as String? ?? '').trim().toLowerCase();
+          _AccountName = (AccountData['name'] as String? ?? '')
+              .trim()
+              .toLowerCase();
+          _AccountSecretHex = (AccountData['secretHex'] as String? ?? '')
+              .trim()
+              .toLowerCase();
           _AccountSecret = HexToSecretBytes(_AccountSecretHex);
           _AccountTag = _AccountSecret == null
               ? ''
@@ -234,26 +345,18 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
         } catch (_) {}
       }
 
-      // 首帧绘制前执行最多 180ms 的并行局域网极速探活（局域网通常 3-10ms 返回），
-      // 彻底消除冷启动时「空态 → 全部灰白离线 → 骤然跳变在线」的狂闪。
-      if (Devices.isNotEmpty && Identity.Certificate != 'fixture') {
-        try {
-          await Future.wait(
-            Devices.map((Peer) async {
-              final Reachable = await _Directory.QuickPingLan(Peer);
-              _Directory.SetOnline(Peer.Fingerprint, Reachable);
-            }),
-          ).timeout(const Duration(milliseconds: 180));
-        } catch (_) {}
+      // Only the authenticated probe can turn an unverified cold-start device online.
+      final ValidRecent = Devices.any((D) => D.Fingerprint == Last?['peer']);
+      if (Last != null && Last.isNotEmpty && !ValidRecent) {
+        unawaited(_Store.Write('recent', '{}').catchError((Object _) {}));
       }
-
       if (mounted) {
         setState(() {
           _Identity = Identity;
           _Devices = Devices;
           _Relay = Relay;
-          _RecentPeer = Last?['peer'];
-          _RecentTask = Last?['task'];
+          _RecentPeer = ValidRecent ? (Last?['peer']) : null;
+          _RecentTask = ValidRecent ? (Last?['task']) : null;
           _InitialLoaded = true;
           _Busy = false;
         });
@@ -261,7 +364,7 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
       unawaited(_LoadExtendedPreferences());
       unawaited(_ProbeDevicesSilently());
     } catch (_) {
-      if (mounted) {
+      if (mounted && Version == _LoadVersion) {
         setState(() {
           _Issue = '无法读取安全存储，请解锁设备并重试。';
           _InitialLoaded = true;
@@ -269,25 +372,34 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
         });
       }
     } finally {
-      _Busy = false;
+      if (Version == _LoadVersion) _Busy = false;
     }
   }
 
   Future<void> _LoadExtendedPreferences() async {
     try {
-      await _Tasks.Load();
-      await _Transfers.Load();
-      await TaskNotificationBridge.ConsumePendingLink();
+      if (!_TasksReady) {
+        await _Tasks.Load();
+        if (!mounted) return;
+        await _Transfers.Load();
+      }
+      final Cold = await TaskNotificationBridge.ConsumePendingLink();
+      if (!mounted) return;
+      _TasksReady = true;
+      final Link = _PendingLink ?? Cold;
+      _PendingLink = null;
+      if (Link != null) _HandleDeepLink(Link);
     } catch (_) {}
   }
 
   Future<void> _Save(List<PairedDevice> Devices) async {
+    final Version = ++_WriteVersion;
     final Cleaned = PairedDevice.Deduplicate(Devices);
     await _Store.Write(
       'devices',
       jsonEncode(Cleaned.map((Device) => Device.ToJson()).toList()),
     );
-    if (mounted) {
+    if (mounted && Version == _WriteVersion) {
       setState(() {
         _Devices = Cleaned;
         _Issue = null;
@@ -313,7 +425,27 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
   }
 
   void _Open(PairedDevice Peer, String Mode) {
-    if (_Identity == null) return;
+    if (!mounted || _Identity == null || _DesktopOpen || _DetailPage != null)
+      return;
+    var Recorded = false;
+    void Connected() {
+      if (Recorded ||
+          !mounted ||
+          !_Devices.any((D) => D.Fingerprint == Peer.Fingerprint))
+        return;
+      Recorded = true;
+      setState(() {
+        _RecentPeer = Peer.Fingerprint;
+        _RecentTask = Mode;
+      });
+      unawaited(
+        _Store.Write(
+          'recent',
+          jsonEncode({'peer': Peer.Fingerprint, 'task': Mode}),
+        ).catchError((Object _) {}),
+      );
+    }
+
     final Flag = switch (Mode) {
       '文件' => 1,
       '剪贴板' => 16,
@@ -326,11 +458,42 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
       HapticCue.ErrorReject();
       return;
     }
+    final Status = _Directory.DisplayStatus(Peer.Fingerprint);
+    if (Status == '身份核验未通过' || Status == '未授权') {
+      unawaited(
+        showDialog<bool>(
+          context: context,
+          builder: (Dialog) => AlertDialog(
+            title: Text(Status),
+            content: Text(
+              '请在电脑端核对设备身份和授权后重新配对。\n${Peer.Name} · ${Peer.Address}',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(Dialog, false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(Dialog, true),
+                child: const Text('重新配对'),
+              ),
+            ],
+          ),
+        ).then((Confirm) async {
+          if (mounted && Confirm == true) await _Add(Peer.Fingerprint);
+        }),
+      );
+      return;
+    }
     final ActivePeer = _WithAccountSecret(Peer);
     if (Mode == '桌面' || Mode == '只看' || Mode == '副屏') {
       final DesktopPage = MobileDesktopPage(
         ActivePeer,
         _Identity!,
+        OnConnected: Connected,
+        Tasks: _Tasks,
+        Transfers: _Transfers,
+        Capabilities: Supported,
         ViewOnly: Mode == '只看',
         ExtendSecondScreen: Mode == '副屏',
         BackdropBytes: _Directory.Thumbnails[ActivePeer.Fingerprint],
@@ -340,46 +503,49 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
       );
       setState(() {
         _InspectedPeerFingerprint = null;
-        _RecentPeer = Peer.Fingerprint;
-        _RecentTask = Mode;
+        _DesktopOpen = true;
         _Issue = null;
       });
-      unawaited(
-        _Store.UpdateMap('recent', (Fields) {
-          Fields['peer'] = Peer.Fingerprint;
-          Fields['task'] = Mode;
-        }).catchError((Object _) {}),
-      );
       // 远控桌面直接压入外层持久 Navigator（底层主页全程常驻不销毁，彻底消除连接/返回黑闪与抽搐）。
       unawaited(
-        Navigator.of(context).push<void>(
-          ColorOsDesktopPageRoute((_) => DesktopPage),
-        ),
+        Navigator.of(context)
+            .push<void>(ColorOsDesktopPageRoute((_) => DesktopPage))
+            .whenComplete(() => _DesktopOpen = false),
       );
       return;
     }
     final Page = switch (Mode) {
-      '终端' => TerminalsPage(ActivePeer, _Identity!, Tasks: _Tasks),
-      '文件' =>
-        MobileFilesPage(ActivePeer, _Identity!, Tasks: _Tasks, Queue: _Transfers),
-      '剪贴板' => MobileClipboardPage(ActivePeer, _Identity!),
-      '开发预览' => DevPreviewPage(ActivePeer, _Identity!),
+      '终端' => TerminalsPage(
+        ActivePeer,
+        _Identity!,
+        OnConnected: Connected,
+        Tasks: _Tasks,
+      ),
+      '文件' => MobileFilesPage(
+        ActivePeer,
+        _Identity!,
+        OnConnected: Connected,
+        Tasks: _Tasks,
+        Queue: _Transfers,
+      ),
+      '剪贴板' => MobileClipboardPage(
+        ActivePeer,
+        _Identity!,
+        OnConnected: Connected,
+      ),
+      '开发预览' => DevPreviewPage(ActivePeer, _Identity!, OnConnected: Connected),
       _ => null,
     };
-    if (Page == null) return;
+    if (Page != null) _ShowDetail(Page);
+  }
+
+  void _ShowDetail(Widget Page) {
+    if (!mounted || _DetailPage != null) return;
     setState(() {
       _DetailPage = Page;
       _DetailId++;
-      _RecentPeer = Peer.Fingerprint;
-      _RecentTask = Mode;
       _Issue = null;
     });
-    unawaited(
-      _Store.UpdateMap('recent', (Fields) {
-        Fields['peer'] = Peer.Fingerprint;
-        Fields['task'] = Mode;
-      }).catchError((Object _) {}),
-    );
   }
 
   Future<void> _ApplyAccountResult(AccountLanResult Saved) async {
@@ -398,7 +564,9 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
       _AccountSecret = HexToSecretBytes(Saved.SecretHex);
       _AccountTag = Saved.Tag;
     });
-    unawaited(PhoneHostChannel.SyncAccountCredentials(Saved.Tag, Saved.SecretHex));
+    unawaited(
+      PhoneHostChannel.SyncAccountCredentials(Saved.Tag, Saved.SecretHex),
+    );
   }
 
   Future<void> _SaveAccountName() async {
@@ -429,6 +597,8 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
       Labels: _Directory.For(Peer),
       Online: _Directory.Status[Peer.Fingerprint] == '在线',
       StatusRevision: _Directory.StatusRevision,
+      ReadStatus: () => _Directory.DisplayStatus(Peer.Fingerprint),
+      ReadThumbnail: () => _Directory.Thumbnails[Peer.Fingerprint],
       ReadOnline: () => _Directory.Status[Peer.Fingerprint] == '在线',
       Thumbnail: _Directory.Thumbnails[Peer.Fingerprint],
       Specs: _Directory.HostSpecs[Peer.Fingerprint],
@@ -439,7 +609,9 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
                 _WithAccountSecret(Peer),
                 Identity,
               );
-              if (Info != null) {
+              if (Info != null &&
+                  mounted &&
+                  !_Directory.HasVerifiedError(Peer.Fingerprint)) {
                 _Directory.SetOnline(Peer.Fingerprint, true);
                 if (mounted) setState(() {});
               }
@@ -450,7 +622,9 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
       OnEditLabels: () => _Labels(Peer),
       OnRemove: () async {
         final Removed = await _Forget(Peer);
-        if (Removed && mounted && _InspectedPeerFingerprint == Peer.Fingerprint) {
+        if (Removed &&
+            mounted &&
+            _InspectedPeerFingerprint == Peer.Fingerprint) {
           setState(() => _InspectedPeerFingerprint = null);
         }
         return Removed;
@@ -482,44 +656,53 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext Context) => LayoutBuilder(
     builder: (Context, Bounds) {
-      final IsLandscapeTablet = Bounds.maxWidth >= 840 && Bounds.maxHeight >= 460;
-      final IsTabletGrid = Bounds.maxWidth >= 600;
+      final IsLandscapeTablet =
+          Bounds.maxWidth >= 840 && Bounds.maxHeight >= 460;
+      final IsTabletGrid = Bounds.maxWidth >= 600 && Bounds.maxHeight >= 460;
+      final CompactLandscape = Bounds.maxWidth >= 540 && Bounds.maxHeight < 460;
       final Inspected = _InspectedPeerFingerprint == null
           ? null
-          : _Devices
-                .where((D) => D.Fingerprint == _InspectedPeerFingerprint)
-                .firstOrNull;
+          : _Devices.where(
+              (D) => D.Fingerprint == _InspectedPeerFingerprint,
+            ).firstOrNull;
       if (Inspected != null) {
         _LastInspectedPeer = Inspected;
       }
 
       if (!IsLandscapeTablet) {
+        final Tabs = IndexedStack(
+          index: _TabIndex,
+          children: [
+            _DevicesTab(
+              Context,
+              IsGrid: IsTabletGrid,
+              CompactLandscape: CompactLandscape,
+            ),
+            _AssistTab(Context, IsMedium: IsTabletGrid),
+            _ProfileTab(Context, IsMedium: IsTabletGrid),
+          ],
+        );
+        // Keep primary navigation outside the settings stack on portrait tablets.
+        // File and terminal workspaces retain the full screen.
+        final ProfileDetail = _SettingsOpen || _DetailPage is PhoneHostPage;
         final HomeScaffold = ColorOsBackdrop(
           Child: Stack(
             fit: StackFit.expand,
             children: [
               Scaffold(
                 backgroundColor: Colors.transparent,
-                extendBody: true,
-                body: IndexedStack(
-                  index: _TabIndex,
-                  children: [
-                    _DevicesTab(
-                      Context,
-                      IsGrid: IsTabletGrid,
-                      IsWide: false,
-                    ),
-                    _AssistTab(Context, IsWide: false, IsMedium: IsTabletGrid),
-                    _ProfileTab(Context, IsWide: false, IsMedium: IsTabletGrid),
-                  ],
-                ),
-                bottomNavigationBar: LiquidGlassTabBar(
-                  Items: _NavItems,
-                  SelectedIndex: _TabIndex,
-                  OnSelected: _SelectTab,
-                ),
+                extendBody: !CompactLandscape && !ProfileDetail,
+                body: IsTabletGrid ? _DetailNavigator(BaseChild: Tabs) : Tabs,
+                bottomNavigationBar:
+                    !IsTabletGrid || _DetailPage == null || ProfileDetail
+                    ? LiquidGlassTabBar(
+                        Items: _NavItems,
+                        SelectedIndex: _TabIndex,
+                        OnSelected: _SelectTab,
+                      )
+                    : null,
               ),
-              if (IsTabletGrid)
+              if (IsTabletGrid || Inspected != null)
                 _TabletDetailOverlay(
                   Context,
                   Peer: Inspected,
@@ -528,10 +711,9 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
             ],
           ),
         );
-        return _DetailNavigator(
-          BaseKey: const ValueKey('home'),
-          BaseChild: HomeScaffold,
-        );
+        return IsTabletGrid
+            ? HomeScaffold
+            : _DetailNavigator(BaseChild: HomeScaffold);
       }
 
       // 平板横屏（方案 A）：单一统一 ColorOsBackdrop + 左侧居中悬浮胶囊 + 全幅自适应主舞台
@@ -546,11 +728,7 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
               _ProfileTab(Context, IsWide: true, IsMedium: false),
             ],
           ),
-          _TabletDetailOverlay(
-            Context,
-            Peer: Inspected,
-            DrawerWidth: 404,
-          ),
+          _TabletDetailOverlay(Context, Peer: Inspected, DrawerWidth: 404),
         ],
       );
 
@@ -562,19 +740,9 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
               ColorOsTabletRail(
                 Items: _NavItems,
                 SelectedIndex: _TabIndex,
-                OnSelected: (Next) {
-                  if (_DetailPage != null) {
-                    setState(() => _DetailPage = null);
-                  }
-                  _SelectTab(Next);
-                },
+                OnSelected: _SelectTab,
               ),
-              Expanded(
-                child: _DetailNavigator(
-                  BaseKey: const ValueKey('tablet_stage'),
-                  BaseChild: TabletStage,
-                ),
-              ),
+              Expanded(child: _DetailNavigator(BaseChild: TabletStage)),
             ],
           ),
         ),
@@ -582,14 +750,14 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
     },
   );
 
-  Widget _DetailNavigator({
-    required ValueKey<String> BaseKey,
-    required Widget BaseChild,
-  }) =>
+  Widget _DetailNavigator({required Widget BaseChild}) =>
       NavigatorPopHandler<Object?>(
-        enabled: _DetailPage != null || _InspectedPeerFingerprint != null,
+        enabled:
+            _SettingsOpen ||
+            _DetailPage != null ||
+            _InspectedPeerFingerprint != null,
         onPopWithResult: (Result) {
-          if (_DetailPage != null) {
+          if (_DetailPage != null || _SettingsOpen) {
             _Navigator.currentState?.maybePop(Result);
           } else if (_InspectedPeerFingerprint != null && mounted) {
             setState(() {
@@ -601,7 +769,16 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
         child: Navigator(
           key: _Navigator,
           pages: [
-            ColorOsTransitionPage<void>(key: BaseKey, Child: BaseChild),
+            // 横竖屏只更新布局，不让旧主页脱离 Scaffold 后继续执行退场动画。
+            ColorOsTransitionPage<void>(
+              key: const ValueKey('home'),
+              Child: BaseChild,
+            ),
+            if (_SettingsOpen)
+              ColorOsTransitionPage<void>(
+                key: const ValueKey('settings'),
+                Child: _BuildSettingsPage(Embedded: false),
+              ),
             if (_DetailPage != null)
               ColorOsTransitionPage<void>(
                 key: ValueKey(_DetailId),
@@ -609,7 +786,10 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
               ),
           ],
           onDidRemovePage: (Page) {
-            if (Page.key == ValueKey(_DetailId) && mounted) {
+            if (!mounted) return;
+            if (Page.key == const ValueKey('settings') && _SettingsOpen) {
+              setState(() => _SettingsOpen = false);
+            } else if (Page.key == ValueKey(_DetailId) && _DetailPage != null) {
               setState(() => _DetailPage = null);
             }
           },
@@ -630,10 +810,7 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
           Icon(Icons.info_outline_rounded, color: Accent, size: 18),
           const SizedBox(width: 10),
           Expanded(
-            child: Text(
-              _Issue!,
-              style: Theme.of(Context).textTheme.bodyMedium,
-            ),
+            child: Text(_Issue!, style: Theme.of(Context).textTheme.bodyMedium),
           ),
           TextButton(
             onPressed: () => setState(() => _Issue = null),

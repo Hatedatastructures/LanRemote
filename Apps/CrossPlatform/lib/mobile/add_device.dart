@@ -150,7 +150,7 @@ class _AddMobileDeviceState extends State<AddMobileDevice>
           centerTitle: true,
           title: const Text('添加电脑'),
         ),
-        body: SafeArea(
+        body: MobileContent(
           child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
             children: [
@@ -171,13 +171,23 @@ class _AddMobileDeviceState extends State<AddMobileDevice>
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text('扫描电脑上的二维码', style: Theme.of(Context).textTheme.titleMedium),
+                          Text(
+                            '扫描电脑上的二维码',
+                            style: Theme.of(Context).textTheme.titleMedium,
+                          ),
                           const SizedBox(height: 2),
-                          Text('自动核验主机证书并完成配对', style: Theme.of(Context).textTheme.bodySmall),
+                          Text(
+                            '自动核验主机证书并完成配对',
+                            style: Theme.of(Context).textTheme.bodySmall,
+                          ),
                         ],
                       ),
                     ),
-                    ColorOsIcon(ColorOsGlyph.ChevronRight, ColorValue: ColorOsPalette.Muted(Dark), Size: 18),
+                    ColorOsIcon(
+                      ColorOsGlyph.ChevronRight,
+                      ColorValue: ColorOsPalette.Muted(Dark),
+                      Size: 18,
+                    ),
                   ],
                 ),
               ),
@@ -218,10 +228,16 @@ class _AddMobileDeviceState extends State<AddMobileDevice>
               if (_Status != null) ...[
                 const SizedBox(height: 14),
                 LuminousGlassCard(
-                  Padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  Padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 12,
+                  ),
                   Child: Semantics(
                     liveRegion: true,
-                    child: Text(_Status!, style: Theme.of(Context).textTheme.bodyMedium),
+                    child: Text(
+                      _Status!,
+                      style: Theme.of(Context).textTheme.bodyMedium,
+                    ),
                   ),
                 ),
               ],

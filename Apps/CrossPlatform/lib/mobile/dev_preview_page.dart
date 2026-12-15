@@ -1,3 +1,4 @@
+import 'coloros_style.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -49,8 +50,15 @@ class DevPreviewLeaseInfo {
 
 /// 限时开发服务预览页：仅允许主机回环高位端口（>=1024），带倒计时与一键撤销。
 class DevPreviewPage extends StatefulWidget {
-  const DevPreviewPage(this.Peer, this.Identity, {super.key, this.DefaultLabel = ''});
+  const DevPreviewPage(
+    this.Peer,
+    this.Identity, {
+    super.key,
+    this.OnConnected,
+    this.DefaultLabel = '',
+  });
 
+  final VoidCallback? OnConnected;
   final PairedDevice Peer;
   final DeviceIdentity Identity;
   final String DefaultLabel;
@@ -71,7 +79,9 @@ class _DevPreviewPageState extends State<DevPreviewPage> {
   @override
   void initState() {
     super.initState();
-    _LabelInput.text = widget.DefaultLabel.isEmpty ? '开发服务' : widget.DefaultLabel;
+    _LabelInput.text = widget.DefaultLabel.isEmpty
+        ? '开发服务'
+        : widget.DefaultLabel;
   }
 
   @override
@@ -111,6 +121,7 @@ class _DevPreviewPageState extends State<DevPreviewPage> {
       final Parsed = DevPreviewLeaseInfo.ParseReply(Reply.Body);
       if (Parsed == null) throw const MobileIssue('主机返回的预览租约格式无效。');
       if (!mounted) return;
+      widget.OnConnected?.call();
       _Countdown?.cancel();
       _Countdown = Timer.periodic(const Duration(seconds: 1), (_) {
         if (!mounted || _Lease == null) {
@@ -173,7 +184,7 @@ class _DevPreviewPageState extends State<DevPreviewPage> {
     final Left = Active?.SecondsLeft(DateTime.now()) ?? 0;
     return Scaffold(
       appBar: AppBar(title: Text('${widget.Peer.Name} · 开发预览')),
-      body: SafeArea(
+      body: MobileContent(
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
@@ -183,7 +194,10 @@ class _DevPreviewPageState extends State<DevPreviewPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('受限回环端口租约', style: Theme.of(Context).textTheme.titleMedium),
+                    Text(
+                      '受限回环端口租约',
+                      style: Theme.of(Context).textTheme.titleMedium,
+                    ),
                     const SizedBox(height: 8),
                     Text(_Status),
                     const SizedBox(height: 12),
@@ -227,8 +241,12 @@ class _DevPreviewPageState extends State<DevPreviewPage> {
                       ListTile(
                         contentPadding: EdgeInsets.zero,
                         leading: const Icon(Icons.lock_clock),
-                        title: Text('${Active.ProjectLabel} · 127.0.0.1:${Active.Port}'),
-                        subtitle: Text('租约 ${Active.LeaseId} · 剩余 ${Left ~/ 60} 分 ${Left % 60} 秒'),
+                        title: Text(
+                          '${Active.ProjectLabel} · 127.0.0.1:${Active.Port}',
+                        ),
+                        subtitle: Text(
+                          '租约 ${Active.LeaseId} · 剩余 ${Left ~/ 60} 分 ${Left % 60} 秒',
+                        ),
                       ),
                       FilledButton.tonalIcon(
                         onPressed: _Busy ? null : _RevokeLease,

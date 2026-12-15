@@ -10,39 +10,20 @@ extension _HomeDeviceCards on _MobileHomeState {
     final Ink = ColorOsPalette.Ink(Dark);
     final Muted = ColorOsPalette.Muted(Dark);
     final Accent = ColorOsPalette.Accent(Dark);
-    final Online = _Directory.Status[Peer.Fingerprint] == '在线';
+    final Status = _Directory.DisplayStatus(Peer.Fingerprint);
+    final Online = Status == '在线';
     final Selected = _InspectedPeerFingerprint == Peer.Fingerprint;
     final Meta = _Directory.For(Peer);
-    final StatusColor = Online
-        ? const Color(0xFF22C55E)
-        : (Dark ? const Color(0xFF94A3B8) : const Color(0xFF94A3B8));
+    final StatusColor = switch (Status) {
+      '在线' => const Color(0xFF39DC96),
+      '检测中' => const Color(0xFF87BAFF),
+      '离线' => const Color(0xFFCCD5E2),
+      _ => const Color(0xFFFFBD69),
+    };
     final Thumb = _Directory.Thumbnails[Peer.Fingerprint];
     final CardRadius = BorderRadius.circular(20);
 
-    Widget Wallpaper = Thumb != null
-        ? Image.memory(
-            Thumb,
-            fit: BoxFit.cover,
-            width: double.infinity,
-            height: double.infinity,
-            gaplessPlayback: true,
-          )
-        : CustomPaint(
-            painter: _UuWallpaperPainter(Dark: Dark, Online: Online),
-            child: const SizedBox.expand(),
-          );
-    if (!Online && Thumb != null) {
-      Wallpaper = ColorFiltered(
-        colorFilter: const ColorFilter.matrix(<double>[
-          0.26, 0.50, 0.08, 0, -14,
-          0.26, 0.50, 0.08, 0, -14,
-          0.26, 0.50, 0.08, 0, -14,
-          0, 0, 0, 1, 0,
-        ]),
-        child: Wallpaper,
-      );
-    }
-
+    final Wallpaper = DeviceWallpaper(Bytes: Thumb, Online: Online);
     return TactilePressFrame(
       PressedScale: 0.974,
       BorderRadiusValue: 20,
@@ -82,6 +63,10 @@ extension _HomeDeviceCards on _MobileHomeState {
                 // 上半：16:9.5 实时桌面壁纸（点击直接全屏远控）
                 GestureDetector(
                   onTap: () {
+                    if (!Online) {
+                      unawaited(_OpenDeviceDetail(Peer, TabletDrawer: true));
+                      return;
+                    }
                     HapticCue.Confirm();
                     _Open(Peer, '桌面');
                   },
@@ -147,7 +132,7 @@ extension _HomeDeviceCards on _MobileHomeState {
                                 ),
                                 const SizedBox(width: 5),
                                 Text(
-                                  Online ? '在线' : '离线',
+                                  Status,
                                   style: const TextStyle(
                                     fontSize: 11,
                                     fontWeight: FontWeight.w600,
@@ -159,29 +144,6 @@ extension _HomeDeviceCards on _MobileHomeState {
                             ),
                           ),
                         ),
-                        // 右下角一键连接轻意符
-                        if (Online)
-                          Positioned(
-                            right: 10,
-                            bottom: 10,
-                            child: Container(
-                              width: 32,
-                              height: 32,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: Colors.black.withValues(alpha: 0.46),
-                                border: Border.all(
-                                  color: Colors.white.withValues(alpha: 0.22),
-                                  width: 0.7,
-                                ),
-                              ),
-                              child: const Icon(
-                                Icons.play_arrow_rounded,
-                                color: Colors.white,
-                                size: 19,
-                              ),
-                            ),
-                          ),
                       ],
                     ),
                   ),
@@ -190,9 +152,8 @@ extension _HomeDeviceCards on _MobileHomeState {
                 Material(
                   color: Surface,
                   child: InkWell(
-                    onTap: () => unawaited(
-                      _OpenDeviceDetail(Peer, TabletDrawer: true),
-                    ),
+                    onTap: () =>
+                        unawaited(_OpenDeviceDetail(Peer, TabletDrawer: true)),
                     child: Padding(
                       padding: const EdgeInsets.fromLTRB(14, 11, 11, 12),
                       child: Row(
@@ -288,13 +249,18 @@ extension _HomeDeviceCards on _MobileHomeState {
 
   /// 网易 UU远程克制分栏设备卡片：
   /// 左侧紧凑壁纸缩略图（100dp 宽，离线自动去色变暗；在线高亮显示），右侧留出充裕空白与醒目在线状态胶囊。
-  Widget _UuDeviceCard(BuildContext Context, PairedDevice Peer) {
+  Widget _UuDeviceCard(
+    BuildContext Context,
+    PairedDevice Peer, {
+    bool Compact = false,
+  }) {
     final Dark = Theme.of(Context).brightness == Brightness.dark;
     final Surface = ColorOsPalette.Surface(Dark);
     final Ink = ColorOsPalette.Ink(Dark);
     final Muted = ColorOsPalette.Muted(Dark);
     final Accent = ColorOsPalette.Accent(Dark);
-    final Online = _Directory.Status[Peer.Fingerprint] == '在线';
+    final Status = _Directory.DisplayStatus(Peer.Fingerprint);
+    final Online = Status == '在线';
     final Meta = _Directory.For(Peer);
     final StatusColor = Online
         ? (Dark ? const Color(0xFF34D399) : const Color(0xFF15803D))
@@ -310,34 +276,7 @@ extension _HomeDeviceCards on _MobileHomeState {
         : (Dark ? const Color(0x3394A3B8) : const Color(0x2964748B));
 
     final Thumb = _Directory.Thumbnails[Peer.Fingerprint];
-    Widget WallpaperContent = Thumb != null
-        ? Image.memory(
-            Thumb,
-            fit: BoxFit.cover,
-            gaplessPlayback: true,
-          )
-        : CustomPaint(
-            painter: _UuWallpaperPainter(
-              Dark: Dark,
-              Online: Online,
-            ),
-          );
-    if (!Online) {
-      // 离线态壁纸轻微去色变暗，与在线态形成一眼可辨的图底反差
-      WallpaperContent = Opacity(
-        opacity: 0.56,
-        child: ColorFiltered(
-          colorFilter: const ColorFilter.matrix(<double>[
-            0.33, 0.33, 0.33, 0, 0,
-            0.33, 0.33, 0.33, 0, 0,
-            0.33, 0.33, 0.33, 0, 0,
-            0, 0, 0, 1, 0,
-          ]),
-          child: WallpaperContent,
-        ),
-      );
-    }
-
+    final WallpaperContent = DeviceWallpaper(Bytes: Thumb, Online: Online);
     return TactilePressFrame(
       PressedScale: 0.98,
       BorderRadiusValue: 20,
@@ -345,16 +284,6 @@ extension _HomeDeviceCards on _MobileHomeState {
         decoration: BoxDecoration(
           color: Surface,
           borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: Online
-                ? (Dark
-                    ? const Color(0x3D22C55E)
-                    : const Color(0x2E16A34A))
-                : (Dark
-                    ? Colors.white.withValues(alpha: 0.06)
-                    : Colors.white.withValues(alpha: 0.92)),
-            width: Online ? 1.0 : 0.85,
-          ),
           boxShadow: [
             BoxShadow(
               color: Colors.black.withValues(alpha: Dark ? 0.24 : 0.045),
@@ -368,18 +297,27 @@ extension _HomeDeviceCards on _MobileHomeState {
         child: Material(
           color: Colors.transparent,
           child: SizedBox(
-            height: 92,
+            height:
+                (Compact ? 78 : 92) +
+                (MediaQuery.textScalerOf(Context).scale(16) - 16).clamp(0, 48) *
+                    3,
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // 左侧紧凑壁纸预览（100dp 宽，严格同心圆角 20 - 8 = 12，给右侧留足防误触空间）
+                // 矮横屏使用更小的壁纸，给设备名和状态留出空间。
                 Padding(
                   padding: const EdgeInsets.fromLTRB(8, 8, 6, 8),
                   child: SizedBox(
-                    width: 100,
+                    width: Compact ? 76 : 100,
                     child: GestureDetector(
                       behavior: HitTestBehavior.opaque,
                       onTap: () {
+                        if (!Online) {
+                          unawaited(
+                            _OpenDeviceDetail(Peer, TabletDrawer: false),
+                          );
+                          return;
+                        }
                         HapticCue.Confirm();
                         _Open(Peer, '桌面');
                       },
@@ -396,36 +334,7 @@ extension _HomeDeviceCards on _MobileHomeState {
                               width: 0.6,
                             ),
                           ),
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              WallpaperContent,
-                              if (Online)
-                                Positioned(
-                                  right: 6,
-                                  bottom: 6,
-                                  child: Container(
-                                    width: 24,
-                                    height: 24,
-                                    decoration: BoxDecoration(
-                                      color: Colors.black.withValues(alpha: 0.48),
-                                      shape: BoxShape.circle,
-                                      border: Border.all(
-                                        color: Colors.white.withValues(
-                                          alpha: 0.35,
-                                        ),
-                                        width: 0.75,
-                                      ),
-                                    ),
-                                    child: const Icon(
-                                      Icons.play_arrow_rounded,
-                                      size: 15,
-                                      color: Colors.white,
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          ),
+                          child: WallpaperContent,
                         ),
                       ),
                     ),
@@ -436,7 +345,12 @@ extension _HomeDeviceCards on _MobileHomeState {
                   child: InkWell(
                     onTap: () => unawaited(_OpenDeviceDetail(Peer)),
                     child: Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 13, 14, 13),
+                      padding: Compact
+                          ? const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 6,
+                            )
+                          : const EdgeInsets.fromLTRB(12, 13, 14, 13),
                       child: Row(
                         children: [
                           Expanded(
@@ -460,50 +374,59 @@ extension _HomeDeviceCards on _MobileHomeState {
                                       ),
                                     ),
                                     const SizedBox(width: 8),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 8,
-                                        vertical: 2.5,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: StatusBg,
-                                        borderRadius: BorderRadius.circular(999),
-                                        border: Border.all(
-                                          color: StatusBorder,
-                                          width: 0.8,
+                                    Flexible(
+                                      child: FittedBox(
+                                        fit: BoxFit.scaleDown,
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 2.5,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: StatusBg,
+                                            borderRadius: BorderRadius.circular(
+                                              999,
+                                            ),
+                                            border: Border.all(
+                                              color: StatusBorder,
+                                              width: 0.8,
+                                            ),
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Container(
+                                                width: 6.5,
+                                                height: 6.5,
+                                                decoration: BoxDecoration(
+                                                  shape: BoxShape.circle,
+                                                  color: StatusDot,
+                                                  boxShadow: Online
+                                                      ? const [
+                                                          BoxShadow(
+                                                            color: Color(
+                                                              0x8022C55E,
+                                                            ),
+                                                            blurRadius: 5,
+                                                            spreadRadius: 1,
+                                                          ),
+                                                        ]
+                                                      : null,
+                                                ),
+                                              ),
+                                              const SizedBox(width: 4.5),
+                                              Text(
+                                                Status,
+                                                style: TextStyle(
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: StatusColor,
+                                                  height: 1.1,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
                                         ),
-                                      ),
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Container(
-                                            width: 6.5,
-                                            height: 6.5,
-                                            decoration: BoxDecoration(
-                                              shape: BoxShape.circle,
-                                              color: StatusDot,
-                                              boxShadow: Online
-                                                  ? const [
-                                                      BoxShadow(
-                                                        color: Color(0x8022C55E),
-                                                        blurRadius: 5,
-                                                        spreadRadius: 1,
-                                                      ),
-                                                    ]
-                                                  : null,
-                                            ),
-                                          ),
-                                          const SizedBox(width: 4.5),
-                                          Text(
-                                            Online ? '在线' : '离线',
-                                            style: TextStyle(
-                                              fontSize: 11,
-                                              fontWeight: FontWeight.w700,
-                                              color: StatusColor,
-                                              height: 1.1,
-                                            ),
-                                          ),
-                                        ],
                                       ),
                                     ),
                                   ],
@@ -518,7 +441,9 @@ extension _HomeDeviceCards on _MobileHomeState {
                                         color: Online
                                             ? Accent
                                             : Muted.withValues(alpha: 0.45),
-                                        borderRadius: BorderRadius.circular(4.5),
+                                        borderRadius: BorderRadius.circular(
+                                          4.5,
+                                        ),
                                       ),
                                       child: const Icon(
                                         Icons.window_rounded,
@@ -567,69 +492,4 @@ extension _HomeDeviceCards on _MobileHomeState {
       ),
     );
   }
-}
-
-/// 仿 UU远程 Windows 11 质感桌面缩略图（柔和蓝青渐层 + 流体弧面，零廉价卡通元素）。
-class _UuWallpaperPainter extends CustomPainter {
-  const _UuWallpaperPainter({required this.Dark, required this.Online});
-
-  final bool Dark;
-  final bool Online;
-
-  @override
-  void paint(Canvas CanvasValue, Size SizeValue) {
-    final RectFull = Offset.zero & SizeValue;
-    final BgPaint = Paint()
-      ..shader = LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-        colors: Online
-            ? (Dark
-                  ? const [Color(0xFF172554), Color(0xFF1D4ED8), Color(0xFF0EA5E9)]
-                  : const [Color(0xFFDBEAFE), Color(0xFF93C5FD), Color(0xFF3B82F6)])
-            : (Dark
-                  ? const [Color(0xFF1E293B), Color(0xFF334155)]
-                  : const [Color(0xFFE2E8F0), Color(0xFFCBD5E1)]),
-      ).createShader(RectFull);
-    CanvasValue.drawRect(RectFull, BgPaint);
-
-    // 柔和丝带几何光斑（模拟 Windows 11 Bloom 桌面观感）
-    final Path1 = Path()
-      ..moveTo(SizeValue.width * 0.15, SizeValue.height)
-      ..quadraticBezierTo(
-        SizeValue.width * 0.45,
-        SizeValue.height * 0.28,
-        SizeValue.width * 0.92,
-        SizeValue.height * 0.35,
-      )
-      ..lineTo(SizeValue.width, SizeValue.height)
-      ..close();
-    CanvasValue.drawPath(
-      Path1,
-      Paint()
-        ..color = (Online ? const Color(0xFF1D4ED8) : const Color(0xFF64748B))
-            .withValues(alpha: Dark ? 0.45 : 0.38),
-    );
-
-    final Path2 = Path()
-      ..moveTo(SizeValue.width * 0.32, SizeValue.height)
-      ..quadraticBezierTo(
-        SizeValue.width * 0.62,
-        SizeValue.height * 0.48,
-        SizeValue.width,
-        SizeValue.height * 0.62,
-      )
-      ..lineTo(SizeValue.width, SizeValue.height)
-      ..close();
-    CanvasValue.drawPath(
-      Path2,
-      Paint()
-        ..color = (Online ? const Color(0xFF2563EB) : const Color(0xFF475569))
-            .withValues(alpha: Dark ? 0.55 : 0.48),
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _UuWallpaperPainter Old) =>
-      Old.Dark != Dark || Old.Online != Online;
 }

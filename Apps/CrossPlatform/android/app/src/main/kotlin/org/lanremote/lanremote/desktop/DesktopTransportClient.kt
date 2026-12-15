@@ -27,12 +27,12 @@ internal class DesktopTransportClient(
     private val UdpPort: Int,
     KeyBytes: ByteArray,
     private val Running: AtomicBoolean,
-    private val OnVideoPlainFrame: (ByteArray, Int) -> Unit,
+    private val OnVideoPlainFrame: (ByteArray, Int, String) -> Unit,
     private val OnAudioPcm: (ByteArray, Int, Int) -> Unit,
     private val OnAudioAdpcm: (ByteArray, Int, Int) -> Unit,
-    private val OnRttSampleMs: (Double) -> Unit,
+    private val OnRttSampleMs: (String, Double) -> Unit,
     private val OnDisplayChanged: (DisplayChange) -> Unit,
-    private val OnWireBytesReceived: (Long) -> Unit,
+    private val OnLoss: (Int, Int, Int) -> Unit,
     private val OnTransportLost: (String) -> Unit,
 ) {
     companion object {
@@ -131,9 +131,10 @@ internal class DesktopTransportClient(
                 host = Host,
                 udpPort = UdpPort,
                 keyBytes = KeyBytesCopy,
-                onPlainPacket = OnVideoPlainFrame,
+                onPlainPacket = { Data, Size -> OnVideoPlainFrame(Data, Size, "UDP LAN") },
+                OnLoss = OnLoss,
                 onAudioAdpcm = OnAudioAdpcm,
-                onRttMs = OnRttSampleMs,
+                onRttMs = { Sample -> OnRttSampleMs("UDP LAN", Sample) },
             )
             UdpFec = Udp
             Thread({
@@ -233,11 +234,11 @@ internal class DesktopTransportClient(
         val Reader = DesktopFrameReader(KeySpec)
         try {
             while (Running.get()) {
-                val PlainLen = Reader.ReadDecrypted(Input, OnWireBytesReceived)
+                val PlainLen = Reader.ReadDecrypted(Input) {}
                 if (PlainLen <= 0) continue
                 val PlainBuf = Reader.PlainBuffer
                 when (PlainBuf[0]) {
-                    DesktopWireProtocol.MsgVideoAu -> OnVideoPlainFrame(PlainBuf, PlainLen)
+                    DesktopWireProtocol.MsgVideoAu -> OnVideoPlainFrame(PlainBuf, PlainLen, "TCP LAN")
                     DesktopWireProtocol.MsgAudioPcm -> if (PlainLen > 1) OnAudioPcm(PlainBuf, 1, PlainLen - 1)
                     DesktopWireProtocol.MsgAudioAdpcm -> if (PlainLen > 7) OnAudioAdpcm(PlainBuf, 1, PlainLen - 1)
                     DesktopWireProtocol.MsgPing -> if (PlainLen == 9) {
@@ -245,7 +246,7 @@ internal class DesktopTransportClient(
                         val NowUs = System.nanoTime() / 1000L
                         if (NowUs >= SentUs) {
                             val SampleMs = (NowUs - SentUs) / 1000.0
-                            if (SampleMs < 5000.0) OnRttSampleMs(SampleMs)
+                            if (SampleMs < 5000.0) OnRttSampleMs("TCP LAN", SampleMs)
                         }
                     }
                     DesktopWireProtocol.MsgDisplayChanged -> {

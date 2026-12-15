@@ -54,11 +54,14 @@ internal class TaskNotifications(private val HostActivity: Activity) : MethodCha
 
     fun HandleIntent(SourceIntent: Intent?) {
         val Link = SourceIntent?.getStringExtra(ExtraDeepLink) ?: return
-        if (DeepLinkChannel != null) {
-            DeepLinkChannel?.invokeMethod("openTaskLink", mapOf("link" to Link))
-        } else {
-            PendingDeepLink = Link
-        }
+        PendingDeepLink = Link
+        DeepLinkChannel?.invokeMethod("openTaskLink", mapOf("link" to Link), object : MethodChannel.Result {
+            override fun success(result: Any?) {
+                if (result == true && PendingDeepLink == Link) PendingDeepLink = null
+            }
+            override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) = Unit
+            override fun notImplemented() = Unit
+        })
     }
 
     fun OnPermissionResult(RequestCode: Int, GrantResults: IntArray) {

@@ -27,6 +27,10 @@ enum ColorOsGlyph {
   ChevronRight,
   More,
   Play,
+  ScreenOff,
+  WirelessDebug,
+  Battery,
+  Developer,
   Clean,
   Back,
   PersonAdd,
@@ -340,6 +344,38 @@ class _ColorOsIconPainter extends CustomPainter {
           ..close();
         CanvasValue.drawPath(Tri, Solid);
 
+      case ColorOsGlyph.ScreenOff:
+        final Phone = RoundBox(0.27, 0.07, 0.73, 0.93, 0.1);
+        CanvasValue.drawRRect(Phone, Fill);
+        CanvasValue.drawRRect(Phone, Stroke);
+        CanvasValue.drawLine(Pt(0.45, 0.81), Pt(0.55, 0.81), Stroke);
+        CanvasValue.drawLine(Pt(0.1, 0.12), Pt(0.9, 0.88), Stroke);
+      case ColorOsGlyph.WirelessDebug:
+        for (final Radius in [0.34, 0.55]) {
+          CanvasValue.drawArc(
+            Rect.fromCircle(center: Pt(0.5, 0.68), radius: Radius * S),
+            -math.pi * 0.75,
+            math.pi / 2,
+            false,
+            Stroke,
+          );
+        }
+        CanvasValue.drawLine(Pt(0.38, 0.59), Pt(0.23, 0.74), Stroke);
+        CanvasValue.drawLine(Pt(0.23, 0.74), Pt(0.38, 0.89), Stroke);
+        CanvasValue.drawLine(Pt(0.62, 0.59), Pt(0.77, 0.74), Stroke);
+        CanvasValue.drawLine(Pt(0.77, 0.74), Pt(0.62, 0.89), Stroke);
+      case ColorOsGlyph.Battery:
+        final Shell = RoundBox(0.07, 0.25, 0.82, 0.75, 0.1);
+        CanvasValue.drawRRect(Shell, Fill);
+        CanvasValue.drawRRect(Shell, Stroke);
+        CanvasValue.drawLine(Pt(0.95, 0.43), Pt(0.95, 0.57), Stroke);
+        CanvasValue.drawRRect(RoundBox(0.19, 0.37, 0.55, 0.63, 0.04), Solid);
+      case ColorOsGlyph.Developer:
+        CanvasValue.drawLine(Pt(0.29, 0.27), Pt(0.08, 0.5), Stroke);
+        CanvasValue.drawLine(Pt(0.08, 0.5), Pt(0.29, 0.73), Stroke);
+        CanvasValue.drawLine(Pt(0.71, 0.27), Pt(0.92, 0.5), Stroke);
+        CanvasValue.drawLine(Pt(0.92, 0.5), Pt(0.71, 0.73), Stroke);
+        CanvasValue.drawLine(Pt(0.58, 0.14), Pt(0.42, 0.86), Stroke);
       case ColorOsGlyph.Clean:
         CanvasValue.drawLine(Pt(0.22, 0.78), Pt(0.78, 0.22), Stroke);
         CanvasValue.drawCircle(Pt(0.32, 0.32), S * 0.06, Solid);

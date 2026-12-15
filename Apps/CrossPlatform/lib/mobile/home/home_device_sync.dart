@@ -19,11 +19,13 @@ extension _HomeDeviceSync on _MobileHomeState {
       if (Peer != null && mounted) {
         await _Save([
           Peer.Merge(
-            _Devices.where((Other) => Other.Fingerprint == Peer.Fingerprint)
-                .firstOrNull,
+            _Devices.where(
+              (Other) => Other.Fingerprint == Peer.Fingerprint,
+            ).firstOrNull,
           ),
           ..._Devices.where((Other) => Other.Fingerprint != Peer.Fingerprint),
         ]);
+        unawaited(_ProbeDevicesSilently());
       }
     } catch (_) {
       _SetState(() => _Issue = '设备未保存，请检查安全存储并重新配对。');
@@ -50,8 +52,9 @@ extension _HomeDeviceSync on _MobileHomeState {
   }
 
   Future<void> _SelectLanHost(DiscoveredLanHost Host) async {
-    final Existing =
-        _Devices.where((D) => D.Fingerprint == Host.Fingerprint).firstOrNull;
+    final Existing = _Devices.where(
+      (D) => D.Fingerprint == Host.Fingerprint,
+    ).firstOrNull;
     if (Existing != null) {
       final Updated = PairedDevice(
         Host.Name.isNotEmpty ? Host.Name : Existing.Name,
@@ -68,7 +71,9 @@ extension _HomeDeviceSync on _MobileHomeState {
           Updated.Name != Existing.Name) {
         await _Save([
           Updated,
-          ..._Devices.where((Other) => Other.Fingerprint != Updated.Fingerprint),
+          ..._Devices.where(
+            (Other) => Other.Fingerprint != Updated.Fingerprint,
+          ),
         ]);
       }
       _Open(Updated, '桌面');
@@ -113,7 +118,7 @@ extension _HomeDeviceSync on _MobileHomeState {
     if (_ProbingBackground || Identity == null || _Devices.isEmpty) return;
     if (Identity.Certificate == 'fixture') return;
     _ProbingBackground = true;
-    final Next = {..._Directory.Labels};
+    final Seen = <String>{};
     try {
       for (var I = 0; I < _Devices.length; I += 3) {
         var BatchChanged = false;
@@ -122,7 +127,7 @@ extension _HomeDeviceSync on _MobileHomeState {
             final Armed = _WithAccountSecret(Peer);
             final BeforeStatus = _Directory.Status[Peer.Fingerprint];
             if (await _Directory.Probe(Armed, Identity)) {
-              Next[Peer.Fingerprint] = _Directory.For(Peer).SeenNow();
+              Seen.add(Peer.Fingerprint);
               final Results = await Future.wait<Object?>([
                 _Directory.FetchThumbnail(Armed, Identity),
                 _Directory.FetchHostSpecs(Armed, Identity),
@@ -139,7 +144,13 @@ extension _HomeDeviceSync on _MobileHomeState {
         if (!mounted) return;
         if (BatchChanged) _SetState(() {});
       }
-      await _Directory.Save(Next);
+      if (mounted && Seen.isNotEmpty)
+        await _Directory.Save({
+          ..._Directory.Labels,
+          for (final Peer in _Devices)
+            if (Seen.contains(Peer.Fingerprint))
+              Peer.Fingerprint: _Directory.For(Peer).SeenNow(),
+        });
     } catch (_) {
     } finally {
       _ProbingBackground = false;
@@ -178,8 +189,18 @@ extension _HomeDeviceSync on _MobileHomeState {
           if (!Peer.HasLan) {
             return;
           }
-          var Reachable = await _Directory.QuickPingLan(Peer);
+          final Reachable = await _Directory.QuickPingLan(Peer);
+          if (!mounted ||
+              !_Devices.contains(Peer) ||
+              _Directory.HasVerifiedError(Peer.Fingerprint))
+            return;
           if (!Reachable && Peer.Relay != null && WasOnline) {
+            return;
+          }
+          if (Reachable && !WasOnline && Identity != null) {
+            if (await _Directory.Probe(_WithAccountSecret(Peer), Identity))
+              NewlyOnline.add(Peer);
+            AnyChanged = true;
             return;
           }
           if (_Directory.SetOnline(Peer.Fingerprint, Reachable)) {
@@ -217,7 +238,7 @@ extension _HomeDeviceSync on _MobileHomeState {
   }
 
   void _OnLanHostsChanged(List<DiscoveredLanHost> Hosts) {
-    if (!mounted) return;
+    if (!mounted || _Busy) return;
     _LatestLanHosts
       ..clear()
       ..addEntries(
@@ -262,7 +283,10 @@ extension _HomeDeviceSync on _MobileHomeState {
           Changed = true;
         } else if (SameLanIdx >= 0) {
           // 同 IP:Port 上已是不同指纹且未免批准，将旧记录标记为离线避免假在线
-          if (_Directory.SetOnline(UpdatedList[SameLanIdx].Fingerprint, false)) {
+          if (_Directory.SetOnline(
+            UpdatedList[SameLanIdx].Fingerprint,
+            false,
+          )) {
             Changed = true;
           }
         }
@@ -285,8 +309,12 @@ extension _HomeDeviceSync on _MobileHomeState {
           UpdatedList[MatchedIdx] = Matched;
           ListDirty = true;
         }
-        if (_Directory.SetOnline(Matched.Fingerprint, true)) {
-          Changed = true;
+        if (_Directory.Status[Matched.Fingerprint] != '在线') {
+          if (!_Directory.HasVerifiedError(Matched.Fingerprint) &&
+              !_ProbingBackground) {
+            unawaited(_QuickStatusSweep());
+          }
+          continue;
         }
         if (Identity != null && Identity.Certificate != 'fixture') {
           final LivePeer = _WithAccountSecret(Matched);
@@ -321,14 +349,14 @@ extension _HomeDeviceSync on _MobileHomeState {
   Future<void> _Refresh() async {
     if (_Busy || _Identity == null) return;
     _SetState(() => _Busy = true);
-    final Next = {..._Directory.Labels};
+    final Seen = <String>{};
     try {
       for (var I = 0; I < _Devices.length; I += 3) {
         await Future.wait(
           _Devices.skip(I).take(3).map((Peer) async {
             final Armed = _WithAccountSecret(Peer);
             if (await _Directory.Probe(Armed, _Identity!)) {
-              Next[Peer.Fingerprint] = _Directory.For(Peer).SeenNow();
+              Seen.add(Peer.Fingerprint);
               await Future.wait([
                 _Directory.FetchThumbnail(Armed, _Identity!),
                 _Directory.FetchHostSpecs(Armed, _Identity!),
@@ -339,7 +367,13 @@ extension _HomeDeviceSync on _MobileHomeState {
         if (!mounted) return;
         _SetState(() {});
       }
-      await _Directory.Save(Next);
+      if (mounted && Seen.isNotEmpty)
+        await _Directory.Save({
+          ..._Directory.Labels,
+          for (final Peer in _Devices)
+            if (Seen.contains(Peer.Fingerprint))
+              Peer.Fingerprint: _Directory.For(Peer).SeenNow(),
+        });
     } catch (_) {
       _SetState(() => _Issue = '无法刷新设备状态。');
     } finally {
@@ -369,9 +403,7 @@ extension _HomeDeviceSync on _MobileHomeState {
   Future<void> _WakeHost(PairedDevice Peer) async {
     final Mac = _Directory.For(Peer).MacAddress;
     if (Mac.isEmpty) {
-      _SetState(
-        () => _Issue = '${Peer.Name} 尚未登记 MAC 地址，请在「编辑分组与 MAC」中补充。',
-      );
+      _SetState(() => _Issue = '${Peer.Name} 尚未登记 MAC 地址，请在「编辑分组与 MAC」中补充。');
       return;
     }
     final Sent = await WakeOnLanSender.Send(Mac);

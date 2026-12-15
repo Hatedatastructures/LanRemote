@@ -1,3 +1,4 @@
+import 'coloros_style.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -5,6 +6,7 @@ import 'package:file_selector_platform_interface/file_selector_platform_interfac
 import 'package:material_ui/material_ui.dart';
 
 import 'add_device.dart';
+import 'lan_link.dart';
 import 'device_identity.dart';
 import 'mobile_files.dart';
 import 'mobile_pairing.dart';
@@ -17,10 +19,12 @@ class MobileFilesPage extends StatefulWidget {
     this.Peer,
     this.Identity, {
     super.key,
+    this.OnConnected,
     this.Tasks,
     this.Queue,
   });
 
+  final VoidCallback? OnConnected;
   final PairedDevice Peer;
   final DeviceIdentity Identity;
   final TaskCenterController? Tasks;
@@ -35,6 +39,52 @@ class _MobileFilesPageState extends State<MobileFilesPage> {
   late final TransferQueueController _Queue =
       widget.Queue ?? TransferQueueController(Tasks: widget.Tasks);
   final _Saved = <File>[];
+  final _Pending = <String, XFile>{};
+  String? _ActiveId;
+  int _LastProgress = 0;
+
+  void _SyncTransfer() {
+    final Id = _ActiveId;
+    if (Id == null) return;
+    final Entry = _Queue.All.where((E) => E.Id == Id).firstOrNull;
+    if (Entry == null || Entry.State == TransferState.Cancelled) {
+      _Session?.Close();
+    } else {
+      _Session?.SetPaused(
+        Entry.State == TransferState.Paused ||
+            Entry.State == TransferState.NeedsConfirm,
+      );
+    }
+  }
+
+  void _SendNext() {
+    if (!mounted ||
+        _ActiveId != null ||
+        _Session?.Ready != true ||
+        _Session!.Busy)
+      return;
+    for (final Id in _Pending.keys.toList()) {
+      final Source = _Pending.remove(Id)!;
+      if (!_Queue.All.any((E) => E.Id == Id && E.State == TransferState.Queued))
+        continue;
+      _ActiveId = Id;
+      _LastProgress = 0;
+      _Session!.Queue(Source);
+      break;
+    }
+  }
+
+  Future<void> _Finish(bool Accepted) async {
+    final Id = _ActiveId;
+    _ActiveId = null;
+    if (!mounted || Id == null) return;
+    if (Accepted) {
+      await _Queue.Complete(Id);
+    } else {
+      await _Queue.Fail(Id, '对方已拒收');
+    }
+  }
+
   String _Status = '正在连接电脑…';
   bool _Running = false;
   bool _Picking = false;
@@ -42,7 +92,8 @@ class _MobileFilesPageState extends State<MobileFilesPage> {
   @override
   void initState() {
     super.initState();
-    unawaited(_Queue.Load());
+    _Queue.addListener(_SyncTransfer);
+    if (widget.Queue == null) unawaited(_Queue.Load());
     unawaited(_Connect());
   }
 
@@ -67,34 +118,48 @@ class _MobileFilesPageState extends State<MobileFilesPage> {
         _Report,
         (File Value) {
           if (mounted) setState(() => _Saved.insert(0, Value));
-          unawaited(_RecordReceived(Value));
         },
       );
+      Session.OnConnected = widget.OnConnected;
+      Session.OnIdle = _SendNext;
+      Session.OnIncoming = (Name, Size) async {
+        if (!mounted) throw const MobileIssue('文件会话已关闭。');
+        _LastProgress = 0;
+        final Entry = await _Queue.Enqueue(
+          DeviceFingerprint: widget.Peer.Fingerprint,
+          DeviceName: widget.Peer.Name,
+          Direction: TransferDirection.Download,
+          FileName: Name,
+          LocalPath: '',
+          TotalBytes: Size,
+        );
+        _ActiveId = Entry.Id;
+      };
+      Session.OnProgress = (Count) async {
+        final Id = _ActiveId;
+        if (Id == null || !mounted) return;
+        final Now = DateTime.now().millisecondsSinceEpoch;
+        if (Now - _LastProgress < 250) return;
+        _LastProgress = Now;
+        await _Queue.Advance(Id, Count);
+      };
+      Session.OnFinished = _Finish;
       _Session = Session;
       await Session.Run();
     } catch (Error) {
       _Report(ConnectionMessage(Error));
     } finally {
+      final Id = _ActiveId;
+      _ActiveId = null;
+      if (mounted &&
+          Id != null &&
+          _Queue.All.any(
+            (E) => E.Id == Id && E.State != TransferState.Cancelled,
+          )) {
+        await _Queue.Fail(Id, '会话已中断，上传需重新发送，接收需对方重发');
+      }
       if (mounted) setState(() => _Running = false);
     }
-  }
-
-  Future<void> _RecordReceived(File Received) async {
-    try {
-      final Size = await Received.length();
-      final Hash = await TransferQueueController.ComputeFileSha256(Received);
-      final Entry = await _Queue.Enqueue(
-        DeviceFingerprint: widget.Peer.Fingerprint,
-        DeviceName: widget.Peer.Name,
-        Direction: TransferDirection.Download,
-        FileName: Received.uri.pathSegments.isEmpty
-            ? 'file'
-            : Received.uri.pathSegments.last,
-        LocalPath: Received.path,
-        TotalBytes: Size,
-      );
-      await _Queue.Complete(Entry.Id, Sha256Hex: Hash);
-    } catch (_) {}
   }
 
   Future<bool> _Accept(String Name, int Size) async {
@@ -138,7 +203,8 @@ class _MobileFilesPageState extends State<MobileFilesPage> {
         final ModifiedMs = LocalFile != null && await LocalFile.exists()
             ? (await LocalFile.stat()).modified.millisecondsSinceEpoch
             : 0;
-        await _Queue.Enqueue(
+        if (!mounted) return;
+        final Entry = await _Queue.Enqueue(
           DeviceFingerprint: widget.Peer.Fingerprint,
           DeviceName: widget.Peer.Name,
           Direction: TransferDirection.Upload,
@@ -147,10 +213,9 @@ class _MobileFilesPageState extends State<MobileFilesPage> {
           TotalBytes: Size,
           SourceModifiedMs: ModifiedMs,
         );
+        _Pending[Entry.Id] = Source;
       }
-      if (_Session?.Ready == true && _Session?.Busy == false) {
-        _Session?.Queue(Sources.first);
-      }
+      _SendNext();
     } catch (Error) {
       _Report(ConnectionMessage(Error));
     } finally {
@@ -159,6 +224,10 @@ class _MobileFilesPageState extends State<MobileFilesPage> {
   }
 
   Future<void> _ResumeEntry(TransferEntry Entry) async {
+    if (_Session?.Ready != true) {
+      _Report('请先重新连接文件会话。');
+      return;
+    }
     final State = await _Queue.PrepareResume(Entry.Id);
     if (!mounted) return;
     if (State == TransferState.NeedsConfirm) {
@@ -168,16 +237,45 @@ class _MobileFilesPageState extends State<MobileFilesPage> {
           title: const Text('源文件已修改'),
           content: Text('${Entry.FileName} 在暂停期间发生变化，需从头重新发送以保证文件完整性。是否继续？'),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(Dialog, false), child: const Text('取消')),
-            FilledButton(onPressed: () => Navigator.pop(Dialog, true), child: const Text('重新发送')),
+            TextButton(
+              onPressed: () => Navigator.pop(Dialog, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(Dialog, true),
+              child: const Text('重新发送'),
+            ),
           ],
         ),
       );
       if (Resend == true && Entry.LocalPath.isNotEmpty) {
-        _Session?.Queue(XFile(Entry.LocalPath, name: Entry.FileName));
+        if (!mounted) return;
+        if (_ActiveId == Entry.Id) {
+          _Session?.Close();
+          _Report('文件已变化，请重新连接后再次选择文件。');
+          return;
+        }
+        final Source = XFile(Entry.LocalPath, name: Entry.FileName);
+        final NewEntry = await _Queue.Enqueue(
+          DeviceFingerprint: Entry.DeviceFingerprint,
+          DeviceName: Entry.DeviceName,
+          Direction: TransferDirection.Upload,
+          FileName: Entry.FileName,
+          LocalPath: Entry.LocalPath,
+          TotalBytes: await Source.length(),
+          SourceModifiedMs: (await File(
+            Entry.LocalPath,
+          ).stat()).modified.millisecondsSinceEpoch,
+        );
+        await _Queue.Cancel(Entry.Id);
+        _Pending[NewEntry.Id] = Source;
+        _SendNext();
       }
     } else if (State == TransferState.Queued && Entry.LocalPath.isNotEmpty) {
-      _Session?.Queue(XFile(Entry.LocalPath, name: Entry.FileName));
+      if (_ActiveId != Entry.Id) {
+        _Pending[Entry.Id] = XFile(Entry.LocalPath, name: Entry.FileName);
+        _SendNext();
+      }
     }
   }
 
@@ -191,7 +289,11 @@ class _MobileFilesPageState extends State<MobileFilesPage> {
 
   @override
   void dispose() {
+    _Queue.removeListener(_SyncTransfer);
     _Session?.Close();
+    final Id = _ActiveId;
+    _ActiveId = null;
+    if (Id != null && widget.Queue != null) unawaited(_Queue.Fail(Id, '会话已结束'));
     if (widget.Queue == null) _Queue.dispose();
     super.dispose();
   }
@@ -199,7 +301,7 @@ class _MobileFilesPageState extends State<MobileFilesPage> {
   @override
   Widget build(BuildContext Context) => Scaffold(
     appBar: AppBar(title: Text('${widget.Peer.Name} · 文件与传输队列')),
-    body: SafeArea(
+    body: MobileContent(
       child: ListenableBuilder(
         listenable: _Queue,
         builder: (Context, _) {
@@ -213,12 +315,17 @@ class _MobileFilesPageState extends State<MobileFilesPage> {
                 spacing: 8,
                 children: [
                   FilledButton.icon(
-                    onPressed: !_Picking && _Session?.Ready == true ? _Pick : null,
+                    onPressed: !_Picking && _Session?.Ready == true
+                        ? _Pick
+                        : null,
                     icon: const Icon(Icons.upload_file),
                     label: const Text('选择文件入队发送'),
                   ),
                   if (!_Running)
-                    OutlinedButton(onPressed: _Connect, child: const Text('重新连接')),
+                    OutlinedButton(
+                      onPressed: _Connect,
+                      child: const Text('重新连接'),
+                    ),
                   if (_Running && _Session?.Ready == true)
                     TextButton(
                       onPressed: () {
@@ -231,8 +338,7 @@ class _MobileFilesPageState extends State<MobileFilesPage> {
               ),
               if (QueueItems.isNotEmpty) ...[
                 const SizedBox(height: 16),
-                Text('传输队列（支持暂停/断点续传/残片清理）',
-                    style: Theme.of(Context).textTheme.titleSmall),
+                Text('传输队列', style: Theme.of(Context).textTheme.titleSmall),
                 for (final Entry in QueueItems)
                   Card(
                     child: Padding(
@@ -259,22 +365,32 @@ class _MobileFilesPageState extends State<MobileFilesPage> {
                                   IconButton(
                                     tooltip: '暂停',
                                     icon: const Icon(Icons.pause),
-                                    onPressed: () => unawaited(_Queue.Pause(Entry.Id)),
+                                    onPressed: () =>
+                                        unawaited(_Queue.Pause(Entry.Id)),
                                   ),
-                                if (Entry.State == TransferState.Paused ||
-                                    Entry.State == TransferState.Failed ||
-                                    Entry.State == TransferState.NeedsConfirm)
+                                if ((Entry.Direction ==
+                                            TransferDirection.Upload ||
+                                        Entry.Id == _ActiveId) &&
+                                    (Entry.State == TransferState.Paused ||
+                                        Entry.State == TransferState.Failed ||
+                                        Entry.State ==
+                                            TransferState.NeedsConfirm ||
+                                        (Entry.State == TransferState.Queued &&
+                                            !_Pending.containsKey(Entry.Id) &&
+                                            _ActiveId != Entry.Id)))
                                   IconButton(
                                     tooltip: '继续/重试',
                                     icon: const Icon(Icons.play_arrow),
-                                    onPressed: () => unawaited(_ResumeEntry(Entry)),
+                                    onPressed: () =>
+                                        unawaited(_ResumeEntry(Entry)),
                                   ),
                                 if (Entry.State != TransferState.Completed &&
                                     Entry.State != TransferState.Cancelled)
                                   IconButton(
                                     tooltip: '取消并清理残片',
                                     icon: const Icon(Icons.cancel_outlined),
-                                    onPressed: () => unawaited(_Queue.Cancel(Entry.Id)),
+                                    onPressed: () =>
+                                        unawaited(_Queue.Cancel(Entry.Id)),
                                   ),
                               ],
                             ),

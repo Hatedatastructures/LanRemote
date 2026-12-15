@@ -19,9 +19,9 @@ extension _HomeDialogs on _MobileHomeState {
           padding: const EdgeInsets.fromLTRB(18, 2, 18, 20),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 460),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+            child: ListView(
+              shrinkWrap: true,
+
               children: [
                 Text(
                   '连接到 ${Host.Name}',
@@ -129,11 +129,17 @@ extension _HomeDialogs on _MobileHomeState {
       );
       if (Allow == true && mounted) {
         await _Save(
-          _Devices.where((Other) => Other.Fingerprint != Peer.Fingerprint)
-              .toList(),
+          _Devices.where(
+            (Other) => Other.Fingerprint != Peer.Fingerprint,
+          ).toList(),
         );
         await _Directory.RemoveDevice(Peer.Fingerprint);
+        await _Transfers.PurgeDevice(Peer.Fingerprint);
         await _Tasks.PurgeDevice(Peer.Fingerprint);
+        await _Store.UpdateMap(
+          'viewports',
+          (All) => All.remove(Peer.Fingerprint),
+        );
         if (_RecentPeer == Peer.Fingerprint && mounted) {
           _SetState(() {
             _DetailPage = null;
@@ -179,7 +185,8 @@ extension _HomeDialogs on _MobileHomeState {
         children: [
           AnimatedOpacity(
             opacity: Open ? (1.0 - DragFraction * 0.75) : 0.0,
-            duration: _DrawerDragDx > 0
+            duration:
+                _DrawerDragDx > 0 || MediaQuery.disableAnimationsOf(Context)
                 ? Duration.zero
                 : const Duration(milliseconds: 240),
             curve: const Cubic(0.22, 1.0, 0.36, 1.0),
@@ -200,8 +207,10 @@ extension _HomeDialogs on _MobileHomeState {
               onHorizontalDragUpdate: (Details) {
                 if (!Open) return;
                 _SetState(() {
-                  _DrawerDragDx = (_DrawerDragDx + Details.delta.dx)
-                      .clamp(0.0, DrawerWidth);
+                  _DrawerDragDx = (_DrawerDragDx + Details.delta.dx).clamp(
+                    0.0,
+                    DrawerWidth,
+                  );
                 });
               },
               onHorizontalDragEnd: (Details) {
@@ -226,7 +235,8 @@ extension _HomeDialogs on _MobileHomeState {
                 offset: Open
                     ? Offset(DragFraction, 0.0)
                     : const Offset(1.06, 0.0),
-                duration: _DrawerDragDx > 0
+                duration:
+                    _DrawerDragDx > 0 || MediaQuery.disableAnimationsOf(Context)
                     ? Duration.zero
                     : const Duration(milliseconds: 280),
                 curve: const Cubic(0.22, 1.0, 0.36, 1.0),

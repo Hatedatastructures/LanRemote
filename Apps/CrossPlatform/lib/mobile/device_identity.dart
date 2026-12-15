@@ -15,21 +15,26 @@ class MobileStore {
       _Channel.invokeMethod<String>('read', {'key': Key});
 
   Future<void> Write(String Key, String Value) =>
+      _Serialize(Key, () => _Write(Key, Value));
+
+  Future<void> _Write(String Key, String Value) =>
       _Channel.invokeMethod<void>('write', {'key': Key, 'value': Value});
 
   Future<void> UpdateMap(
     String Key,
     void Function(Map<String, dynamic>) Apply,
-  ) async {
+  ) => _Serialize(Key, () async {
+    final Value = await Read(Key);
+    final Fields = Value == null
+        ? <String, dynamic>{}
+        : jsonDecode(Value) as Map<String, dynamic>;
+    Apply(Fields);
+    await _Write(Key, jsonEncode(Fields));
+  });
+
+  Future<void> _Serialize(String Key, Future<void> Function() Action) async {
     final Before = _Changes[Key] ?? Future<void>.value();
-    final Next = Before.catchError((Object _) {}).then((_) async {
-      final Value = await Read(Key);
-      final Fields = Value == null
-          ? <String, dynamic>{}
-          : jsonDecode(Value) as Map<String, dynamic>;
-      Apply(Fields);
-      await Write(Key, jsonEncode(Fields));
-    });
+    final Next = Before.catchError((Object _) {}).then((_) => Action());
     _Changes[Key] = Next;
     try {
       await Next;
@@ -71,9 +76,9 @@ class DeviceIdentity {
   late final String Fingerprint = _ComputeFingerprint();
 
   String _ComputeFingerprint() {
-    final Lines = Certificate.split(RegExp(r'\r?\n'))
-        .where((Line) => Line.isNotEmpty && !Line.startsWith('-----'))
-        .join();
+    final Lines = Certificate.split(
+      RegExp(r'\r?\n'),
+    ).where((Line) => Line.isNotEmpty && !Line.startsWith('-----')).join();
     try {
       return sha256.convert(base64.decode(Lines)).toString().toLowerCase();
     } on FormatException {

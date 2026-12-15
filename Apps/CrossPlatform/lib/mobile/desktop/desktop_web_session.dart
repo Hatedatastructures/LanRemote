@@ -79,9 +79,11 @@ extension _DesktopWebSession on _MobileDesktopPageState {
           if (Stored['hostAudio'] is bool) {
             _HostAudioEnabled = Stored['hostAudio'] as bool;
           }
-          if (Stored['showPerfHud'] is bool) {
-            _ShowPerfHud = Stored['showPerfHud'] as bool;
+          if (Stored['syncClipboard'] is bool) {
+            _ClipboardEnabled = Stored['syncClipboard'] as bool;
           }
+          _ShowPerfHud = PerformanceHud.EnabledFor(Stored);
+          _DetailedHud = Stored['detailedHud'] == true;
           _Preferred = _QualityForSize(_SelectedWidth, _SelectedHeight);
           _Quality = _Preferred;
         } else if (mounted) {
@@ -131,7 +133,7 @@ extension _DesktopWebSession on _MobileDesktopPageState {
 
   void _HandleStreamEvent(Map<String, dynamic> Data) {
     if (!mounted) return;
-    if (Data['generation'] != _Epoch || _Active == null) return;
+    if (_Exiting || Data['generation'] != _Epoch || _Active == null) return;
     final Value = Data['value'];
     switch (Data['type']) {
       case 'answer':
@@ -148,17 +150,23 @@ extension _DesktopWebSession on _MobileDesktopPageState {
       case 'video':
         final VidW = Value is Map ? (Value['width'] as num?)?.toInt() ?? 0 : 0;
         final VidH = Value is Map ? (Value['height'] as num?)?.toInt() ?? 0 : 0;
-        final BufW =
-            Value is Map ? (Value['bufWidth'] as num?)?.toInt() ?? VidW : VidW;
-        final BufH =
-            Value is Map ? (Value['bufHeight'] as num?)?.toInt() ?? VidH : VidH;
-        final CropL =
-            Value is Map ? (Value['cropLeft'] as num?)?.toInt() ?? 0 : 0;
-        final CropT =
-            Value is Map ? (Value['cropTop'] as num?)?.toInt() ?? 0 : 0;
-        final HandlesCrop =
-            Value is Map ? (Value['handlesCrop'] as bool? ?? true) : true;
-        final SizeChanged = VidW > 0 &&
+        final BufW = Value is Map
+            ? (Value['bufWidth'] as num?)?.toInt() ?? VidW
+            : VidW;
+        final BufH = Value is Map
+            ? (Value['bufHeight'] as num?)?.toInt() ?? VidH
+            : VidH;
+        final CropL = Value is Map
+            ? (Value['cropLeft'] as num?)?.toInt() ?? 0
+            : 0;
+        final CropT = Value is Map
+            ? (Value['cropTop'] as num?)?.toInt() ?? 0
+            : 0;
+        final HandlesCrop = Value is Map
+            ? (Value['handlesCrop'] as bool? ?? true)
+            : true;
+        final SizeChanged =
+            VidW > 0 &&
             VidH > 0 &&
             (VidW != _NativeWidth ||
                 VidH != _NativeHeight ||
@@ -180,7 +188,6 @@ extension _DesktopWebSession on _MobileDesktopPageState {
             }
             _VideoLive = true;
             _Failed = false;
-            _ToolbarExpanded = false;
           });
           _TouchHud();
         }
@@ -209,55 +216,30 @@ extension _DesktopWebSession on _MobileDesktopPageState {
             _NativeHeight = StatH;
           });
         }
-        final Fps = (Value['fps'] as num?)?.round() ?? 0;
-        final PresentFps = (Value['presentFps'] as num?)?.round() ?? Fps;
-        final Low1Fps = (Value['low1Fps'] as num?)?.round() ?? 0;
-        final MaxGapMs = (Value['maxGapMs'] as num?)?.round() ?? 0;
-        final P95Ms = (Value['p95Ms'] as num?)?.round() ?? 0;
-        final DecodeMs = (Value['decodeMs'] as num?)?.toDouble() ?? 0;
-        final RttMs = (Value['rttMs'] as num?)?.toDouble() ?? 0;
-        final Mbps = (Value['mbps'] as num?)?.toDouble() ?? 0;
-        final CodecTag = (Value['codec'] as String? ?? '').toUpperCase();
-        final JbMs = (Value['jbMs'] as num?)?.toDouble() ?? 0;
-        final Dropped = (Value['dropped'] as num?)?.toInt() ?? 0;
-        final Decoder = Value['decoder'] as String? ?? '';
         final Frames = (Value['frames'] as num?)?.toInt() ?? 0;
-        debugPrint(
-          'MobilePerf ${Value['width']}x${Value['height']} codec=$CodecTag decFps=$Fps presentFps=$PresentFps low1=$Low1Fps rtt=${RttMs}ms dec=${DecodeMs}ms mbps=$Mbps maxGap=${MaxGapMs}ms p95=${P95Ms}ms jb=${JbMs}ms drop=$Dropped lost=${Value['lost']} impl=$Decoder',
-        );
         if (Frames > 0 && !_VideoLive) {
           _SetState(() {
             _VideoLive = true;
             _Failed = false;
-            _ToolbarExpanded = false;
           });
           _TouchHud();
         }
-        final DisplayFps = PresentFps > 0 ? PresentFps : Fps;
-        final LatencyPart = RttMs > 0
-            ? '延迟 ${RttMs < 10 ? RttMs.toStringAsFixed(1) : RttMs.round()}ms'
-            : '缓冲 ${JbMs.round()}ms';
-        final RatePart = Mbps > 0 ? ' · ${Mbps.toStringAsFixed(1)} Mbps' : '';
-        final CodecPart = CodecTag.isNotEmpty ? '$CodecTag · ' : '';
-        // 使用 ValueNotifier 更新遥测，绝不触发整页 setState 导致渲染重建卡顿
-        _Telemetry.value = _DesktopTelemetry(
-          Width: (Value['width'] as num?)?.toInt() ?? 0,
-          Height: (Value['height'] as num?)?.toInt() ?? 0,
-          Fps: DisplayFps,
-          Low1Fps: Low1Fps,
-          RttMs: RttMs,
-          DecodeMs: DecodeMs,
-          Mbps: Mbps,
-          Codec: CodecTag,
-          Stats:
-              '$CodecPart${Value['width']}×${Value['height']} · ${DisplayFps}fps${Low1Fps > 0 ? ' (1%Low $Low1Fps)' : ''} · $LatencyPart$RatePart',
+        final Sample = DesktopTelemetry(Value, DateTime.now());
+        if (Sample.Path != _Telemetry.value.Path) {
+          _LossSequence = null;
+          _PressureSamples = 0;
+        }
+        _Telemetry.value = Sample;
+        final Sequence = Sample.Read('lossSequence')?.toInt();
+        if (Sequence != null && Sequence == _LossSequence) break;
+        _LossSequence = Sequence;
+        final Loss = Sample.Read(
+          Value.containsKey('residualLossPercent')
+              ? 'residualLossPercent'
+              : 'lossPercent',
         );
-        _PressureSamples = (Value['lossPercent'] as num? ?? 0) >= 5
-            ? _PressureSamples + 1
-            : 0;
-        if (_PressureSamples >= 4 &&
-            !_ThermalLimit &&
-            _SelectedWidth > 1280) {
+        _PressureSamples = Loss != null && Loss >= 5 ? _PressureSamples + 1 : 0;
+        if (_PressureSamples >= 4 && !_ThermalLimit && _SelectedWidth > 1280) {
           _PressureSamples = 0;
           _SelectedWidth = 1280;
           _SelectedHeight = 720;
@@ -346,7 +328,7 @@ extension _DesktopWebSession on _MobileDesktopPageState {
         if (Hot) '温控降档',
         if (State['saving'] == true) '省电模式',
       ].join(' · ');
-      if (_Ready) unawaited(_AutoSyncClipboard());
+      if (_CanSync) unawaited(_AutoSyncClipboard());
       if (Net == 'cellular' && _Network != 'cellular' && !_CellularApproved) {
         _Network = Net;
         _Pause('已切换到蜂窝网络。');
@@ -375,7 +357,7 @@ extension _DesktopWebSession on _MobileDesktopPageState {
   }
 
   Future<void> _GameMenu(String Action) async {
-    if (!_Ready) return;
+    if (!_CanInput) return;
     try {
       if (Action == 'exit') {
         if (!_UsingNative && _WebMounted) {
@@ -389,7 +371,7 @@ extension _DesktopWebSession on _MobileDesktopPageState {
       }
       if (Action == 'choose') {
         final Profile = await PickGameLayout(context, widget.Peer.Fingerprint);
-        if (!mounted || !_Ready || Profile == null) return;
+        if (!mounted || !_CanInput || Profile == null) return;
         await Profile.Save(widget.Peer.Fingerprint);
         if (!mounted) return;
         _SetState(() {
@@ -399,7 +381,7 @@ extension _DesktopWebSession on _MobileDesktopPageState {
       } else {
         _SetState(() => _EditGame = !_EditGame);
       }
-      if (_Game != null && !_UsingNative && _WebMounted) {
+      if (_CanInput && _Game != null && !_UsingNative && _WebMounted) {
         await _Web.runJavaScript(
           'StartGame(${jsonEncode(_Game!.ToJson())},$_EditGame)',
         );
@@ -417,12 +399,15 @@ extension _DesktopWebSession on _MobileDesktopPageState {
     });
   }
 
-  /// 剪贴板强制默认后台静默双向同步（无开关、无审批弹窗）。
+  /// 只在允许输入时同步。模式切换后丢弃尚未返回的旧结果。
   Future<void> _AutoSyncClipboard({bool PreferLocal = false}) async {
-    if (_ClipboardSyncing || _Background || !mounted) return;
+    if (_ClipboardSyncing || !_CanSync || !mounted) return;
+    final Version = _InputVersion;
+    bool Current() => mounted && _CanSync && _InputVersion == Version;
     _ClipboardSyncing = true;
     try {
       final Local = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+      if (!Current()) return;
       if (PreferLocal &&
           Local != null &&
           Local.isNotEmpty &&
@@ -442,6 +427,7 @@ extension _DesktopWebSession on _MobileDesktopPageState {
         null,
         (_) {},
       );
+      if (!Current()) return;
       if (Remote != null &&
           Remote.isNotEmpty &&
           Remote != _LastSyncedClipboard &&

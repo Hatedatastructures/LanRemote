@@ -1,5 +1,8 @@
 package org.lanremote.lanremote
 
+import android.app.PictureInPictureParams
+import android.content.pm.PackageManager
+import android.util.Rational
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -40,6 +43,20 @@ class MainActivity : FlutterFragmentActivity() {
     private val NetworkWatcher by lazy { NetworkMonitor(applicationContext) }
     private val PhoneHost by lazy { org.lanremote.lanremote.phonehost.PhoneHostBridge(applicationContext) }
     private val ChannelCleanups = mutableListOf<() -> Unit>()
+    private var DisplayChannel: MethodChannel? = null
+
+    private fun EnterSessionPip(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+            !packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE) ||
+            isFinishing || isDestroyed
+        ) return false
+        return runCatching {
+            enterPictureInPictureMode(
+                PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build()
+            )
+        }.getOrDefault(false)
+    }
+
     private var NativeDesktop: NativeDesktopPlayer? = null
     private var MulticastLock: WifiManager.MulticastLock? = null
     private var AttachedRefreshSurface: SurfaceView? = null
@@ -222,6 +239,9 @@ class MainActivity : FlutterFragmentActivity() {
         super.onCreate(savedInstanceState)
         ApplyDisplayCutout()
         ApplyHighestRefreshRate()
+        addOnPictureInPictureModeChangedListener { Info ->
+            DisplayChannel?.invokeMethod("sessionPipChanged", Info.isInPictureInPictureMode)
+        }
     }
 
     override fun onStart() {
@@ -408,6 +428,7 @@ class MainActivity : FlutterFragmentActivity() {
         val DisplayCh = MethodChannel(Messenger, "lanremote/display").apply {
             setMethodCallHandler { Call, Reply ->
                 when (Call.method) {
+                    "enterSessionPip" -> Reply.success(EnterSessionPip())
                     "setSessionDisplay" -> {
                         val KeepScreenOn = Call.argument<Boolean>("keepScreenOn") ?: false
                         val Immersive = Call.argument<Boolean>("immersive") ?: false
@@ -428,7 +449,11 @@ class MainActivity : FlutterFragmentActivity() {
                 }
             }
         }
-        ChannelCleanups.add { DisplayCh.setMethodCallHandler(null) }
+        DisplayChannel = DisplayCh
+        ChannelCleanups.add {
+            DisplayChannel = null
+            DisplayCh.setMethodCallHandler(null)
+        }
         ChannelCleanups.add(PhoneHost.attach(flutterEngine))
     }
 }

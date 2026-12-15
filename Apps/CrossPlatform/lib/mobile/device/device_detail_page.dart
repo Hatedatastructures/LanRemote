@@ -23,6 +23,8 @@ class DeviceDetailPage extends StatefulWidget {
     required this.Labels,
     required this.Online,
     this.StatusRevision,
+    this.ReadStatus,
+    this.ReadThumbnail,
     this.ReadOnline,
     this.Thumbnail,
     this.Specs,
@@ -39,6 +41,8 @@ class DeviceDetailPage extends StatefulWidget {
   final DeviceLabels Labels;
   final bool Online;
   final ValueListenable<int>? StatusRevision;
+  final String Function()? ReadStatus;
+  final Uint8List? Function()? ReadThumbnail;
   final bool Function()? ReadOnline;
   final Uint8List? Thumbnail;
   final HostHardwareInfo? Specs;
@@ -115,6 +119,7 @@ class _DeviceDetailPageState extends State<DeviceDetailPage> {
     final Read = widget.ReadOnline;
     if (Read == null || !mounted) return;
     final Next = Read();
+    if (Next == _Online) setState(() {});
     if (Next != _Online) {
       setState(() => _Online = Next);
       if (Next && (_Specs == null || !_Specs!.HasAny)) {
@@ -137,7 +142,7 @@ class _DeviceDetailPageState extends State<DeviceDetailPage> {
       setState(() {
         if (Result != null && Result.HasAny) {
           _Specs = Result;
-          _Online = true;
+          _Online = widget.ReadOnline?.call() ?? true;
         }
         _LoadingSpecs = false;
       });
@@ -207,9 +212,92 @@ class _DeviceDetailPageState extends State<DeviceDetailPage> {
     final HeroSubtitle = (_Specs?.Os.isNotEmpty ?? false)
         ? _Specs!.Os
         : ((_Specs?.Uptime.isNotEmpty ?? false)
-            ? 'Windows · 已运行 ${_Specs!.Uptime}'
-            : 'Windows');
+              ? 'Windows · 已运行 ${_Specs!.Uptime}'
+              : 'Windows');
 
+    final Hero = DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(24),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: Dark ? 0.30 : 0.065),
+            blurRadius: 24,
+            spreadRadius: -4,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(24),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _DeviceHeroHeader(
+              PeerName: widget.Peer.Name,
+              HeroSubtitle: HeroSubtitle,
+              Online: _Online,
+              Dark: Dark,
+              Status: widget.ReadStatus?.call() ?? (_Online ? '在线' : '离线'),
+              Thumbnail: widget.ReadThumbnail == null
+                  ? widget.Thumbnail
+                  : widget.ReadThumbnail!(),
+              OnTapPreview: !_Online
+                  ? null
+                  : () {
+                      HapticCue.Confirm();
+                      _Dismiss();
+                      widget.OnOpenMode('桌面');
+                    },
+            ),
+            _DeviceActionsPanel(
+              Surface: Surface,
+              Subtle: Subtle,
+              Ink: Ink,
+              Accent: Accent,
+              OnOpenMode: (Mode) {
+                _Dismiss();
+                widget.OnOpenMode(Mode);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+    final Info = <Widget>[
+      _DeviceConnectionCard(
+        Peer: widget.Peer,
+        Ink: Ink,
+        Muted: Muted,
+        Hairline: Hairline,
+      ),
+      const SizedBox(height: 12),
+      _DeviceSpecsSection(
+        Peer: widget.Peer,
+        Online: _Online,
+        DetailsExpanded: _DetailsExpanded,
+        LoadingSpecs: _LoadingSpecs,
+        Copied: _Copied,
+        SpecRows: SpecRows,
+        NoteParts: NoteParts,
+        Ink: Ink,
+        Muted: Muted,
+        Accent: Accent,
+        Green: Green,
+        Hairline: Hairline,
+        OnToggleExpand: () {
+          HapticCue.Detent();
+          setState(() => _DetailsExpanded = !_DetailsExpanded);
+        },
+        OnRefreshSpecs: widget.OnRefreshSpecs != null
+            ? () => _RefreshSpecs()
+            : null,
+        OnCopyFingerprint: _CopyFingerprint,
+      ),
+    ];
+    final Window = MediaQuery.sizeOf(Context);
+    final Compact =
+        !widget.Embedded && Window.width >= 600 && Window.height < 460;
     final ContentList = ListView(
       padding: EdgeInsets.fromLTRB(
         16,
@@ -218,83 +306,20 @@ class _DeviceDetailPageState extends State<DeviceDetailPage> {
         widget.Embedded ? 20 : 28,
       ),
       children: [
-        // 顶部大图设备主块：壁纸 100% 贴边裁切到圆角（零外框内边距、零白边渗色）
-        DecoratedBox(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(24),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(
-                  alpha: Dark ? 0.30 : 0.065,
-                ),
-                blurRadius: 24,
-                spreadRadius: -4,
-                offset: const Offset(0, 8),
-              ),
+        if (Compact)
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: Hero),
+              const SizedBox(width: 14),
+              Expanded(child: Column(children: Info)),
             ],
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(24),
-            clipBehavior: Clip.antiAlias,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _DeviceHeroHeader(
-                  PeerName: widget.Peer.Name,
-                  HeroSubtitle: HeroSubtitle,
-                  Online: _Online,
-                  Dark: Dark,
-                  Thumbnail: widget.Thumbnail,
-                  OnTapPreview: () {
-                    HapticCue.Confirm();
-                    _Dismiss();
-                    widget.OnOpenMode('桌面');
-                  },
-                ),
-                _DeviceActionsPanel(
-                  Surface: Surface,
-                  Subtle: Subtle,
-                  Ink: Ink,
-                  Accent: Accent,
-                  OnOpenMode: (Mode) {
-                    _Dismiss();
-                    widget.OnOpenMode(Mode);
-                  },
-                ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 14),
-        _DeviceConnectionCard(
-          Peer: widget.Peer,
-          Ink: Ink,
-          Muted: Muted,
-          Hairline: Hairline,
-        ),
-        const SizedBox(height: 12),
-        _DeviceSpecsSection(
-          Peer: widget.Peer,
-          Online: _Online,
-          DetailsExpanded: _DetailsExpanded,
-          LoadingSpecs: _LoadingSpecs,
-          Copied: _Copied,
-          SpecRows: SpecRows,
-          NoteParts: NoteParts,
-          Ink: Ink,
-          Muted: Muted,
-          Accent: Accent,
-          Green: Green,
-          Hairline: Hairline,
-          OnToggleExpand: () {
-            HapticCue.Detent();
-            setState(() => _DetailsExpanded = !_DetailsExpanded);
-          },
-          OnRefreshSpecs: widget.OnRefreshSpecs != null
-              ? () => _RefreshSpecs()
-              : null,
-          OnCopyFingerprint: _CopyFingerprint,
-        ),
+          )
+        else ...[
+          Hero,
+          const SizedBox(height: 14),
+          ...Info,
+        ],
       ],
     );
 
@@ -362,7 +387,7 @@ class _DeviceDetailPageState extends State<DeviceDetailPage> {
         body: SafeArea(
           child: Center(
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 640),
+              constraints: BoxConstraints(maxWidth: Compact ? 920 : 640),
               child: ContentList,
             ),
           ),

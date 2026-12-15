@@ -355,11 +355,7 @@ class _TerminalHeroCard extends StatelessWidget {
     padding: const EdgeInsets.all(18),
     decoration: BoxDecoration(
       borderRadius: BorderRadius.circular(22),
-      gradient: const LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-        colors: [Color(0xFF141A26), Color(0xFF0C1018)],
-      ),
+      color: const Color(0xFF141A26),
       border: Border.all(
         color: Colors.white.withValues(alpha: 0.10),
         width: 0.85,
@@ -470,11 +466,7 @@ class _HostSessionRow extends StatelessWidget {
     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
     child: Row(
       children: [
-        LuminousIconBadge(
-          Glyph: ColorOsGlyph.Terminal,
-          Tone: Accent,
-          Size: 34,
-        ),
+        LuminousIconBadge(Glyph: ColorOsGlyph.Terminal, Tone: Accent, Size: 34),
         const SizedBox(width: 12),
         Expanded(
           child: Column(

@@ -26,6 +26,7 @@ internal class UdpFecClient(
     keyBytes: ByteArray,
     private val onPlainPacket: (ByteArray, Int) -> Unit,
     private val onAudioAdpcm: (ByteArray, Int, Int) -> Unit,
+    private val OnLoss: (Int, Int, Int) -> Unit,
     private val onRttMs: (Double) -> Unit,
 ) {
     companion object {
@@ -206,6 +207,39 @@ internal class UdpFecClient(
         }
     }
 
+    // Count original data shards once per finalized slice. Parity, duplicate
+    // datagrams and retransmissions must not inflate the denominator.
+    private val LossLock = Any()
+    private var Expected = 0
+    private var Missing = 0
+    private var Recovered = 0
+
+    private fun RecordSlice(Slot: FecFrameSlot, Absent: Int, Restored: Boolean) {
+        synchronized(LossLock) {
+            Expected += Slot.dataShards
+            Missing += Absent
+            if (Restored) Recovered += Absent
+        }
+    }
+
+    private fun Expire(Slot: FecFrameSlot) {
+        // Preserve the feedback contract (deficit including parity). The UI
+        // counts missing original data only, even when parity arrived first.
+        lostShardsWindow.addAndGet(Slot.missingDataCount())
+        val Absent = (0 until Slot.dataShards).count { Slot.shards[it] == null }
+        RecordSlice(Slot, Absent, false)
+    }
+
+    private fun Recover(Slot: FecFrameSlot): Boolean {
+        var Absent = 0
+        val Ok = ReedSolomonGf256.recoverSlot(Slot) { Count ->
+            Absent = Count
+            lostShardsWindow.addAndGet(Count)
+        }
+        RecordSlice(Slot, Absent, Ok)
+        return Ok
+    }
+
     private fun runFeedbackLoop() {
         val pingPayload = ByteArray(8)
         val fbPayload = ByteArray(10)
@@ -216,6 +250,12 @@ internal class UdpFecClient(
                 val rxBytes = rxBytesWindow.getAndSet(0)
                 val lost = lostShardsWindow.getAndSet(0)
                 val total = totalShardsWindow.getAndSet(0)
+                synchronized(LossLock) {
+                    OnLoss(Expected, Missing, Recovered)
+                    Expected = 0
+                    Missing = 0
+                    Recovered = 0
+                }
                 val lossPermille = if (total > 0) ((lost * 1000) / total).coerceIn(0, 1000) else 0
                 val rxKbps = ((rxBytes * 8L * 4L) / 1000L).toInt().coerceAtLeast(0)
                 SipHash13.writeBe32(fbPayload, 0, lastRttUs)
@@ -304,7 +344,7 @@ internal class UdpFecClient(
         while (iter.hasNext()) {
             val s = iter.next().value
             if (!s.isKey) {
-                if (!s.completed) lostShardsWindow.addAndGet(s.missingDataCount())
+                if (!s.completed) Expire(s)
                 iter.remove()
             }
         }
@@ -375,7 +415,7 @@ internal class UdpFecClient(
             while (slots.size >= 36) {
                 val evicted = slots.remove(slots.keys.first())
                 if (evicted != null && !evicted.completed) {
-                    lostShardsWindow.addAndGet(evicted.missingDataCount())
+                    Expire(evicted)
                     triggerKeyframeRecovery(nowNs)
                 }
             }
@@ -397,7 +437,7 @@ internal class UdpFecClient(
             while (iter.hasNext()) {
                 val entry = iter.next()
                 if (entry.value.frameId < frameId) {
-                    if (!entry.value.completed) lostShardsWindow.addAndGet(entry.value.missingDataCount())
+                    if (!entry.value.completed) Expire(entry.value)
                     iter.remove()
                 }
             }
@@ -445,7 +485,7 @@ internal class UdpFecClient(
             }
             if (ageNs >= maxAgeNs) {
                 if (!slot.completed) {
-                    lostShardsWindow.addAndGet(slot.missingDataCount())
+                    Expire(slot)
                     brokenGap = true
                 } else if (!slot.isKey && lastDeliveredFrame >= 0 && slot.frameId > lastDeliveredFrame + 1) {
                     // 暂存的后续 P 帧等不到前驱，确认断链
@@ -506,7 +546,7 @@ internal class UdpFecClient(
     private fun deliverSlotOnCompute(slot: FecFrameSlot) {
         if (!running.get()) return
         if (computeAwaitingKey && !slot.isKey) return
-        if (!ReedSolomonGf256.recoverSlot(slot) { missing -> lostShardsWindow.addAndGet(missing) }) {
+        if (!Recover(slot)) {
             computeAwaitingKey = true
             triggerKeyframeRecovery()
             return
@@ -534,7 +574,7 @@ internal class UdpFecClient(
         }
         var offset = 0
         for (slice in ordered) {
-            if (!ReedSolomonGf256.recoverSlot(slice) { missing -> lostShardsWindow.addAndGet(missing) }) {
+            if (!Recover(slice)) {
                 computeAwaitingKey = true
                 triggerKeyframeRecovery()
                 return

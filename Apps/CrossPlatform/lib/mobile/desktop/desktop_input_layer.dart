@@ -2,7 +2,7 @@ part of 'desktop_page.dart';
 
 extension _DesktopInputLayer on _MobileDesktopPageState {
   void _SendNativeInput(int Kind, [int A = 0, int B = 0]) {
-    if (!_Ready || widget.ViewOnly || !_UsingNative) return;
+    if (!_CanInput || !_UsingNative) return;
     final Packet = Uint8List(5);
     Packet[0] = Kind & 0xFF;
     Packet[1] = (A >> 8) & 0xFF;
@@ -21,8 +21,9 @@ extension _DesktopInputLayer on _MobileDesktopPageState {
   /// 发送手写笔原血压感与倾角事件（InputKind::PenPressure=14, InputKind::Pen=13 -> Windows POINTER_PEN_INFO）。
   void _SendNativePen(int Phase, PointerEvent E, int X12, int Y12) {
     if (Phase == 1 || Phase == 2) {
-      final PMax =
-          E.pressureMax > E.pressureMin ? (E.pressureMax - E.pressureMin) : 1.0;
+      final PMax = E.pressureMax > E.pressureMin
+          ? (E.pressureMax - E.pressureMin)
+          : 1.0;
       final NormP = ((E.pressure - E.pressureMin) / PMax).clamp(0.0, 1.0);
       final Pressure = (NormP * 1024.0).round().clamp(1, 1024);
       final TiltRad = E.tilt.clamp(0.0, 1.57);
@@ -49,7 +50,10 @@ extension _DesktopInputLayer on _MobileDesktopPageState {
     _NativeTouchKeepalive ??= Timer.periodic(
       const Duration(milliseconds: 200),
       (_) {
-        if (!mounted || !_Ready || !_UsingNative || _NativeTouchSlots.isEmpty) {
+        if (!mounted ||
+            !_CanInput ||
+            !_UsingNative ||
+            _NativeTouchSlots.isEmpty) {
           _NativeTouchKeepalive?.cancel();
           _NativeTouchKeepalive = null;
           return;
@@ -104,11 +108,19 @@ extension _DesktopInputLayer on _MobileDesktopPageState {
     _NativeDrag = false;
     _NativeLongPress = false;
     _NativePinching = false;
-    if (_UsingNative && _Ready) _SendNativeInput(6);
+    if (_UsingNative && _CanInput) {
+      _SendNativeInput(6);
+      for (final Slot in _ActivePads) {
+        for (var Channel = 0; Channel <= 6; Channel++) {
+          _SendNativeInput(11, (Slot << 8) | Channel, 0);
+        }
+      }
+      _ActivePads.clear();
+    }
   }
 
   Future<void> _CommitText(String Value) async {
-    if (Value.isEmpty || !_Ready) return;
+    if (Value.isEmpty || !_CanInput) return;
     if (_UsingNative) {
       for (final Unit in Value.codeUnits) {
         if (Unit == 10) {
@@ -126,7 +138,7 @@ extension _DesktopInputLayer on _MobileDesktopPageState {
   }
 
   Future<void> _SendCombo(List<int> Scancodes) async {
-    if (!_Ready) return;
+    if (!_CanInput) return;
     HapticCue.ModifierLock();
     if (_UsingNative) {
       for (final Code in Scancodes) {
@@ -159,8 +171,12 @@ extension _DesktopInputLayer on _MobileDesktopPageState {
         final BaseScale = FitPixel
             ? (1.0 / Dpr)
             : FitCover
-            ? (ViewW / VideoW > ViewH / VideoH ? ViewW / VideoW : ViewH / VideoH)
-            : (ViewW / VideoW < ViewH / VideoH ? ViewW / VideoW : ViewH / VideoH);
+            ? (ViewW / VideoW > ViewH / VideoH
+                  ? ViewW / VideoW
+                  : ViewH / VideoH)
+            : (ViewW / VideoW < ViewH / VideoH
+                  ? ViewW / VideoW
+                  : ViewH / VideoH);
         final DrawW = VideoW * BaseScale;
         final DrawH = VideoH * BaseScale;
         final OffsetX = (ViewW - DrawW) * 0.5;
@@ -241,6 +257,27 @@ extension _DesktopInputLayer on _MobileDesktopPageState {
               final Dy = (LocalPos.dy - PrevPos.dy) * Gain * 65535.0 / DrawH;
               _NativeCursorX = (_NativeCursorX + Dx).round().clamp(0, 65535);
               _NativeCursorY = (_NativeCursorY + Dy).round().clamp(0, 65535);
+              if (_Follow &&
+                  (DrawW * CurScale > ViewW || DrawH * CurScale > ViewH)) {
+                // Move the zoomed viewport only as the pointer reaches an edge.
+                final Cursor =
+                    Offset(
+                          OffsetX + DrawW * _NativeCursorX / 65535.0,
+                          OffsetY + DrawH * _NativeCursorY / 65535.0,
+                        ) *
+                        CurScale +
+                    Tf.Pan;
+                final Margin = math.min(24.0, math.min(ViewW, ViewH) * .1);
+                final Visible = Offset(
+                  Cursor.dx.clamp(Margin, ViewW - Margin),
+                  Cursor.dy.clamp(Margin, ViewH - Margin),
+                );
+                if (Visible != Cursor) {
+                  final Pan = ClampPan(Tf.Pan + (Visible - Cursor), CurScale);
+                  if (Pan != Tf.Pan)
+                    _NativeTransform.value = (Scale: CurScale, Pan: Pan);
+                }
+              }
             }
           } else {
             final BasePos = (LocalPos - Tf.Pan) / CurScale;
@@ -379,8 +416,9 @@ extension _DesktopInputLayer on _MobileDesktopPageState {
                   final B = List[1].Pos;
                   final Span = (A - B).distance.clamp(1.0, 10000.0);
                   final Center = (A + B) * 0.5;
-                  final PinchThreshold =
-                      _NativeTransform.value.Scale > 1.02 ? 0.06 : 0.13;
+                  final PinchThreshold = _NativeTransform.value.Scale > 1.02
+                      ? 0.06
+                      : 0.13;
                   if (!_NativePinching &&
                       ((Span / _NativeFirstSpan) - 1.0).abs() >
                           PinchThreshold) {
@@ -395,10 +433,7 @@ extension _DesktopInputLayer on _MobileDesktopPageState {
                     final RawPan = Center - BaseFocal * NextScale;
                     _NativeTransform.value = NextScale <= 1.01
                         ? (Scale: 1.0, Pan: Offset.zero)
-                        : (
-                            Scale: NextScale,
-                            Pan: ClampPan(RawPan, NextScale),
-                          );
+                        : (Scale: NextScale, Pan: ClampPan(RawPan, NextScale));
                   } else if (Tf.Scale > 1.02 || FitPixel) {
                     final Delta = Center - _NativeLastCenter;
                     _NativeTransform.value = (
@@ -530,7 +565,8 @@ extension _DesktopInputLayer on _MobileDesktopPageState {
                       child: SizedBox(
                         width: DrawW,
                         height: DrawH,
-                        child: (!_NativeHandlesCrop &&
+                        child:
+                            (!_NativeHandlesCrop &&
                                 (_NativeBufW > _NativeWidth ||
                                     _NativeBufH > _NativeHeight ||
                                     _NativeCropLeft > 0 ||
@@ -570,15 +606,17 @@ extension _DesktopInputLayer on _MobileDesktopPageState {
               builder: (_, Tf, _) {
                 if (Tf.Scale <= 1.03) return const SizedBox.shrink();
                 return Positioned(
-                  top: MediaQuery.paddingOf(Context).top + 10,
+                  top:
+                      MediaQuery.paddingOf(Context).top +
+                      (_ShowPerfHud && !_DetailedHud ? 50 : 10),
                   left: 0,
                   right: 0,
                   child: Center(
                     child: Material(
-                      color: _GlassBg,
+                      color: _Colors.Floating,
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(999),
-                        side: const BorderSide(color: _Hairline),
+                        side: BorderSide(color: _Colors.Line),
                       ),
                       child: InkWell(
                         borderRadius: BorderRadius.circular(999),
@@ -599,18 +637,18 @@ extension _DesktopInputLayer on _MobileDesktopPageState {
                             children: [
                               Text(
                                 '${Tf.Scale.toStringAsFixed(1)}×',
-                                style: const TextStyle(
-                                  color: Colors.white,
+                                style: TextStyle(
+                                  color: _Colors.Ink,
                                   fontSize: 12,
                                   fontWeight: FontWeight.w600,
                                   fontFeatures: [FontFeature.tabularFigures()],
                                 ),
                               ),
                               const SizedBox(width: 6),
-                              const Text(
+                              Text(
                                 '还原',
                                 style: TextStyle(
-                                  color: Color(0xFF60A5FA),
+                                  color: _Colors.Accent,
                                   fontSize: 11.5,
                                   fontWeight: FontWeight.w600,
                                 ),

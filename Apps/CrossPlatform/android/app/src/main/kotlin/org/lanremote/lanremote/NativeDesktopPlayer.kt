@@ -277,10 +277,10 @@ internal class NativeDesktopPlayer(
             UdpPort = UdpPort,
             KeyBytes = KeyBytes,
             Running = Running,
-            OnVideoPlainFrame = { PlainBuf, PlainLen -> VideoDecoder.EnqueueVideoAu(PlainBuf, PlainLen) },
+            OnVideoPlainFrame = VideoDecoder::EnqueueVideoAu,
             OnAudioPcm = { PlainBuf, Offset, Length -> Audio.EnqueuePcm(PlainBuf, Offset, Length) },
             OnAudioAdpcm = { AdpcmBuf, Offset, Length -> Audio.EnqueueAdpcm(AdpcmBuf, Offset, Length) },
-            OnRttSampleMs = { SampleMs -> Telemetry.RecordRttSampleMs(SampleMs) },
+            OnRttSampleMs = Telemetry::RecordRttSampleMs,
             OnDisplayChanged = { Change ->
                 VideoDecoder.OnDisplayChanged(Change.Width, Change.Height)
                 EmitEvent(
@@ -295,7 +295,7 @@ internal class NativeDesktopPlayer(
                     ),
                 )
             },
-            OnWireBytesReceived = { Bytes -> Telemetry.RecordReceivedBytes(Bytes) },
+            OnLoss = Telemetry::RecordLoss,
             OnTransportLost = { Reason -> NotifyLost(Reason) },
         )
 

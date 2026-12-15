@@ -1,3 +1,4 @@
+import 'coloros_style.dart';
 import 'dart:async';
 import 'package:local_auth_android/local_auth_android.dart';
 import 'package:local_auth_darwin/local_auth_darwin.dart';
@@ -70,7 +71,9 @@ class _MobileSecurityGateState extends State<MobileSecurityGate>
 
   Future<void> _Unlock() async {
     final Epoch = _LockGeneration;
-    if (await _Authenticate() && mounted && Epoch == _LockGeneration &&
+    if (await _Authenticate() &&
+        mounted &&
+        Epoch == _LockGeneration &&
         WidgetsBinding.instance.lifecycleState != AppLifecycleState.paused)
       setState(() {
         _Locked = false;
@@ -116,12 +119,17 @@ class _MobileSecurityGateState extends State<MobileSecurityGate>
     if (_Known && !_Locked)
       return MobileHome(LockedOnLeave: _Enabled, ToggleLock: _Toggle);
     return Scaffold(
-      body: SafeArea(
+      body: MobileContent(
         child: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
+          child: ListView(
+            padding: const EdgeInsets.all(24),
+            shrinkWrap: true,
             children: [
-              if (_Known) const Icon(Icons.lock_outline),
+              if (_Known)
+                const Padding(
+                  padding: EdgeInsets.all(24),
+                  child: Icon(Icons.lock_outline, size: 42),
+                ),
               if (_Issue != null) Text(_Issue!),
               if (_Known || _Issue != null)
                 FilledButton(

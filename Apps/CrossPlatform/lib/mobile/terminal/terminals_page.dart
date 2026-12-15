@@ -41,8 +41,15 @@ class _OpenTerminalTab {
 /// - 目录页：ColorOS 17 天光底布 + 暗色终端启动英雄卡 + 在线会话/项目/可续接分组卡片
 /// - 终端页：单顶栏全屏沉浸工作区（绝无双层 AppBar 堆叠），集约化标签切换 + 搜索 + 抽屉选项
 class TerminalsPage extends StatefulWidget {
-  const TerminalsPage(this.Peer, this.Identity, {super.key, this.Tasks});
+  const TerminalsPage(
+    this.Peer,
+    this.Identity, {
+    super.key,
+    this.OnConnected,
+    this.Tasks,
+  });
 
+  final VoidCallback? OnConnected;
   final PairedDevice Peer;
   final DeviceIdentity Identity;
   final TaskCenterController? Tasks;
@@ -169,8 +176,8 @@ class _TerminalsPageState extends State<TerminalsPage> {
 
   TerminalPageState? get _CurrentTerminalState =>
       (_ActiveTab >= 0 && _ActiveTab < _OpenTabs.length)
-          ? _OpenTabs[_ActiveTab].StateKey.currentState
-          : null;
+      ? _OpenTabs[_ActiveTab].StateKey.currentState
+      : null;
 
   @override
   Widget build(BuildContext Context) {

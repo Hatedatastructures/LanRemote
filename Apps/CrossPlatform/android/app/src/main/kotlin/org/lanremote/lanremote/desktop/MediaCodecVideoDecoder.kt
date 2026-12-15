@@ -157,6 +157,9 @@ internal class MediaCodecVideoDecoder(
                 Decoder.configure(CreateMediaFormat(Mime, false), TargetSurface, null, 0)
             }
             if (!Running.get()) throw CancellationException("stopped before codec start")
+            Decoder.setOnFrameRenderedListener({ _, _, TimeNs ->
+                Telemetry.RecordPresentation(TimeNs)
+            }, Main)
             Decoder.start()
             Codec = Decoder
             Log.i(
@@ -176,9 +179,9 @@ internal class MediaCodecVideoDecoder(
         FeedThread = Thread({ RunFeedLoop(Decoder) }, "LrNativeFeed").apply { start() }
     }
 
-    fun EnqueueVideoAu(PlainBuf: ByteArray, PlainLen: Int) {
+    fun EnqueueVideoAu(PlainBuf: ByteArray, PlainLen: Int, Path: String) {
         if (PlainLen <= DesktopWireProtocol.VideoHeaderBytes || PlainBuf[0] != DesktopWireProtocol.MsgVideoAu) return
-        Telemetry.RecordReceivedBytes(PlainLen.toLong())
+        Telemetry.RecordVideo(Path, PlainLen - DesktopWireProtocol.VideoHeaderBytes)
         val PtsUs = DesktopWireProtocol.ReadLongBe(PlainBuf, 1)
         val IsKey = (PlainBuf[9].toInt() and 1) != 0
         val AuLen = PlainLen - DesktopWireProtocol.VideoHeaderBytes

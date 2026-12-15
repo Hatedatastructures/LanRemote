@@ -4,14 +4,14 @@ extension _TerminalWorkspaceBar on _TerminalsPageState {
   /// 沉浸式单顶栏多标签终端工作区（绝对没有双层 AppBar 嵌套）。
   Widget _BuildTerminalWorkspace(BuildContext Context) {
     final Dark = _TerminalDark;
-    final ChromeBg = Dark ? const Color(0xFF111622) : const Color(0xFFF5F7FA);
+    final ChromeBg = ColorOsPalette.Canvas(Dark);
     final CanvasBg = Dark ? const Color(0xFF0B0F17) : const Color(0xFFFFFFFF);
-    final Ink = Dark ? const Color(0xFFE6EDF3) : const Color(0xFF111827);
-    final Muted = Dark ? const Color(0xFF8B949E) : const Color(0xFF6B7280);
+    final Ink = ColorOsPalette.Ink(Dark);
+    final Muted = ColorOsPalette.Muted(Dark);
     final BorderColor = Dark
         ? Colors.white.withValues(alpha: 0.08)
         : Colors.black.withValues(alpha: 0.08);
-    final Accent = Dark ? const Color(0xFF38BDF8) : const Color(0xFF007AFF);
+    final Accent = ColorOsPalette.Accent(Dark);
 
     return Scaffold(
       backgroundColor: CanvasBg,
@@ -120,6 +120,7 @@ extension _TerminalWorkspaceBar on _TerminalsPageState {
                     Project: Tab.Project,
                     ReadOnlySpectator: Tab.ReadOnlySpectator,
                     TakeoverWriter: Tab.TakeoverWriter,
+                    OnConnected: widget.OnConnected,
                     Tasks: widget.Tasks,
                     Embedded: true,
                     OnDarkChanged: (IsDark) {

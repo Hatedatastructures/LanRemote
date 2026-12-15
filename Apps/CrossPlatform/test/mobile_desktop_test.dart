@@ -66,10 +66,25 @@ void main() {
                   if (!Answer.isCompleted)
                     Answer.completeError(StateError(Data['value'] as String));
                 case 'stats':
-                  if (Data['value']['frames'] > 0 &&
-                      Data['value']['width'] > 0 &&
-                      !Frames.isCompleted)
+                  final Sample = Data['value'] as Map;
+                  if (Sample['frames'] > 0 &&
+                      Sample['width'] > 0 &&
+                      Sample['bps'] is num &&
+                      Sample['presentFps'] is num &&
+                      Sample['path'] is String &&
+                      !Frames.isCompleted) {
+                    expect(Sample['bps'], greaterThanOrEqualTo(0));
+                    expect(
+                      Sample['path'],
+                      anyOf(startsWith('WebRTC'), startsWith('TURN')),
+                    );
+                    if (Sample['lossPercent'] != null)
+                      expect(Sample['lossPercent'], inInclusiveRange(0, 100));
+                    if (Sample['rttMs'] != null)
+                      expect(Sample['rttMs'], greaterThanOrEqualTo(0));
+                    print('VIDEO_STATS=${jsonEncode(Sample)}');
                     Frames.complete();
+                  }
               }
             });
           case '/':
@@ -106,7 +121,7 @@ Socket.onmessage = ({data}) => {
           case '/desktop.js':
           case '/viewport.js':
           case '/input.js':
-        case '/game.js':
+          case '/game.js':
             Reply.headers.contentType = ContentType(
               'application',
               'javascript',
@@ -309,10 +324,13 @@ Socket.onmessage = ({data}) => {
                     );
                   }
                 case 'stats':
-                  final Frames = (Data['value']['frames'] as num?)?.toInt() ?? 0;
+                  final Frames =
+                      (Data['value']['frames'] as num?)?.toInt() ?? 0;
                   final W = (Data['value']['width'] as num?)?.toInt() ?? 0;
                   final H = (Data['value']['height'] as num?)?.toInt() ?? 0;
-                  if (Frames > 0 && W > 0 && H > 0 &&
+                  if (Frames > 0 &&
+                      W > 0 &&
+                      H > 0 &&
                       PendingFrames?.isCompleted == false) {
                     PendingFrames!.complete((W, H));
                   }
@@ -440,8 +458,9 @@ Socket.onmessage = ({data}) => {
             },
           );
           await Ready.future.timeout(const Duration(seconds: 20));
-          final (DecodedW, DecodedH) =
-              await PendingFrames.future.timeout(const Duration(seconds: 15));
+          final (DecodedW, DecodedH) = await PendingFrames.future.timeout(
+            const Duration(seconds: 15),
+          );
           expect(DecodedW, greaterThanOrEqualTo(320));
           expect(DecodedH, greaterThanOrEqualTo(180));
           // ignore: avoid_print

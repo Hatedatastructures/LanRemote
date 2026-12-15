@@ -6,22 +6,29 @@ extension _HomeDevicesTab on _MobileHomeState {
     BuildContext Context, {
     bool IsGrid = false,
     bool IsWide = false,
+    bool CompactLandscape = false,
   }) {
     final Dark = Theme.of(Context).brightness == Brightness.dark;
     final Accent = ColorOsPalette.Accent(Dark);
     final Surface = ColorOsPalette.Surface(Dark);
     final Muted = ColorOsPalette.Muted(Dark);
     final Ink = ColorOsPalette.Ink(Dark);
+    final Window = MediaQuery.of(Context);
+    final InlineSearch =
+        (IsWide && Window.textScaler.scale(16) <= 22) ||
+        (CompactLandscape &&
+            Window.size.width - Window.padding.horizontal >= 580 &&
+            Window.textScaler.scale(16) <= 20);
     final HorizontalPad = IsWide ? 28.0 : (IsGrid ? 22.0 : 16.0);
-    final BottomPad = IsWide ? 36.0 : 112.0;
+    final BottomPad = CompactLandscape ? 8.0 : (IsWide ? 36.0 : 112.0);
 
     final Filtered = _Devices.where(
-      (Peer) => _Directory.For(Peer).Matches(
-        _Query,
+      (Peer) => _Directory.For(
         Peer,
-        _Directory.Status[Peer.Fingerprint] ?? '',
-      ),
+      ).Matches(_Query, Peer, _Directory.DisplayStatus(Peer.Fingerprint)),
     ).toList();
+    // In a grid, keep non-online devices together. Each card retains its exact status.
+    final Grouped = IsGrid || CompactLandscape;
     final ShowSearch = _Devices.length >= 4 || _Query.isNotEmpty;
 
     final EmptyHero = Container(
@@ -56,11 +63,7 @@ extension _HomeDevicesTab on _MobileHomeState {
               color: Accent.withValues(alpha: 0.12),
               borderRadius: BorderRadius.circular(18),
             ),
-            child: Icon(
-              Icons.desktop_windows_rounded,
-              color: Accent,
-              size: 29,
-            ),
+            child: Icon(Icons.desktop_windows_rounded, color: Accent, size: 29),
           ),
           const SizedBox(height: 14),
           Text(
@@ -106,9 +109,7 @@ extension _HomeDevicesTab on _MobileHomeState {
     final DiscoverySection = NearbyDevices(
       (Id) => unawaited(_Add(Id)),
       LocalAccountTag: _AccountTag,
-      PairedFingerprints: {
-        for (final D in _Devices) D.Fingerprint,
-      },
+      PairedFingerprints: {for (final D in _Devices) D.Fingerprint},
       OnSelectLanHost: (Host) => unawaited(_SelectLanHost(Host)),
       OnHostsChanged: _OnLanHostsChanged,
       IsGrid: IsGrid,
@@ -124,27 +125,35 @@ extension _HomeDevicesTab on _MobileHomeState {
           Padding(
             padding: EdgeInsets.fromLTRB(
               HorizontalPad + (IsGrid ? 2 : 4),
-              IsWide ? 18 : 14,
+              CompactLandscape ? 4 : (IsWide ? 18 : 14),
               HorizontalPad,
-              10,
+              CompactLandscape ? 4 : 10,
             ),
             child: Row(
               children: [
-                Text(
-                  '可控设备',
-                  style: TextStyle(
-                    fontSize: IsWide ? 28 : 26,
-                    fontWeight: FontWeight.w700,
-                    color: Ink,
-                    letterSpacing: -0.4,
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        '可控设备',
+                        style: TextStyle(
+                          fontSize: CompactLandscape ? 22 : (IsWide ? 28 : 26),
+                          fontWeight: FontWeight.w700,
+                          color: Ink,
+                          letterSpacing: -0.4,
+                        ),
+                      ),
+                    ),
                   ),
                 ),
-                const Spacer(),
-                if (IsWide && ShowSearch) ...[
+                if (InlineSearch && ShowSearch) ...[
                   SizedBox(
                     width: 248,
-                    height: 38,
+                    height: 44,
                     child: TextField(
+                      controller: _SearchText,
                       onChanged: (V) => _SetState(() => _Query = V.trim()),
                       style: TextStyle(fontSize: 13.5, color: Ink),
                       decoration: InputDecoration(
@@ -159,7 +168,9 @@ extension _HomeDevicesTab on _MobileHomeState {
                           ),
                         ),
                         filled: true,
-                        fillColor: Surface.withValues(alpha: Dark ? 0.88 : 0.92),
+                        fillColor: Surface.withValues(
+                          alpha: Dark ? 0.88 : 0.92,
+                        ),
                         contentPadding: const EdgeInsets.symmetric(
                           horizontal: 12,
                           vertical: 8,
@@ -244,6 +255,7 @@ extension _HomeDevicesTab on _MobileHomeState {
             child: RefreshIndicator(
               onRefresh: _Refresh,
               child: ListView(
+                key: const PageStorageKey('device-scroll'),
                 physics: const AlwaysScrollableScrollPhysics(),
                 padding: EdgeInsets.fromLTRB(
                   HorizontalPad,
@@ -257,8 +269,9 @@ extension _HomeDevicesTab on _MobileHomeState {
                     const SizedBox(height: 10),
                   ],
 
-                  if (!IsWide && ShowSearch) ...[
+                  if (!InlineSearch && ShowSearch) ...[
                     TextField(
+                      controller: _SearchText,
                       onChanged: (V) => _SetState(() => _Query = V.trim()),
                       decoration: InputDecoration(
                         hintText: '搜索设备、地址或负责人',
@@ -288,65 +301,70 @@ extension _HomeDevicesTab on _MobileHomeState {
                   if (!_InitialLoaded) ...[
                     const SizedBox(height: 12),
                   ] else if (Filtered.isNotEmpty) ...[
-                    // 按真实在线状态分为「在线设备」与「离线设备」
-                    ...() {
-                      final OnlineList = Filtered.where(
-                        (P) => _Directory.Status[P.Fingerprint] == '在线',
-                      ).toList();
-                      final OfflineList = Filtered.where(
-                        (P) => _Directory.Status[P.Fingerprint] != '在线',
-                      ).toList();
-                      return [
-                        if (OnlineList.isNotEmpty) ...[
+                    for (final Status
+                        in Grouped
+                            ? const ['在线', '其他']
+                            : const [
+                                '在线',
+                                '检测中',
+                                '未授权',
+                                '身份核验未通过',
+                                '主机拒绝请求',
+                                '能力未确认',
+                                '离线',
+                              ])
+                      ...() {
+                        final Items = Filtered.where((Peer) {
+                          final State = _Directory.DisplayStatus(
+                            Peer.Fingerprint,
+                          );
+                          return Status == '其他'
+                              ? State != '在线'
+                              : State == Status;
+                        }).toList();
+                        if (Items.isEmpty) return <Widget>[];
+                        final Expanded = !_CollapsedGroups.contains(Status);
+                        return [
                           _GroupHeader(
-                            Title: '在线设备 ${OnlineList.length}',
-                            Expanded: _OnlineExpanded,
+                            Title:
+                                Status == '其他' &&
+                                    Items.every(
+                                      (Peer) =>
+                                          _Directory.DisplayStatus(
+                                            Peer.Fingerprint,
+                                          ) ==
+                                          '离线',
+                                    )
+                                ? '离线设备 ${Items.length}'
+                                : '${Status}设备 ${Items.length}',
+                            Expanded: Expanded,
                             Muted: Muted,
-                            DotColor: const Color(0xFF22C55E),
-                            OnTap: () => _SetState(
-                              () => _OnlineExpanded = !_OnlineExpanded,
-                            ),
+                            DotColor: switch (Status) {
+                              '在线' => const Color(0xFF22C55E),
+                              '离线' || '其他' => Muted,
+                              '检测中' => Accent,
+                              _ => const Color(0xFFF59E0B),
+                            },
+                            OnTap: () => _SetState(() {
+                              if (Expanded) {
+                                _CollapsedGroups.add(Status);
+                              } else {
+                                _CollapsedGroups.remove(Status);
+                              }
+                            }),
                           ),
-                          if (_OnlineExpanded)
-                            if (IsGrid)
-                              _BuildTabletDeviceGrid(Context, OnlineList)
+                          if (Expanded)
+                            if (IsGrid || CompactLandscape)
+                              _BuildDeviceGrid(Context, Items, CompactLandscape)
                             else
-                              for (final Peer in OnlineList)
+                              for (final Peer in Items)
                                 Padding(
-                                  key: ValueKey<String>(
-                                    'online_${Peer.Fingerprint}',
-                                  ),
+                                  key: ValueKey(Peer.Fingerprint),
                                   padding: const EdgeInsets.only(bottom: 12),
                                   child: _UuDeviceCard(Context, Peer),
                                 ),
-                        ],
-                        if (OfflineList.isNotEmpty) ...[
-                          if (OnlineList.isNotEmpty && IsGrid)
-                            const SizedBox(height: 6),
-                          _GroupHeader(
-                            Title: '离线设备 ${OfflineList.length}',
-                            Expanded: _OfflineExpanded,
-                            Muted: Muted,
-                            DotColor: const Color(0xFF94A3B8),
-                            OnTap: () => _SetState(
-                              () => _OfflineExpanded = !_OfflineExpanded,
-                            ),
-                          ),
-                          if (_OfflineExpanded)
-                            if (IsGrid)
-                              _BuildTabletDeviceGrid(Context, OfflineList)
-                            else
-                              for (final Peer in OfflineList)
-                                Padding(
-                                  key: ValueKey<String>(
-                                    'offline_${Peer.Fingerprint}',
-                                  ),
-                                  padding: const EdgeInsets.only(bottom: 12),
-                                  child: _UuDeviceCard(Context, Peer),
-                                ),
-                        ],
-                      ];
-                    }(),
+                        ];
+                      }(),
                     const SizedBox(height: 6),
                     DiscoverySection,
                   ] else if (IsGrid) ...[
@@ -374,47 +392,58 @@ extension _HomeDevicesTab on _MobileHomeState {
     );
   }
 
-  /// 方案 A：平板 2~3 列大壁纸画廊网格（按可用宽度自适应列数，每行天然等高、无文字缩放裁切）。
-  Widget _BuildTabletDeviceGrid(
+  /// 矮横屏沿用手机信息行，按实际安全宽度分列；平板保留壁纸卡片。
+  Widget _BuildDeviceGrid(
     BuildContext Context,
     List<PairedDevice> Peers,
-  ) =>
-      LayoutBuilder(
-        builder: (Context, Constraints) {
-          final Columns = Constraints.maxWidth >= 900 ? 3 : 2;
-          const Gap = 16.0;
-          final Rows = (Peers.length + Columns - 1) ~/ Columns;
-          return Column(
-            children: [
-              for (var R = 0; R < Rows; ++R) ...[
-                if (R > 0) const SizedBox(height: Gap),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    for (var C = 0; C < Columns; ++C) ...[
-                      if (C > 0) const SizedBox(width: Gap),
-                      Expanded(
-                        child: (R * Columns + C) < Peers.length
-                            ? KeyedSubtree(
-                                key: ValueKey<String>(
-                                  Peers[R * Columns + C].Fingerprint,
-                                ),
-                                child: _TabletDeviceCard(
-                                  Context,
-                                  Peers[R * Columns + C],
-                                ),
-                              )
-                            : const SizedBox.shrink(),
-                      ),
-                    ],
-                  ],
-                ),
+    bool Compact,
+  ) => LayoutBuilder(
+    builder: (Context, Constraints) {
+      final Columns = Compact
+          ? (Constraints.maxWidth >= 560 &&
+                    MediaQuery.textScalerOf(Context).scale(16) <= 20
+                ? 2
+                : 1)
+          : (Constraints.maxWidth >= 900 ? 3 : 2);
+      final Gap = Compact ? 10.0 : 16.0;
+      final Rows = (Peers.length + Columns - 1) ~/ Columns;
+      return Column(
+        children: [
+          for (var R = 0; R < Rows; ++R) ...[
+            if (R > 0) SizedBox(height: Gap),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (var C = 0; C < Columns; ++C) ...[
+                  if (C > 0) SizedBox(width: Gap),
+                  Expanded(
+                    child: (R * Columns + C) < Peers.length
+                        ? KeyedSubtree(
+                            key: ValueKey<String>(
+                              Peers[R * Columns + C].Fingerprint,
+                            ),
+                            child: Compact
+                                ? _UuDeviceCard(
+                                    Context,
+                                    Peers[R * Columns + C],
+                                    Compact: Columns == 2,
+                                  )
+                                : _TabletDeviceCard(
+                                    Context,
+                                    Peers[R * Columns + C],
+                                  ),
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+                ],
               ],
-              const SizedBox(height: 12),
-            ],
-          );
-        },
+            ),
+          ],
+          const SizedBox(height: 12),
+        ],
       );
+    },
+  );
 }
 
 class _GroupHeader extends StatelessWidget {

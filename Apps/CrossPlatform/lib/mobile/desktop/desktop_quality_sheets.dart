@@ -6,19 +6,9 @@ extension _DesktopQualitySheets on _MobileDesktopPageState {
     StateSetter SetLocal,
   ) => [
     // 帧率挡位：30 / 60 / 144（屏幕不支持 144Hz 时自动显示屏幕最高刷新率）
-    const Text(
-      '帧率挡位',
-      style: TextStyle(
-        color: _Muted,
-        fontSize: 12,
-        fontWeight: FontWeight.w600,
-      ),
-    ),
-    const SizedBox(height: 8),
     _BuildSegmentRow<int>(
-      Items: [
-        for (final Rate in _BuildFpsTiers()) (Rate, '$Rate Hz'),
-      ],
+      Label: '帧率',
+      Items: [for (final Rate in _BuildFpsTiers()) (Rate, '$Rate Hz')],
       Selected: _ResolvedTargetFps(),
       OnSelect: (Rate) {
         if (_ResolvedTargetFps() == Rate) return;
@@ -31,154 +21,133 @@ extension _DesktopQualitySheets on _MobileDesktopPageState {
         _ReconnectAfterPause('正在切换至 $Rate Hz…');
       },
     ),
-    const SizedBox(height: 14),
+    const SizedBox(height: 10),
 
-    // 码率挡位与实时滑块（局域网原生直连实时热切，无需重连）
-    Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        const Text(
-          '串流码率',
-          style: TextStyle(
-            color: _Muted,
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
-          ),
+    Material(
+      color: _Colors.Surface,
+      borderRadius: BorderRadius.circular(17),
+      clipBehavior: Clip.antiAlias,
+      child: ExpansionTile(
+        minTileHeight: 52,
+        leading: Icon(Icons.equalizer_rounded, color: _Colors.Muted, size: 21),
+        tilePadding: const EdgeInsets.symmetric(horizontal: 14),
+        childrenPadding: const EdgeInsets.symmetric(horizontal: 12),
+        title: _SettingTitle(
+          '码率',
+          _BitrateKbps == 0 ? '自动' : '${(_BitrateKbps / 1000).round()} Mbps',
         ),
-        Text(
-          _BitrateKbps == 0
-              ? '自动自适应 · 高帧优先'
-              : '${(_BitrateKbps / 1000).round()} Mbps${_UsingNative ? ' · 实时生效' : ''}',
-          style: const TextStyle(
-            color: _Muted,
-            fontSize: 11.5,
-            fontFeatures: [FontFeature.tabularFigures()],
+        children: [
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 7,
+            runSpacing: 7,
+            children: [
+              for (final Preset in const [
+                (0, '自动'),
+                (16000, '16M'),
+                (30000, '30M'),
+                (60000, '60M'),
+                (120000, '120M'),
+                (180000, '180M'),
+                (500000, '500M'),
+              ])
+                GestureDetector(
+                  onTap: () {
+                    if (_BitrateKbps == Preset.$1) return;
+                    HapticCue.Detent();
+                    SetLocal(() => _BitrateKbps = Preset.$1);
+                    _SetState(() => _BitrateKbps = Preset.$1);
+                    unawaited(_SaveDesktopPrefs());
+                    if (_UsingNative && _Ready) {
+                      if (Preset.$1 > 0) {
+                        NativeDesktopBridge.SetBitrate(Preset.$1);
+                      } else {
+                        final AutoKbps =
+                            _SelectedWidth * _SelectedHeight >= 3840 * 2160
+                            ? 60000
+                            : _SelectedWidth * _SelectedHeight >= 2560 * 1440
+                            ? 42000
+                            : 24000;
+                        NativeDesktopBridge.SetBitrate(AutoKbps);
+                      }
+                    } else if (_Ready) {
+                      Navigator.pop(PanelCtx);
+                      _ReconnectAfterPause('正在应用新码率…');
+                    }
+                  },
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 150),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 11.5,
+                      vertical: 6.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: _BitrateKbps == Preset.$1
+                          ? _Colors.Selected
+                          : _Colors.Surface,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: _BitrateKbps == Preset.$1
+                            ? _Colors.Accent
+                            : _Colors.Line,
+                      ),
+                    ),
+                    child: Text(
+                      Preset.$2,
+                      style: TextStyle(
+                        color: _BitrateKbps == Preset.$1
+                            ? _Colors.Accent
+                            : _Colors.Muted,
+                        fontSize: 12,
+                        fontWeight: _BitrateKbps == Preset.$1
+                            ? FontWeight.w600
+                            : FontWeight.w500,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                ),
+            ],
           ),
-        ),
-      ],
-    ),
-    const SizedBox(height: 8),
-    Wrap(
-      spacing: 7,
-      runSpacing: 7,
-      children: [
-        for (final Preset in const [
-          (0, '自动'),
-          (16000, '16M'),
-          (30000, '30M'),
-          (60000, '60M'),
-          (120000, '120M'),
-          (180000, '180M'),
-          (500000, '500M'),
-        ])
-          GestureDetector(
-            onTap: () {
-              if (_BitrateKbps == Preset.$1) return;
-              HapticCue.Detent();
-              SetLocal(() => _BitrateKbps = Preset.$1);
-              _SetState(() => _BitrateKbps = Preset.$1);
-              unawaited(_SaveDesktopPrefs());
-              if (_UsingNative && _Ready) {
-                if (Preset.$1 > 0) {
-                  NativeDesktopBridge.SetBitrate(Preset.$1);
-                } else {
-                  final AutoKbps =
-                      _SelectedWidth * _SelectedHeight >= 3840 * 2160
-                      ? 60000
-                      : _SelectedWidth * _SelectedHeight >= 2560 * 1440
-                      ? 42000
-                      : 24000;
-                  NativeDesktopBridge.SetBitrate(AutoKbps);
+          const SizedBox(height: 6),
+          SliderTheme(
+            data: SliderTheme.of(PanelCtx).copyWith(
+              activeTrackColor: _Colors.Accent,
+              inactiveTrackColor: _Colors.Line,
+              thumbColor: _Colors.Accent,
+              overlayColor: _Colors.Accent.withValues(alpha: 0.2),
+              trackHeight: 3,
+            ),
+            child: Slider(
+              min: 4,
+              max: 500,
+              divisions: 496,
+              value: (_BitrateKbps == 0 ? 30.0 : _BitrateKbps / 1000.0).clamp(
+                4.0,
+                500.0,
+              ),
+              onChanged: (Mbps) {
+                final NextKbps = (Mbps.round() * 1000).clamp(4000, 500000);
+                SetLocal(() => _BitrateKbps = NextKbps);
+              },
+              onChangeEnd: (Mbps) {
+                final NextKbps = (Mbps.round() * 1000).clamp(4000, 500000);
+                HapticCue.Detent();
+                _SetState(() => _BitrateKbps = NextKbps);
+                unawaited(_SaveDesktopPrefs());
+                if (_UsingNative && _Ready) {
+                  NativeDesktopBridge.SetBitrate(NextKbps);
                 }
-              } else if (_Ready) {
-                Navigator.pop(PanelCtx);
-                _ReconnectAfterPause('正在应用新码率…');
-              }
-            },
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 150),
-              padding: const EdgeInsets.symmetric(
-                horizontal: 11.5,
-                vertical: 6.5,
-              ),
-              decoration: BoxDecoration(
-                color: _BitrateKbps == Preset.$1 ? _UuBlue : _GroupBg,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                  color: _BitrateKbps == Preset.$1 ? _UuBlue : _Hairline,
-                ),
-              ),
-              child: Text(
-                Preset.$2,
-                style: TextStyle(
-                  color:
-                      _BitrateKbps == Preset.$1 ? Colors.white : Colors.white70,
-                  fontSize: 12,
-                  fontWeight: _BitrateKbps == Preset.$1
-                      ? FontWeight.w600
-                      : FontWeight.w500,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
+              },
             ),
           ),
-      ],
-    ),
-    const SizedBox(height: 6),
-    SliderTheme(
-      data: SliderTheme.of(PanelCtx).copyWith(
-        activeTrackColor: _UuBlue,
-        inactiveTrackColor: Colors.white12,
-        thumbColor: Colors.white,
-        overlayColor: _UuBlue.withValues(alpha: 0.2),
-        trackHeight: 3,
-      ),
-      child: Slider(
-        min: 4,
-        max: 500,
-        divisions: 496,
-        value: (_BitrateKbps == 0 ? 30.0 : _BitrateKbps / 1000.0).clamp(
-          4.0,
-          500.0,
-        ),
-        onChanged: (Mbps) {
-          final NextKbps = (Mbps.round() * 1000).clamp(4000, 500000);
-          SetLocal(() => _BitrateKbps = NextKbps);
-        },
-        onChangeEnd: (Mbps) {
-          final NextKbps = (Mbps.round() * 1000).clamp(4000, 500000);
-          HapticCue.Detent();
-          _SetState(() => _BitrateKbps = NextKbps);
-          unawaited(_SaveDesktopPrefs());
-          if (_UsingNative && _Ready) {
-            NativeDesktopBridge.SetBitrate(NextKbps);
-          }
-        },
+        ],
       ),
     ),
     const SizedBox(height: 10),
-
-    // 帧率推流模式：默认普通模式（按需帧率省流）；开启「帧率实时打满」后恒定满刷推帧、零延迟热切
-    Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        const Text(
-          '帧率模式',
-          style: TextStyle(
-            color: _Muted,
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-        Text(
-          _PerfFullFps ? '恒定满帧 · 实时生效' : '普通模式 · 按需节能',
-          style: const TextStyle(color: _Muted, fontSize: 11.5),
-        ),
-      ],
-    ),
-    const SizedBox(height: 8),
     _BuildSegmentRow<bool>(
-      Items: const [(false, '普通模式 (默认)'), (true, '帧率实时打满')],
+      Label: '帧率模式',
+      Items: const [(false, '按需刷新'), (true, '恒定帧率')],
       Selected: _PerfFullFps,
       OnSelect: (FullFps) {
         if (_PerfFullFps == FullFps) return;
@@ -194,20 +163,29 @@ extension _DesktopQualitySheets on _MobileDesktopPageState {
         }
       },
     ),
-    const SizedBox(height: 14),
+    const SizedBox(height: 10),
 
-    // 硬件编码格式（H.265 同码率清晰度提升约 45% 且更省无线带宽）
-    const Text(
-      '编码格式',
-      style: TextStyle(
-        color: _Muted,
-        fontSize: 12,
-        fontWeight: FontWeight.w600,
-      ),
+    // 画面填充模式
+    _BuildSegmentRow<String>(
+      Label: '画面填充',
+      Items: const [('fit', '适应'), ('cover', '铺满'), ('pixel', '原始 1:1')],
+      Selected: _DocumentMode,
+      OnSelect: (Mode) async {
+        HapticCue.Detent();
+        SetLocal(() {
+          _DocumentMode = Mode;
+          _Zoom = 1;
+        });
+        _SetState(() {});
+        await _ApplyViewport();
+        await _SaveViewport();
+      },
     ),
-    const SizedBox(height: 8),
+    const SizedBox(height: 10),
+    // 编码切换需要重新协商会话。
     _BuildSegmentRow<bool>(
-      Items: const [(true, 'H.265 (HEVC 推荐)'), (false, 'H.264 (兼容)')],
+      Label: '编码格式',
+      Items: const [(true, 'H.265'), (false, 'H.264')],
       Selected: _PreferHevc,
       OnSelect: (Hevc) {
         if (_PreferHevc == Hevc) return;
@@ -216,12 +194,10 @@ extension _DesktopQualitySheets on _MobileDesktopPageState {
         _SetState(() => _PreferHevc = Hevc);
         unawaited(_SaveDesktopPrefs());
         Navigator.pop(PanelCtx);
-        _ReconnectAfterPause(
-          Hevc ? '正在切换 H.265 硬件编码…' : '正在切换 H.264 编码…',
-        );
+        _ReconnectAfterPause(Hevc ? '正在切换 H.265 硬件编码…' : '正在切换 H.264 编码…');
       },
     ),
-    const SizedBox(height: 14),
+    const SizedBox(height: 10),
 
     // 被控端 Windows 系统 DPI 缩放（实时生效，无需断线重连，断开后自动还原）
     ValueListenableBuilder<({int Current, int Recommended, List<int> Values})>(
@@ -233,23 +209,23 @@ extension _DesktopQualitySheets on _MobileDesktopPageState {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
               children: [
-                const Text(
-                  '被控端系统缩放',
+                Text(
+                  '系统缩放',
                   style: TextStyle(
-                    color: _Muted,
+                    color: _Colors.Muted,
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
                 Text(
                   ScaleState.Current > 0
-                      ? '当前 ${ScaleState.Current}% · 断开自动恢复'
-                      : '实时生效 · 断开自动恢复',
-                  style: const TextStyle(
-                    color: _Muted,
+                      ? '${ScaleState.Current}% · 断开后恢复'
+                      : '断开后恢复',
+                  style: TextStyle(
+                    color: _Colors.Muted,
                     fontSize: 11,
                     fontFeatures: [FontFeature.tabularFigures()],
                   ),
@@ -263,7 +239,7 @@ extension _DesktopQualitySheets on _MobileDesktopPageState {
               children: [
                 for (final Percent in Options)
                   GestureDetector(
-                    onTap: _Ready
+                    onTap: _CanInput
                         ? () {
                             if (ScaleState.Current == Percent) {
                               return;
@@ -285,13 +261,13 @@ extension _DesktopQualitySheets on _MobileDesktopPageState {
                       ),
                       decoration: BoxDecoration(
                         color: ScaleState.Current == Percent
-                            ? _UuBlue
-                            : _GroupBg,
+                            ? _Colors.Selected
+                            : _Colors.Surface,
                         borderRadius: BorderRadius.circular(10),
                         border: Border.all(
                           color: ScaleState.Current == Percent
-                              ? _UuBlue
-                              : _Hairline,
+                              ? _Colors.Accent
+                              : _Colors.Line,
                         ),
                       ),
                       child: Text(
@@ -299,11 +275,11 @@ extension _DesktopQualitySheets on _MobileDesktopPageState {
                             ? '$Percent% 推荐'
                             : '$Percent%',
                         style: TextStyle(
-                          color: !_Ready
-                              ? const Color(0xFF475569)
+                          color: !_CanInput
+                              ? _Colors.Disabled
                               : ScaleState.Current == Percent
-                              ? Colors.white
-                              : Colors.white70,
+                              ? _Colors.Accent
+                              : _Colors.Muted,
                           fontSize: 12.5,
                           fontWeight: ScaleState.Current == Percent
                               ? FontWeight.w600
@@ -319,32 +295,7 @@ extension _DesktopQualitySheets on _MobileDesktopPageState {
         );
       },
     ),
-    const SizedBox(height: 14),
-
-    // 画面填充模式
-    const Text(
-      '画面填充',
-      style: TextStyle(
-        color: _Muted,
-        fontSize: 12,
-        fontWeight: FontWeight.w600,
-      ),
-    ),
-    const SizedBox(height: 8),
-    _BuildSegmentRow<String>(
-      Items: const [('fit', '适应画面'), ('cover', '铺满全屏'), ('pixel', '原始 1:1')],
-      Selected: _DocumentMode,
-      OnSelect: (Mode) async {
-        HapticCue.Detent();
-        SetLocal(() {
-          _DocumentMode = Mode;
-          _Zoom = 1;
-        });
-        _SetState(() {});
-        await _ApplyViewport();
-        await _SaveViewport();
-      },
-    ),
+    const SizedBox(height: 10),
   ];
 
   List<Widget> _BuildSessionSwitchesSection(
@@ -352,122 +303,201 @@ extension _DesktopQualitySheets on _MobileDesktopPageState {
     StateSetter SetLocal,
   ) => [
     // 其他会话开关
-    Container(
-      decoration: BoxDecoration(
-        color: _GroupBg,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: _Hairline),
-      ),
-      child: Column(
-        children: [
-          _BuildCompactSwitch(
-            Title: '电脑声音（实时低延迟音频）',
-            Value: _HostAudioEnabled,
-            OnChanged: (V) {
-              HapticCue.Toggle(V);
-              SetLocal(() => _HostAudioEnabled = V);
-              _SetState(() => _HostAudioEnabled = V);
-              if (_UsingNative) {
-                NativeDesktopBridge.SetAudioEnabled(V);
-              }
-              unawaited(_SaveViewport());
-            },
-          ),
-          const Divider(color: _Hairline, height: 1, indent: 14),
-          _BuildCompactSwitch(
-            Title: '双向语音麦克风（上行至电脑）',
-            Value: !_MicMuted,
-            OnChanged: _Ready
-                ? (V) async {
-                    HapticCue.Toggle(V);
-                    await _ToggleMic();
-                    if (PanelCtx.mounted) SetLocal(() {});
-                  }
-                : null,
-          ),
-          const Divider(color: _Hairline, height: 1, indent: 14),
-          _BuildCompactSwitch(
-            Title: '实时性能浮窗（帧率 / 延迟 / 码率）',
-            Value: _ShowPerfHud,
-            OnChanged: (V) {
-              HapticCue.Toggle(V);
-              SetLocal(() => _ShowPerfHud = V);
-              _SetState(() => _ShowPerfHud = V);
-              unawaited(_SaveViewport());
-            },
-          ),
-          const Divider(color: _Hairline, height: 1, indent: 14),
-          _BuildCompactSwitch(
-            Title: '指针自动跟随',
-            Value: _Follow,
-            OnChanged: (V) async {
-              SetLocal(() => _Follow = V);
-              _SetState(() {});
-              await _ApplyViewport();
-              await _SaveViewport();
-            },
-          ),
-          if (!widget.ViewOnly) ...[
-            const Divider(color: _Hairline, height: 1, indent: 14),
-            _BuildCompactSwitch(
-              Title: '被控端隐私屏（黑屏防偷窥）',
-              Value: _PrivacyBlank,
-              OnChanged: _Ready
-                  ? (V) {
-                      SetLocal(() => _PrivacyBlank = V);
-                      _SetState(() => _PrivacyBlank = V);
-                      _Active?.RequestPrivacy(
-                        BlankDisplay: _PrivacyBlank,
-                        LockOnDisconnect: _LockOnDisconnect,
-                      );
-                    }
-                  : null,
-            ),
-            const Divider(color: _Hairline, height: 1, indent: 14),
-            _BuildCompactSwitch(
-              Title: '断开后自动锁屏',
-              Value: _LockOnDisconnect,
-              OnChanged: _Ready
-                  ? (V) {
-                      SetLocal(() => _LockOnDisconnect = V);
-                      _SetState(() => _LockOnDisconnect = V);
-                      _Active?.RequestPrivacy(
-                        BlankDisplay: _PrivacyBlank,
-                        LockOnDisconnect: _LockOnDisconnect,
-                      );
-                    }
-                  : null,
-            ),
+    if (_Group != _ControlGroup.Tools && _Group != _ControlGroup.Picture)
+      Material(
+        color: _Colors.Surface,
+        clipBehavior: Clip.antiAlias,
+        borderRadius: BorderRadius.circular(17),
+        child: Column(
+          children: [
+            if (_Group == _ControlGroup.Sound) ...[
+              SessionSwitchRow(
+                Glyph: _UsingNative && _HostAudioEnabled
+                    ? Icons.volume_up_outlined
+                    : Icons.volume_off_outlined,
+                Title: '电脑声音',
+                Note: _UsingNative ? null : '需要原生直连',
+                Value: _UsingNative && _HostAudioEnabled,
+                OnChanged: !_UsingNative
+                    ? null
+                    : (V) {
+                        HapticCue.Toggle(V);
+                        SetLocal(() => _HostAudioEnabled = V);
+                        _SetState(() => _HostAudioEnabled = V);
+                        if (_UsingNative) {
+                          NativeDesktopBridge.SetAudioEnabled(V);
+                        }
+                        unawaited(_SaveViewport());
+                      },
+              ),
+              Divider(
+                color: _Colors.Line,
+                height: 1,
+                indent: 47,
+                endIndent: 14,
+              ),
+              SessionSwitchRow(
+                Glyph: _MicMuted
+                    ? Icons.mic_off_outlined
+                    : Icons.mic_none_rounded,
+                Title: '麦克风',
+                Note: !_UsingNative
+                    ? '需要原生直连'
+                    : _Viewing
+                    ? '仅观看时暂停'
+                    : _MicIssue,
+                Value: _UsingNative && !_MicMuted,
+                OnChanged: !_CanInput || !_UsingNative || _MicPending
+                    ? null
+                    : (V) async {
+                        if (_MicPending) return;
+                        SetLocal(() {
+                          _MicPending = true;
+                          _MicIssue = null;
+                        });
+                        try {
+                          await _ToggleMic();
+                          if (mounted && _CanInput) {
+                            if (_MicMuted == !V) {
+                              HapticCue.Toggle(V);
+                            } else {
+                              _MicIssue ??= '麦克风状态未改变，请检查权限';
+                            }
+                          }
+                        } on PlatformException {
+                          _MicIssue = '麦克风不可用，请检查权限';
+                        } finally {
+                          _MicPending = false;
+                          if (PanelCtx.mounted) SetLocal(() {});
+                        }
+                      },
+              ),
+            ],
+            if (_Group == _ControlGroup.Input) ...[
+              SessionSwitchRow(
+                Glyph: Icons.visibility_outlined,
+                Title: widget.ViewOnly ? '仅观看 · 当前连接只读' : '仅观看',
+                Value: _Viewing,
+                OnChanged: widget.ViewOnly || !_Ready || _ChangingMode
+                    ? null
+                    : (V) {
+                        Navigator.pop(PanelCtx);
+                        unawaited(_SetWatching(V));
+                      },
+              ),
+              if (!_Viewing && _Trackpad)
+                Divider(
+                  color: _Colors.Line,
+                  height: 1,
+                  indent: 47,
+                  endIndent: 14,
+                ),
+            ],
+            if (_Group == _ControlGroup.Input && !_Viewing && _Trackpad)
+              SessionSwitchRow(
+                Glyph: Icons.near_me_outlined,
+                Title: '指针自动跟随',
+                Value: _Follow,
+                OnChanged: (V) async {
+                  SetLocal(() => _Follow = V);
+                  if (!_UsingNative) await _ApplyViewport();
+                  await _SaveViewport();
+                },
+              ),
+            if (_Group == _ControlGroup.Safety) ...[
+              SessionSwitchRow(
+                Glyph: Icons.content_paste_rounded,
+                Title: '剪贴板同步',
+                Note: _Viewing ? '仅观看时暂停' : null,
+                Value: _ClipboardEnabled && !_Viewing,
+                OnChanged: !_CanInput
+                    ? null
+                    : (Value) {
+                        SetLocal(() => _ClipboardEnabled = Value);
+                        ++_InputVersion;
+                        unawaited(_SaveViewport());
+                      },
+              ),
+              if (!_Viewing) ...[
+                Divider(
+                  color: _Colors.Line,
+                  height: 1,
+                  indent: 47,
+                  endIndent: 14,
+                ),
+                SessionSwitchRow(
+                  Glyph: Icons.visibility_off_outlined,
+                  Title: '隐私屏',
+                  Note: '远控时让电脑屏幕变黑',
+                  Value: _PrivacyBlank,
+                  OnChanged: _CanInput
+                      ? (V) {
+                          SetLocal(() => _PrivacyBlank = V);
+                          _SetState(() => _PrivacyBlank = V);
+                          _Active?.RequestPrivacy(
+                            BlankDisplay: _PrivacyBlank,
+                            LockOnDisconnect: _LockOnDisconnect,
+                          );
+                        }
+                      : null,
+                ),
+                Divider(
+                  color: _Colors.Line,
+                  height: 1,
+                  indent: 47,
+                  endIndent: 14,
+                ),
+                SessionSwitchRow(
+                  Glyph: Icons.lock_outline_rounded,
+                  Title: '断开后锁屏',
+                  Value: _LockOnDisconnect,
+                  OnChanged: _CanInput
+                      ? (V) {
+                          SetLocal(() => _LockOnDisconnect = V);
+                          _SetState(() => _LockOnDisconnect = V);
+                          _Active?.RequestPrivacy(
+                            BlankDisplay: _PrivacyBlank,
+                            LockOnDisconnect: _LockOnDisconnect,
+                          );
+                        }
+                      : null,
+                ),
+              ],
+              if (widget.Peer.Relay != null) ...[
+                Divider(
+                  color: _Colors.Line,
+                  height: 1,
+                  indent: 47,
+                  endIndent: 14,
+                ),
+                SessionSwitchRow(
+                  Glyph: Icons.hub_outlined,
+                  Title: 'TURN TLS 中继',
+                  Value: _UseTls,
+                  OnChanged: (V) {
+                    SetLocal(() => _UseTls = V);
+                    _SetState(() => _UseTls = V);
+                    Navigator.pop(PanelCtx);
+                    _ReconnectAfterPause('正在切换中继路线…');
+                  },
+                ),
+              ],
+            ],
           ],
-          if (widget.Peer.Relay != null) ...[
-            const Divider(color: _Hairline, height: 1, indent: 14),
-            _BuildCompactSwitch(
-              Title: '使用 TURN TLS 穿透',
-              Value: _UseTls,
-              OnChanged: (V) {
-                SetLocal(() => _UseTls = V);
-                _SetState(() => _UseTls = V);
-                Navigator.pop(PanelCtx);
-                _ReconnectAfterPause('正在切换中继路线…');
-              },
-            ),
-          ],
-        ],
+        ),
       ),
-    ),
-    if (!widget.ViewOnly) ...[
-      const SizedBox(height: 12),
+    if (_Group == _ControlGroup.Tools && !_Viewing) ...[
       OutlinedButton.icon(
         style: OutlinedButton.styleFrom(
-          backgroundColor: _GroupBg,
-          foregroundColor: Colors.white,
-          side: const BorderSide(color: _Hairline),
-          minimumSize: const Size(0, 42),
+          backgroundColor: _Colors.Surface,
+          foregroundColor: _Colors.Accent,
+          side: BorderSide.none,
+          minimumSize: const Size(0, 48),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(12),
           ),
         ),
-        onPressed: _Ready
+        onPressed: _CanInput
             ? () {
                 Navigator.pop(PanelCtx);
                 unawaited(
@@ -481,9 +511,7 @@ extension _DesktopQualitySheets on _MobileDesktopPageState {
                       if (_TargetFps == NextTarget) return;
                       _SetState(() => _TargetFps = NextTarget);
                       unawaited(_SaveDesktopPrefs());
-                      _ReconnectAfterPause(
-                        V ? '正在开启高刷模式…' : '正在切换至 60 Hz…',
-                      );
+                      _ReconnectAfterPause(V ? '正在开启高刷模式…' : '正在切换至 60 Hz…');
                     },
                     OnOpenOverlayConfig: () => unawaited(_GameMenu('choose')),
                     OnRestoreDesktopInput: () => unawaited(_GameMenu('exit')),
@@ -496,12 +524,12 @@ extension _DesktopQualitySheets on _MobileDesktopPageState {
         label: const Text('游戏虚拟键位'),
       ),
     ],
-    if (_Power.isNotEmpty) ...[
+    if (_Group == _ControlGroup.Picture && _Power.isNotEmpty) ...[
       const SizedBox(height: 12),
       Text(
         '$_Power${_ExtendedDisplayActive ? ' · 虚拟扩展屏' : ''}',
         textAlign: TextAlign.center,
-        style: const TextStyle(color: _Muted, fontSize: 11),
+        style: TextStyle(color: _Colors.Muted, fontSize: 11),
       ),
     ],
   ];
@@ -514,40 +542,39 @@ extension _DesktopQualitySheets on _MobileDesktopPageState {
     onTap: OnTap,
     child: Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-      color: Selected ? _UuBlue.withValues(alpha: 0.14) : Colors.transparent,
+      color: Selected
+          ? _Colors.Accent.withValues(alpha: 0.14)
+          : Colors.transparent,
       child: Row(
         children: [
           Expanded(
-            child: Row(
+            child: Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
               children: [
                 Text(
                   Preset.Label,
                   style: TextStyle(
-                    color: Selected ? Colors.white : const Color(0xFFE2E8F0),
+                    color: _Colors.Ink,
                     fontSize: 14,
                     fontWeight: Selected ? FontWeight.w700 : FontWeight.w500,
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
-                const SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    Preset.Note,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: Preset.IsPhoneMatch
-                          ? const Color(0xFF60A5FA)
-                          : _Muted,
-                      fontSize: 11.5,
-                    ),
+                Text(
+                  Preset.Note,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Preset.IsPhoneMatch ? _Colors.Accent : _Colors.Muted,
+                    fontSize: 11.5,
                   ),
                 ),
               ],
             ),
           ),
           if (Selected)
-            const Icon(Icons.check_circle_rounded, color: _UuBlue, size: 18)
+            Icon(Icons.check_circle_rounded, color: _Colors.Accent, size: 18)
           else
             const SizedBox(width: 18),
         ],
@@ -555,28 +582,38 @@ extension _DesktopQualitySheets on _MobileDesktopPageState {
     ),
   );
 
-  Widget _BuildCompactSwitch({
-    required String Title,
-    required bool Value,
-    required ValueChanged<bool>? OnChanged,
-  }) => Padding(
-    padding: const EdgeInsets.fromLTRB(14, 4, 8, 4),
-    child: Row(
+  Widget _PerformanceControls(StateSetter SetLocal) => Material(
+    color: _Colors.Surface,
+    borderRadius: BorderRadius.circular(18),
+    clipBehavior: Clip.antiAlias,
+    child: Column(
       children: [
-        Expanded(
-          child: Text(
-            Title,
-            style: TextStyle(
-              color: OnChanged == null ? _Muted : Colors.white,
-              fontSize: 13.5,
+        SessionSwitchRow(
+          Glyph: Icons.speed_rounded,
+          Title: '性能图层',
+          Value: _ShowPerfHud,
+          OnChanged: (Next) {
+            HapticCue.Toggle(Next);
+            _SetState(() => _ShowPerfHud = Next);
+            SetLocal(() {});
+            unawaited(_SaveViewport());
+          },
+        ),
+        if (_ShowPerfHud)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+            child: _BuildSegmentRow<bool>(
+              Items: const [(false, '精简 · 顶部'), (true, '详细 · 左上角')],
+              Selected: _DetailedHud,
+              OnSelect: (Next) {
+                if (_DetailedHud == Next) return;
+                HapticCue.Detent();
+                _SetState(() => _DetailedHud = Next);
+                SetLocal(() {});
+                unawaited(_SaveViewport());
+              },
             ),
           ),
-        ),
-        Switch.adaptive(
-          value: Value,
-          activeTrackColor: _UuBlue,
-          onChanged: OnChanged,
-        ),
       ],
     ),
   );

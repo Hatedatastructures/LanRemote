@@ -7,7 +7,7 @@ import '../coloros_style.dart';
 import '../native_bridges.dart';
 import 'phone_host_bridge.dart';
 
-/// 独立解耦的「电脑远控本机（局域网真息屏被控）」配置与状态页。
+/// 独立解耦的「电脑远控本机」配置与状态页。
 class PhoneHostPage extends StatefulWidget {
   const PhoneHostPage({super.key});
 
@@ -271,7 +271,7 @@ class _PhoneHostPageState extends State<PhoneHostPage>
                           color: Hairline,
                         ),
                         ColorOsSettingRow(
-                          Glyph: ColorOsGlyph.Settings,
+                          Glyph: ColorOsGlyph.ScreenOff,
                           Tone: const Color(0xFF6366F1),
                           Title: '连接时自动真息屏',
                           Subtitle: '关闭手机物理屏幕背光省电防烧屏，断开自动恢复亮屏',
@@ -295,7 +295,7 @@ class _PhoneHostPageState extends State<PhoneHostPage>
                     Child: Column(
                       children: [
                         ColorOsSettingRow(
-                          Glyph: ColorOsGlyph.Terminal,
+                          Glyph: ColorOsGlyph.WirelessDebug,
                           Tone: _State.HasWriteSecureSettings ? Mint : Accent,
                           Title: '自动无线调试授权',
                           Subtitle: _State.HasWriteSecureSettings
@@ -320,7 +320,7 @@ class _PhoneHostPageState extends State<PhoneHostPage>
                           color: Hairline,
                         ),
                         ColorOsSettingRow(
-                          Glyph: ColorOsGlyph.TeamShield,
+                          Glyph: ColorOsGlyph.Battery,
                           Tone: _State.BatteryExempt ? Mint : Accent,
                           Title: '允许远控期间持续后台运行',
                           Subtitle: _State.BatteryExempt
@@ -341,7 +341,7 @@ class _PhoneHostPageState extends State<PhoneHostPage>
                           color: Hairline,
                         ),
                         ColorOsSettingRow(
-                          Glyph: ColorOsGlyph.Settings,
+                          Glyph: ColorOsGlyph.Developer,
                           Tone: Accent,
                           Title: '打开系统开发者选项',
                           Subtitle: '一加请开「禁止权限监控」；小米请开「USB 调试（安全设置）」',

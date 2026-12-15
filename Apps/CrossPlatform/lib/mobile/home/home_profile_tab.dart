@@ -16,6 +16,7 @@ extension _HomeProfileTab on _MobileHomeState {
     Widget BuildMenuColumn({required bool Split}) {
       final AccountSelected = Split && _ProfileSubPane == 'account';
       return ListView(
+        key: const PageStorageKey('profile-scroll'),
         padding: EdgeInsets.fromLTRB(
           Split ? 0 : 16,
           18,
@@ -184,19 +185,19 @@ extension _HomeProfileTab on _MobileHomeState {
                   OnTap: _Identity == null || _Busy
                       ? null
                       : Split
-                          ? () {
-                              HapticCue.Detent();
-                              _SetState(() => _ProfileSubPane = 'relay');
-                            }
-                          : () async {
-                              await Navigator.push(
-                                Context,
-                                ColorOsPageRoute(
-                                  (_) => RelayPage(_Identity!, _Relay, _Store),
-                                ),
-                              );
-                              if (mounted) await _Load();
-                            },
+                      ? () {
+                          HapticCue.Detent();
+                          _SetState(() => _ProfileSubPane = 'relay');
+                        }
+                      : () async {
+                          await Navigator.push(
+                            Context,
+                            ColorOsPageRoute(
+                              (_) => RelayPage(_Identity!, _Relay, _Store),
+                            ),
+                          );
+                          if (mounted) await _Load();
+                        },
                 ),
                 if (_Identity != null) ...[
                   Divider(
@@ -237,6 +238,18 @@ extension _HomeProfileTab on _MobileHomeState {
           LuminousGlassCard(
             Radius: 22,
             Padding: EdgeInsets.zero,
+            Margin: const EdgeInsets.only(bottom: 12),
+            Child: ColorOsSettingRow(
+              Glyph: ColorOsGlyph.Tasks,
+              Tone: Accent,
+              Title: '任务中心',
+              Subtitle: '终端任务与文件传输',
+              OnTap: () => unawaited(_ShowTasks()),
+            ),
+          ),
+          LuminousGlassCard(
+            Radius: 22,
+            Padding: EdgeInsets.zero,
             Margin: EdgeInsets.zero,
             Child: _UuMenuRow(
               Glyph: ColorOsGlyph.Settings,
@@ -251,12 +264,7 @@ extension _HomeProfileTab on _MobileHomeState {
                       HapticCue.Detent();
                       _SetState(() => _ProfileSubPane = 'settings');
                     }
-                  : () => Navigator.push(
-                      Context,
-                      ColorOsPageRoute(
-                        (_) => _BuildSettingsPage(Embedded: false),
-                      ),
-                    ),
+                  : () => _SetState(() => _SettingsOpen = true),
             ),
           ),
         ],
@@ -276,10 +284,7 @@ extension _HomeProfileTab on _MobileHomeState {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Expanded(
-                    flex: 46,
-                    child: BuildMenuColumn(Split: true),
-                  ),
+                  Expanded(flex: 46, child: BuildMenuColumn(Split: true)),
                   const SizedBox(width: 28),
                   Expanded(
                     flex: 54,
@@ -317,6 +322,7 @@ extension _HomeProfileTab on _MobileHomeState {
 
   MobileSettingsPage _BuildSettingsPage({required bool Embedded}) =>
       MobileSettingsPage(
+        OnOpenPhoneHost: () => _ShowDetail(const PhoneHostPage()),
         LockedOnLeave: widget.LockedOnLeave,
         OnToggleLock: widget.ToggleLock,
         HapticsEnabled: _HapticsEnabled,

@@ -30,8 +30,8 @@ class _ColorOsTabletRailState extends State<ColorOsTabletRail>
     with SingleTickerProviderStateMixin {
   static const double _CapsuleWidth = 70.0;
   static const double _InnerPad = 4.0;
-  static const double _MinCapsuleHeight = 240.0;
-  static const double _MaxCapsuleHeight = 468.0;
+  static const double _MinCapsuleHeight = 272.0;
+  static const double _MaxCapsuleHeight = 372.0;
 
   late final AnimationController _Pos;
   bool _Dragging = false;
@@ -56,6 +56,10 @@ class _ColorOsTabletRailState extends State<ColorOsTabletRail>
   }
 
   void _SpringTo(double Target, [double Velocity = 0.0]) {
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _Pos.value = Target;
+      return;
+    }
     final Sim = SpringSimulation(
       const SpringDescription(mass: 1.0, stiffness: 460.0, damping: 32.0),
       _Pos.value,
@@ -91,7 +95,7 @@ class _ColorOsTabletRailState extends State<ColorOsTabletRail>
       ),
       child: LayoutBuilder(
         builder: (Context, OuterBounds) {
-          final CapsuleHeight = (OuterBounds.maxHeight * 0.68).clamp(
+          final CapsuleHeight = (OuterBounds.maxHeight * 0.54).clamp(
             _MinCapsuleHeight,
             _MaxCapsuleHeight,
           );
@@ -99,7 +103,7 @@ class _ColorOsTabletRailState extends State<ColorOsTabletRail>
             child: ClipRRect(
               borderRadius: BorderRadius.circular(OuterRadius),
               child: BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+                filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
                 child: Container(
                   width: _CapsuleWidth,
                   height: CapsuleHeight,
@@ -184,8 +188,10 @@ class _ColorOsTabletRailState extends State<ColorOsTabletRail>
                           child: AnimatedBuilder(
                             animation: _Pos,
                             builder: (_, __) {
-                              final P =
-                                  _Pos.value.clamp(0.0, (Count - 1).toDouble());
+                              final P = _Pos.value.clamp(
+                                0.0,
+                                (Count - 1).toDouble(),
+                              );
                               return Stack(
                                 clipBehavior: Clip.none,
                                 children: [
@@ -224,8 +230,10 @@ class _ColorOsTabletRailState extends State<ColorOsTabletRail>
                                             child: LiquidGlassTabSlot(
                                               Item: widget.Items[I],
                                               ActiveFraction:
-                                                  (1.0 - (P - I).abs())
-                                                      .clamp(0.0, 1.0),
+                                                  (1.0 - (P - I).abs()).clamp(
+                                                    0.0,
+                                                    1.0,
+                                                  ),
                                               Pressed: _PressedIndex == I,
                                               Accent: Accent,
                                               Muted: Muted,

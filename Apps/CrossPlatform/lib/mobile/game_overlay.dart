@@ -78,6 +78,8 @@ Future<void> ShowGameHubSheet({
   if (!Context.mounted) return;
   await showModalBottomSheet<void>(
     context: Context,
+    useSafeArea: true,
+    constraints: const BoxConstraints(maxWidth: 640),
     showDragHandle: true,
     isScrollControlled: true,
     builder: (SheetContext) {
@@ -91,15 +93,21 @@ Future<void> ShowGameHubSheet({
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('游戏串流与控制器', style: Theme.of(SheetContext).textTheme.titleMedium),
+                  Text(
+                    '游戏串流与控制器',
+                    style: Theme.of(SheetContext).textTheme.titleMedium,
+                  ),
                   if (StatsSummary.isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.only(top: 6),
-                      child: Text(StatsSummary, style: Theme.of(SheetContext).textTheme.bodySmall),
+                      child: Text(
+                        StatsSummary,
+                        style: Theme.of(SheetContext).textTheme.bodySmall,
+                      ),
                     ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('高帧率优先（120Hz 档位）'),
+                    title: const Text('高帧率优先'),
                     subtitle: const Text('网络抖动或设备过热时自动安全回落至 60Hz/均衡档'),
                     value: Local120,
                     onChanged: (Value) {
@@ -132,11 +140,14 @@ Future<void> ShowGameHubSheet({
                   Row(
                     children: [
                       Expanded(
-                        child: Text('外接蓝牙/USB 手柄 (${Controllers.length})',
-                            style: Theme.of(SheetContext).textTheme.titleSmall),
+                        child: Text(
+                          '外接蓝牙/USB 手柄 (${Controllers.length})',
+                          style: Theme.of(SheetContext).textTheme.titleSmall,
+                        ),
                       ),
                       TextButton(
-                        onPressed: () => unawaited(GamepadNativeBridge.Rumble()),
+                        onPressed: () =>
+                            unawaited(GamepadNativeBridge.Rumble()),
                         child: const Text('测试震动'),
                       ),
                     ],
@@ -150,11 +161,15 @@ Future<void> ShowGameHubSheet({
                         contentPadding: EdgeInsets.zero,
                         leading: const Icon(Icons.sports_esports),
                         title: Text(Pad['name'] as String? ?? '外接手柄'),
-                        subtitle: Text('槽位 ${(Pad['slot'] as int? ?? 0) + 1} · 已就绪'),
+                        subtitle: Text(
+                          '槽位 ${(Pad['slot'] as int? ?? 0) + 1} · 已就绪',
+                        ),
                       ),
                   const Divider(height: 20),
-                  Text('主机受控游戏库 (${Games.length})',
-                      style: Theme.of(SheetContext).textTheme.titleSmall),
+                  Text(
+                    '主机受控游戏库 (${Games.length})',
+                    style: Theme.of(SheetContext).textTheme.titleSmall,
+                  ),
                   const SizedBox(height: 6),
                   if (Games.isEmpty)
                     const Text('主机暂未登记快捷游戏条目，可直接在桌面模式启动游戏并使用屏幕键位映射。')
@@ -163,7 +178,11 @@ Future<void> ShowGameHubSheet({
                       ListTile(
                         dense: true,
                         contentPadding: EdgeInsets.zero,
-                        leading: Icon(Game.Installed ? Icons.play_circle_outline : Icons.error_outline),
+                        leading: Icon(
+                          Game.Installed
+                              ? Icons.play_circle_outline
+                              : Icons.error_outline,
+                        ),
                         title: Text(Game.Title),
                         subtitle: Text(
                           Game.Installed

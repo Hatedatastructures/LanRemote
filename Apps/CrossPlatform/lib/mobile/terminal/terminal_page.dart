@@ -34,12 +34,14 @@ class TerminalPage extends StatefulWidget {
     this.Project,
     this.ReadOnlySpectator = false,
     this.TakeoverWriter = false,
+    this.OnConnected,
     this.Tasks,
     this.Embedded = false,
     this.OnDarkChanged,
   });
 
   final TerminalProject? Project;
+  final VoidCallback? OnConnected;
   final PairedDevice Peer;
   final DeviceIdentity Identity;
   final TerminalBookmark? Resume;
@@ -200,6 +202,8 @@ class TerminalPageState extends State<TerminalPage>
         TakeoverWriter: _Takeover,
         Status: _Report,
         Opened: (Bookmark) async {
+          if (!mounted) return;
+          widget.OnConnected?.call();
           _Bookmark = Bookmark;
           await widget.Remember(Bookmark);
           if (widget.Tasks != null) {
@@ -291,8 +295,7 @@ class TerminalPageState extends State<TerminalPage>
             Detail: '已分离保留，点击可原位续接',
             Status: TaskStatus.Detached,
             UpdatedAtMs: DateTime.now().millisecondsSinceEpoch,
-            ExpiresAtMs:
-                DateTime.now().millisecondsSinceEpoch + 10 * 60 * 1000,
+            ExpiresAtMs: DateTime.now().millisecondsSinceEpoch + 10 * 60 * 1000,
           ),
         ),
       );
@@ -312,9 +315,9 @@ class TerminalPageState extends State<TerminalPage>
     _Rendered = null;
     if (_LocalReady) {
       unawaited(
-        _Web
-            .runJavaScript('if (window.DisposeTerminal) DisposeTerminal()')
-            .catchError((Object _) {}),
+        _Web.runJavaScript(
+          'if (window.DisposeTerminal) DisposeTerminal()',
+        ).catchError((Object _) {}),
       );
     }
     unawaited(

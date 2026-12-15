@@ -8,7 +8,9 @@ extension _DesktopPerfHud on _MobileDesktopPageState {
       ignoring: Connected,
       child: AnimatedOpacity(
         opacity: Connected ? 0.0 : 1.0,
-        duration: const Duration(milliseconds: 240),
+        duration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : const Duration(milliseconds: 240),
         curve: Curves.easeOut,
         child: Stack(
           fit: StackFit.expand,
@@ -27,24 +29,8 @@ extension _DesktopPerfHud on _MobileDesktopPageState {
                 ),
               )
             else
-              const DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: RadialGradient(
-                    center: Alignment(0, -0.15),
-                    radius: 1.15,
-                    colors: [Color(0xFF162033), Color(0xFF06080D)],
-                  ),
-                ),
-              ),
-            const DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [Color(0x66000000), Color(0x9E000000)],
-                ),
-              ),
-            ),
+              const ColoredBox(color: Color(0xFF101722)),
+            const ColoredBox(color: Color(0x77000000)),
             // 左上角轻量化返回按钮
             Positioned(
               top: 0,
@@ -160,84 +146,6 @@ extension _DesktopPerfHud on _MobileDesktopPageState {
             ),
           ],
         ),
-      ),
-    );
-  }
-
-  /// 顶部轻盈毛玻璃实时性能浮窗（帧率 / 连接延迟 RTT / 实时码率），纯 ValueListenable 局部刷新零卡顿。
-  Widget _BuildPerfHud(BuildContext Context) {
-    final Safe = MediaQuery.paddingOf(Context);
-    return Positioned(
-      top: (Safe.top > 0 ? Safe.top + 4 : 10.0),
-      left: (Safe.left > 0 ? Safe.left + 8 : 12.0),
-      child: ValueListenableBuilder<_DesktopTelemetry>(
-        valueListenable: _Telemetry,
-        builder: (_, Info, _) {
-          final Rtt = Info.RttMs;
-          final DotColor = Rtt <= 0
-              ? _Green
-              : Rtt < 15
-              ? _Green
-              : Rtt < 40
-              ? const Color(0xFFF59E0B)
-              : const Color(0xFFEF4444);
-          final RttText = Rtt <= 0
-              ? '-- ms'
-              : '${Rtt < 10 ? Rtt.toStringAsFixed(1) : Rtt.round()} ms';
-          final FpsText = Info.Fps > 0 ? '${Info.Fps} FPS' : '-- FPS';
-          final RateText = Info.Mbps > 0
-              ? '${Info.Mbps.toStringAsFixed(1)} Mbps'
-              : (_BitrateKbps > 0
-                    ? '${(_BitrateKbps / 1000).round()} Mbps'
-                    : '自动码率');
-          return IgnorePointer(
-            ignoring: false,
-            child: GestureDetector(
-              onTap: () => unawaited(_ShowControlPanel()),
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 5,
-                ),
-                decoration: BoxDecoration(
-                  color: const Color(0xA8111620),
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(color: _Hairline, width: 0.7),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 6.5,
-                      height: 6.5,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: DotColor,
-                        boxShadow: [
-                          BoxShadow(
-                            color: DotColor.withValues(alpha: 0.65),
-                            blurRadius: 5,
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      '${Info.Width > 0 && Info.Height > 0 ? '${Info.Width}×${Info.Height}  ·  ' : ''}$FpsText  ·  $RttText  ·  $RateText${Info.Codec.isNotEmpty ? '  ·  ${Info.Codec}' : ''}',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: 0.1,
-                        fontFeatures: [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
-        },
       ),
     );
   }

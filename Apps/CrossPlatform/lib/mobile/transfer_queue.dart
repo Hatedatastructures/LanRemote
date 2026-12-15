@@ -12,7 +12,15 @@ import 'task_center.dart';
 
 enum TransferDirection { Upload, Download }
 
-enum TransferState { Queued, Running, Paused, NeedsConfirm, Completed, Failed, Cancelled }
+enum TransferState {
+  Queued,
+  Running,
+  Paused,
+  NeedsConfirm,
+  Completed,
+  Failed,
+  Cancelled,
+}
 
 /// 多文件可断点续传队列项（覆盖 O02）。
 class TransferEntry {
@@ -46,7 +54,8 @@ class TransferEntry {
   final String Message;
   final int Version;
 
-  double get Progress => TotalBytes <= 0 ? 0 : (TransferredBytes / TotalBytes).clamp(0, 1);
+  double get Progress =>
+      TotalBytes <= 0 ? 0 : (TransferredBytes / TotalBytes).clamp(0, 1);
 
   TransferEntry CopyWith({
     int? TransferredBytes,
@@ -110,11 +119,9 @@ class TransferEntry {
 
 /// 持久化多文件队列控制器：支持暂停、断点续传、源文件变更重确认及取消清理残片。
 class TransferQueueController extends ChangeNotifier {
-  TransferQueueController({
-    MobileStore? Store,
-    TaskCenterController? Tasks,
-  }) : _Store = Store ?? MobileStore(),
-       _Tasks = Tasks;
+  TransferQueueController({MobileStore? Store, TaskCenterController? Tasks})
+    : _Store = Store ?? MobileStore(),
+      _Tasks = Tasks;
 
   final MobileStore _Store;
   final TaskCenterController? _Tasks;
@@ -124,6 +131,18 @@ class TransferQueueController extends ChangeNotifier {
       _Entries.values.where((E) => E.DeviceFingerprint == Fingerprint).toList();
 
   List<TransferEntry> get All => _Entries.values.toList();
+
+  Future<void> PurgeDevice(String Fingerprint) async {
+    for (final Entry in ForDevice(Fingerprint)) {
+      _Entries.remove(Entry.Id);
+      LiveIslandController.Instance.Remove('xfer_${Entry.Id}');
+    }
+    notifyListeners();
+    await _Store.Write(
+      'transfers',
+      jsonEncode(All.map((E) => E.ToJson()).toList()),
+    );
+  }
 
   Future<void> Load() async {
     try {
@@ -136,7 +155,10 @@ class TransferQueueController extends ChangeNotifier {
         if (Entry.Id.isNotEmpty) {
           // 进程重启后，原先运行中的项自动转入可续传的暂停态。
           _Entries[Entry.Id] = Entry.State == TransferState.Running
-              ? Entry.CopyWith(State: TransferState.Paused, Message: '等待断点续传')
+              ? Entry.CopyWith(
+                  State: TransferState.Paused,
+                  Message: '上次会话已结束，需重传',
+                )
               : Entry;
         }
       }
@@ -153,7 +175,8 @@ class TransferQueueController extends ChangeNotifier {
     required int TotalBytes,
     int SourceModifiedMs = 0,
   }) async {
-    final Id = 'xfer-${DateTime.now().microsecondsSinceEpoch}-${_Entries.length}';
+    final Id =
+        'xfer-${DateTime.now().microsecondsSinceEpoch}-${_Entries.length}';
     final Entry = TransferEntry(
       Id: Id,
       DeviceFingerprint: DeviceFingerprint,
@@ -176,9 +199,16 @@ class TransferQueueController extends ChangeNotifier {
     return Entry;
   }
 
-  Future<void> Advance(String Id, int TransferredBytes, {String Message = '传输中'}) async {
+  Future<void> Advance(
+    String Id,
+    int TransferredBytes, {
+    String Message = '传输中',
+  }) async {
     final Existing = _Entries[Id];
-    if (Existing == null) return;
+    if (Existing == null ||
+        Existing.State == TransferState.Cancelled ||
+        Existing.State == TransferState.Paused)
+      return;
     final Next = Existing.CopyWith(
       TransferredBytes: TransferredBytes.clamp(0, Existing.TotalBytes),
       State: TransferState.Running,
@@ -186,13 +216,15 @@ class TransferQueueController extends ChangeNotifier {
     );
     _Entries[Id] = Next;
     await _SyncAndPersist(Next);
+    if (!identical(_Entries[Id], Next)) return;
     final Pct = (Next.Progress * 100).round().clamp(0, 100);
     final Arrow = Next.Direction == TransferDirection.Download ? '↓' : '↑';
     LiveIslandController.Instance.Upsert(
       LiveIslandItem(
         Id: 'xfer_${Next.Id}',
         Kind: LiveIslandKind.Transfer,
-        Title: '${Next.Direction == TransferDirection.Download ? '下载' : '上传'} ${Next.FileName}',
+        Title:
+            '${Next.Direction == TransferDirection.Download ? '下载' : '上传'} ${Next.FileName}',
         Body: '${Next.DeviceName} · $Message · $Pct%',
         ShortText: '$Arrow $Pct%',
         Progress: Pct,
@@ -206,10 +238,13 @@ class TransferQueueController extends ChangeNotifier {
     );
   }
 
-  Future<void> Pause(String Id, {String Reason = '已暂停，可随时断点续传'}) async {
+  Future<void> Pause(String Id, {String Reason = '已暂停，当前会话内可继续'}) async {
     final Existing = _Entries[Id];
     if (Existing == null) return;
-    final Next = Existing.CopyWith(State: TransferState.Paused, Message: Reason);
+    final Next = Existing.CopyWith(
+      State: TransferState.Paused,
+      Message: Reason,
+    );
     _Entries[Id] = Next;
     LiveIslandController.Instance.Remove('xfer_$Id');
     await _SyncAndPersist(Next);
@@ -219,10 +254,14 @@ class TransferQueueController extends ChangeNotifier {
   Future<TransferState> PrepareResume(String Id) async {
     final Existing = _Entries[Id];
     if (Existing == null) return TransferState.Cancelled;
-    if (Existing.Direction == TransferDirection.Upload && Existing.LocalPath.isNotEmpty) {
+    if (Existing.Direction == TransferDirection.Upload &&
+        Existing.LocalPath.isNotEmpty) {
       final FileObj = File(Existing.LocalPath);
       if (!await FileObj.exists()) {
-        final Failed = Existing.CopyWith(State: TransferState.Failed, Message: '源文件已不存在');
+        final Failed = Existing.CopyWith(
+          State: TransferState.Failed,
+          Message: '源文件已不存在',
+        );
         _Entries[Id] = Failed;
         await _SyncAndPersist(Failed);
         return TransferState.Failed;
@@ -230,7 +269,8 @@ class TransferQueueController extends ChangeNotifier {
       final Stat = await FileObj.stat();
       if (Existing.SourceModifiedMs > 0 &&
           (Stat.size != Existing.TotalBytes ||
-              Stat.modified.millisecondsSinceEpoch != Existing.SourceModifiedMs)) {
+              Stat.modified.millisecondsSinceEpoch !=
+                  Existing.SourceModifiedMs)) {
         final Confirm = Existing.CopyWith(
           TransferredBytes: 0,
           State: TransferState.NeedsConfirm,
@@ -241,7 +281,10 @@ class TransferQueueController extends ChangeNotifier {
         return TransferState.NeedsConfirm;
       }
     }
-    final Resumed = Existing.CopyWith(State: TransferState.Queued, Message: '准备从断点续传');
+    final Resumed = Existing.CopyWith(
+      State: TransferState.Queued,
+      Message: '等待继续传输',
+    );
     _Entries[Id] = Resumed;
     await _SyncAndPersist(Resumed);
     return TransferState.Queued;
@@ -264,7 +307,10 @@ class TransferQueueController extends ChangeNotifier {
   Future<void> Fail(String Id, String Reason) async {
     final Existing = _Entries[Id];
     if (Existing == null) return;
-    final Failed = Existing.CopyWith(State: TransferState.Failed, Message: Reason);
+    final Failed = Existing.CopyWith(
+      State: TransferState.Failed,
+      Message: Reason,
+    );
     _Entries[Id] = Failed;
     LiveIslandController.Instance.Remove('xfer_$Id');
     await _SyncAndPersist(Failed, NotifySystem: true);
@@ -281,13 +327,20 @@ class TransferQueueController extends ChangeNotifier {
         if (await Partial.exists()) await Partial.delete();
       } catch (_) {}
     }
-    final Cancelled = Existing.CopyWith(State: TransferState.Cancelled, Message: '已取消并清理残片');
+    final Cancelled = Existing.CopyWith(
+      State: TransferState.Cancelled,
+      Message: '已取消并清理残片',
+    );
     _Entries[Id] = Cancelled;
     await _SyncAndPersist(Cancelled);
   }
 
   /// 构造协议层 `Kind::FileResumeOffer` 负载：[8字节总长][8字节续传偏移][UTF-8 文件名]。
-  static Uint8List EncodeResumeOffer(String FileName, int TotalBytes, int OffsetBytes) {
+  static Uint8List EncodeResumeOffer(
+    String FileName,
+    int TotalBytes,
+    int OffsetBytes,
+  ) {
     final NameBytes = utf8.encode(FileName);
     final Packet = Uint8List(16 + NameBytes.length);
     final View = ByteData.sublistView(Packet);
@@ -311,7 +364,10 @@ class TransferQueueController extends ChangeNotifier {
     super.dispose();
   }
 
-  Future<void> _SyncAndPersist(TransferEntry Entry, {bool NotifySystem = false}) async {
+  Future<void> _SyncAndPersist(
+    TransferEntry Entry, {
+    bool NotifySystem = false,
+  }) async {
     notifyListeners();
     try {
       final AllEntries = _Entries.values.toList();
@@ -323,6 +379,7 @@ class TransferQueueController extends ChangeNotifier {
         jsonEncode(Recent.map((E) => E.ToJson()).toList()),
       );
     } catch (_) {}
+    if (!_Entries.containsKey(Entry.Id)) return;
     if (_Tasks != null) {
       final Status = switch (Entry.State) {
         TransferState.Queued || TransferState.Running => TaskStatus.Running,
@@ -337,8 +394,10 @@ class TransferQueueController extends ChangeNotifier {
           Kind: TaskKind.Transfer,
           DeviceFingerprint: Entry.DeviceFingerprint,
           DeviceName: Entry.DeviceName,
-          Title: '${Entry.Direction == TransferDirection.Upload ? '发送' : '接收'} ${Entry.FileName}',
-          Detail: '${Entry.Message} (${Entry.TransferredBytes}/${Entry.TotalBytes} 字节)',
+          Title:
+              '${Entry.Direction == TransferDirection.Upload ? '发送' : '接收'} ${Entry.FileName}',
+          Detail:
+              '${Entry.Message} (${Entry.TransferredBytes}/${Entry.TotalBytes} 字节)',
           Status: Status,
           UpdatedAtMs: DateTime.now().millisecondsSinceEpoch,
           Progress: Entry.Progress,

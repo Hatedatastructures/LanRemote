@@ -61,6 +61,29 @@ class MobileFiles {
   XFile? _Queued;
   bool _Closed = false;
   bool Busy = false;
+  void Function()? OnConnected;
+  void Function()? OnIdle;
+  Future<void> Function(String Name, int Size)? OnIncoming;
+  Future<void> Function(int Count)? OnProgress;
+  Future<void> Function(bool Accepted)? OnFinished;
+  Completer<void>? _Paused;
+
+  void SetPaused(bool Pause) {
+    if (Pause) {
+      _Paused ??= Completer<void>();
+    } else {
+      _Paused?.complete();
+      _Paused = null;
+    }
+  }
+
+  Future<void> _CheckPaused() async {
+    while (_Paused != null) {
+      await _Paused!.future;
+    }
+    if (_Closed) throw const MobileIssue('文件会话已关闭。');
+  }
+
   bool Ready = false;
   Completer<void>? _Wake;
 
@@ -79,7 +102,9 @@ class MobileFiles {
     _Link = Link;
     try {
       if (_Closed) return;
-      await Link.Send(WireKind.OpenFiles); // OpenFiles on the authenticated control port.
+      await Link.Send(
+        WireKind.OpenFiles,
+      ); // OpenFiles on the authenticated control port.
       var Reply = await Link.Read();
       if (Reply.Kind == WireKind.Pending && Reply.Body.isEmpty) {
         _Report('请在电脑上批准本次文件会话。');
@@ -87,13 +112,17 @@ class MobileFiles {
       }
       if (Reply.Kind != WireKind.FileLink || Reply.Body.isNotEmpty)
         throw const MobileIssue('主机不支持独立文件会话。');
+      if (_Closed) return;
       Ready = true;
+      OnConnected?.call();
       _Report('文件会话已连接');
       while (!_Closed) {
+        if (!Busy) OnIdle?.call();
         final Outgoing = _Queued;
         _Queued = null;
         if (Outgoing != null) {
-          await _Send(Link, Outgoing);
+          final Accepted = await _Send(Link, Outgoing);
+          await OnFinished?.call(Accepted);
           Busy = false;
           _Report(_TransferResult);
         } else {
@@ -133,7 +162,7 @@ class MobileFiles {
         r'[<>:"/\\|?*\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]',
       ).hasMatch(Name);
 
-  Future<void> _Send(LanLink Link, XFile Source) async {
+  Future<bool> _Send(LanLink Link, XFile Source) async {
     if (!_ValidName(Source.name)) throw const MobileIssue('文件名含有主机不支持的字符。');
     final Size = await Source.length();
     final Length = ByteData(8)..setUint64(0, Size);
@@ -143,17 +172,20 @@ class MobileFiles {
     ]);
     _Report('等待对方接收 ${Source.name}');
     final Reply = await Link.Read(const Duration(seconds: 80));
-    if (Reply.Kind != WireKind.FileDecision || Reply.Body.length != 1 || Reply.Body.first > 1)
+    if (Reply.Kind != WireKind.FileDecision ||
+        Reply.Body.length != 1 ||
+        Reply.Body.first > 1)
       throw const MobileIssue('文件接收响应无效。');
     if (Reply.Body.first == 0) {
       _TransferResult = '对方已拒收 ${Source.name}';
-      return;
+      return false;
     }
     int Sent = 0;
     var Last = -1;
     await for (final Bytes in Source.openRead()) {
       if (Bytes.length > Size - Sent) throw const MobileIssue('源文件大小已改变。');
       for (int I = 0; I < Bytes.length; I += _Chunk) {
+        if (_Paused != null || _Closed) await _CheckPaused();
         final End = (I + _Chunk).clamp(0, Bytes.length);
         await Link.Send(WireKind.FileChunk, Bytes.sublist(I, End));
         Sent += End - I;
@@ -161,6 +193,7 @@ class MobileFiles {
       final Percent = Size > 0 ? Sent * 100 ~/ Size : 100;
       if (Last != Percent) {
         Last = Percent;
+        await OnProgress?.call(Sent);
         _Report('发送 ${Source.name} · $Percent%');
       }
     }
@@ -169,6 +202,7 @@ class MobileFiles {
     if (Receipt.Kind != WireKind.FileDone || Receipt.Body.isNotEmpty)
       throw const MobileIssue('未收到保存回执。');
     _TransferResult = '已发送 ${Source.name}';
+    return true;
   }
 
   Future<void> _Receive(LanLink Link, Uint8List Offer) async {
@@ -182,6 +216,7 @@ class MobileFiles {
       _TransferResult = '已拒收 $Name';
       return;
     }
+    await OnIncoming?.call(Name, Size);
     final Partial = await _Inbox.createTemp('.partial-');
     try {
       final Target = File('${Partial.path}/$Name');
@@ -190,6 +225,7 @@ class MobileFiles {
         await Link.Send(WireKind.FileDecision, [1]);
         var Count = 0, Last = -1;
         while (Count < Size) {
+          if (_Paused != null || _Closed) await _CheckPaused();
           final Part = await Link.Read();
           if (Part.Kind != WireKind.FileChunk ||
               Part.Body.isEmpty ||
@@ -202,6 +238,7 @@ class MobileFiles {
           final Percent = Count * 100 ~/ Size;
           if (Last != Percent) {
             Last = Percent;
+            await OnProgress?.call(Count);
             _Report('接收 $Name · $Percent%');
           }
         }
@@ -216,6 +253,7 @@ class MobileFiles {
       final Saved = await Partial.rename('${_Inbox.path}/received-$Id');
       _Received(File('${Saved.path}/$Name'));
       await Link.Send(WireKind.FileDone);
+      await OnFinished?.call(true);
       _TransferResult = '已存入收件箱：$Name';
     } finally {
       if (await Partial.exists()) await Partial.delete(recursive: true);
@@ -224,6 +262,7 @@ class MobileFiles {
 
   void Close() {
     _Closed = true;
+    SetPaused(false);
     Ready = false;
     Busy = false;
     _Wake?.complete();

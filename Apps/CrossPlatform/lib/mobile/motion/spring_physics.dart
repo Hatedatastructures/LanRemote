@@ -8,13 +8,25 @@ import '../native_bridges.dart';
 /// iOS 26 + ColorOS 17 真实弹簧物理参数（基于质量/刚度/阻尼，可中途打断并继承速度）。
 abstract final class FluidSprings {
   /// 胶囊滑动与开关弹簧：利落跟手、极轻柔过冲、无卡通晃动。
-  static const LiquidPill = SpringDescription(mass: 1.0, stiffness: 420.0, damping: 30.0);
+  static const LiquidPill = SpringDescription(
+    mass: 1.0,
+    stiffness: 420.0,
+    damping: 30.0,
+  );
 
   /// 触控按压与回弹弹簧：有分量感的阻尼压感 + 柔和弹性回弹。
-  static const Tactile = SpringDescription(mass: 1.05, stiffness: 460.0, damping: 27.0);
+  static const Tactile = SpringDescription(
+    mass: 1.05,
+    stiffness: 460.0,
+    damping: 27.0,
+  );
 
   /// 页面切换与容器展开弹簧：临界阻尼，顺滑稳定。
-  static const Sheet = SpringDescription(mass: 1.0, stiffness: 320.0, damping: 34.0);
+  static const Sheet = SpringDescription(
+    mass: 1.0,
+    stiffness: 320.0,
+    damping: 34.0,
+  );
 }
 
 /// ColorOS 17 / iOS 26 风格全局阻尼弹性滚动行为（安卓全列表与画廊统一丝滑过卷回弹）。
@@ -65,6 +77,10 @@ class _SpringPressableState extends State<SpringPressable>
   );
 
   void _AnimateTo(double Target) {
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _Scale.value = Target;
+      return;
+    }
     final Sim = SpringSimulation(
       FluidSprings.Tactile,
       _Scale.value,
@@ -151,6 +167,10 @@ class _TactilePressFrameState extends State<TactilePressFrame>
   Offset? _DownPosition;
 
   void _AnimateTo(double Target) {
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _Scale.value = Target;
+      return;
+    }
     final Sim = SpringSimulation(
       FluidSprings.Tactile,
       _Scale.value,
@@ -254,6 +274,10 @@ class _ColorOsSwitchState extends State<ColorOsSwitch>
   void didUpdateWidget(ColorOsSwitch Old) {
     super.didUpdateWidget(Old);
     if (Old.Value != widget.Value) {
+      if (MediaQuery.disableAnimationsOf(context)) {
+        _Thumb.value = widget.Value ? 1 : 0;
+        return;
+      }
       final Sim = SpringSimulation(
         FluidSprings.LiquidPill,
         _Thumb.value,
@@ -296,8 +320,11 @@ class _ColorOsSwitchState extends State<ColorOsSwitch>
           animation: _Thumb,
           builder: (_, __) {
             final T = _Thumb.value.clamp(0.0, 1.0);
-            final Track = Color.lerp(OffColor, OnColor, T)!
-                .withValues(alpha: Disabled ? 0.45 : 1.0);
+            final Track = Color.lerp(
+              OffColor,
+              OnColor,
+              T,
+            )!.withValues(alpha: Disabled ? 0.45 : 1.0);
             final ThumbW = _Down ? 27.0 : 24.0;
             final Left = 2.0 + T * (50.0 - 4.0 - ThumbW);
             return Container(
@@ -367,6 +394,10 @@ class _ColorOsSegmentedPillState extends State<ColorOsSegmentedPill>
   void didUpdateWidget(ColorOsSegmentedPill Old) {
     super.didUpdateWidget(Old);
     if (Old.SelectedIndex != widget.SelectedIndex) {
+      if (MediaQuery.disableAnimationsOf(context)) {
+        _Pos.value = widget.SelectedIndex.toDouble();
+        return;
+      }
       final Sim = SpringSimulation(
         FluidSprings.LiquidPill,
         _Pos.value,
@@ -415,7 +446,9 @@ class _ColorOsSegmentedPillState extends State<ColorOsSegmentedPill>
                         borderRadius: BorderRadius.circular(9),
                         boxShadow: [
                           BoxShadow(
-                            color: Colors.black.withValues(alpha: Dark ? 0.25 : 0.08),
+                            color: Colors.black.withValues(
+                              alpha: Dark ? 0.25 : 0.08,
+                            ),
                             blurRadius: 4,
                             offset: const Offset(0, 1),
                           ),
@@ -435,9 +468,13 @@ class _ColorOsSegmentedPillState extends State<ColorOsSegmentedPill>
                                 widget.Labels[I],
                                 style: TextStyle(
                                   fontSize: 13.5,
-                                  fontWeight: (P - I).abs() < 0.5 ? FontWeight.w600 : FontWeight.w500,
+                                  fontWeight: (P - I).abs() < 0.5
+                                      ? FontWeight.w600
+                                      : FontWeight.w500,
                                   color: Color.lerp(
-                                    Dark ? const Color(0xFF8E8E93) : const Color(0xFF6C6C70),
+                                    Dark
+                                        ? const Color(0xFF8E8E93)
+                                        : const Color(0xFF6C6C70),
                                     Dark ? Colors.white : Colors.black,
                                     (1.0 - (P - I).abs()).clamp(0.0, 1.0),
                                   ),

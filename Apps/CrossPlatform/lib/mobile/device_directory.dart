@@ -113,6 +113,15 @@ class HostHardwareInfo {
 
 class DeviceDirectory {
   final Store = MobileStore();
+  final _Requests = <String, Object>{};
+  bool _Disposed = false;
+
+  String DisplayStatus(String Id) => switch (Status[Id]) {
+    null => '检测中',
+    '未确认能力，请核对接收端版本' => '能力未确认',
+    final Value => Value,
+  };
+
   Map<String, DeviceLabels> Labels = {};
   final Status = <String, String>{};
   final ValueNotifier<int> StatusRevision = ValueNotifier<int>(0);
@@ -162,6 +171,9 @@ class DeviceDirectory {
     PairedDevice Peer,
     DeviceIdentity Identity,
   ) async {
+    final Key = "specs:${Peer.Fingerprint}";
+    final Request = _Requests[Key] = Object();
+    bool Current() => !_Disposed && identical(_Requests[Key], Request);
     LanLink? Link;
     try {
       Link = await Peer.Open(Identity);
@@ -177,8 +189,10 @@ class DeviceDirectory {
         'updatedAt': DateTime.now().millisecondsSinceEpoch,
       });
       if (!Info.HasAny) return null;
+      if (!Current()) return null;
       final Prev = HostSpecs[Peer.Fingerprint];
-      final Same = Prev != null &&
+      final Same =
+          Prev != null &&
           Prev.Os == Info.Os &&
           Prev.Cpu == Info.Cpu &&
           Prev.Gpu == Info.Gpu &&
@@ -213,6 +227,9 @@ class DeviceDirectory {
     PairedDevice Peer,
     DeviceIdentity Identity,
   ) async {
+    final Key = "image:${Peer.Fingerprint}";
+    final Request = _Requests[Key] = Object();
+    bool Current() => !_Disposed && identical(_Requests[Key], Request);
     LanLink? Link;
     try {
       Link = await Peer.Open(Identity);
@@ -224,11 +241,13 @@ class DeviceDirectory {
       }
       final Jpeg = Uint8List.fromList(Reply.Body.sublist(12));
       if (Jpeg.isEmpty || Jpeg.length > 350 * 1024) return null;
+      if (!Current()) return null;
       final Prev = Thumbnails[Peer.Fingerprint];
       if (Prev != null && listEquals(Prev, Jpeg)) {
         return null;
       }
       Thumbnails[Peer.Fingerprint] = Jpeg;
+      StatusRevision.value++;
       unawaited(SaveThumbnails());
       return Jpeg;
     } catch (_) {
@@ -251,14 +270,15 @@ class DeviceDirectory {
   DeviceLabels For(PairedDevice Peer) =>
       Labels[Peer.Fingerprint] ?? const DeviceLabels();
   Future<void> Save(Map<String, DeviceLabels> Next) async {
+    Labels = Next;
     await Store.Write(
       'directory',
       jsonEncode(Next.map((K, V) => MapEntry(K, V.ToJson()))),
     );
-    Labels = Next;
   }
 
   Future<void> RemoveDevice(String Fingerprint) async {
+    _Requests.removeWhere((Key, _) => Key.endsWith(':$Fingerprint'));
     Labels.remove(Fingerprint);
     Status.remove(Fingerprint);
     Capabilities.remove(Fingerprint);
@@ -272,15 +292,17 @@ class DeviceDirectory {
   }
 
   void Dispose() {
+    _Disposed = true;
     StatusRevision.dispose();
   }
 
   bool HasVerifiedError(String Fingerprint) {
     final S = Status[Fingerprint];
-    return S == '身份核验未通过' || S == '未授权';
+    return S != null && S != '在线' && S != '离线';
   }
 
   bool SetOnline(String Fingerprint, bool Online) {
+    if (_Disposed) return false;
     final Next = Online ? '在线' : '离线';
     if (Status[Fingerprint] == Next) return false;
     Status[Fingerprint] = Next;
@@ -290,7 +312,10 @@ class DeviceDirectory {
 
   /// 极速局域网 TCP 端口探活（在线或进程关闭时通常 3-10ms 返回，断电/休眠最长 900ms 超时）。
   Future<bool> QuickPingLan(PairedDevice Peer) async {
-    if (!Peer.HasLan || Peer.Address.isEmpty || Peer.Port <= 0 || Peer.Port == 45865) {
+    if (!Peer.HasLan ||
+        Peer.Address.isEmpty ||
+        Peer.Port <= 0 ||
+        Peer.Port == 45865) {
       return false;
     }
     Socket? Sock;
@@ -312,6 +337,9 @@ class DeviceDirectory {
     if (Peer.Port == 45865) return false;
     final Id = Peer.Fingerprint;
     Capabilities.remove(Id);
+    final Key = "probe:${Peer.Fingerprint}";
+    final Request = _Requests[Key] = Object();
+    bool Current() => !_Disposed && identical(_Requests[Key], Request);
     LanLink? Link;
     try {
       Link = await Peer.Open(Identity);
@@ -321,6 +349,7 @@ class DeviceDirectory {
           (Reply.Body.length != 1 && Reply.Body.length != 9)) {
         throw const MobileIssue('版本不兼容');
       }
+      if (!Current()) return false;
       Capabilities[Id] = Reply.Body.first;
       if (Reply.Body.length == 9) {
         var Mask = 0;
@@ -334,19 +363,25 @@ class DeviceDirectory {
       SetOnline(Id, true);
       return true;
     } on PeerRejected catch (Error) {
+      if (!Current()) return false;
       Status[Id] = Error.Code == 1 ? '未授权' : '主机拒绝请求';
       StatusRevision.value++;
     } on HandshakeException {
+      if (!Current()) return false;
       Status[Id] = '身份核验未通过';
       StatusRevision.value++;
     } on SocketException {
+      if (!Current()) return false;
       SetOnline(Id, false);
     } on TimeoutException {
+      if (!Current()) return false;
       SetOnline(Id, false);
     } on LinkLost {
+      if (!Current()) return false;
       Status[Id] = '未确认能力，请核对接收端版本';
       StatusRevision.value++;
     } catch (_) {
+      if (!Current()) return false;
       SetOnline(Id, false);
     } finally {
       Link?.Close();

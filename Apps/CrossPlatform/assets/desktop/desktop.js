@@ -197,85 +197,7 @@ async function StartDesktop(Sdp, Host, Local, Epoch, IceServer = null) {
     });
     if (!Current()) return;
     Report('answer',AnswerForHost(Pc.localDescription.sdp,Local,IceServer ? Host : null));
-    let LastFrames = 0, LastTime = performance.now(), LastFrameTime = LastTime;
-    let Presented = 0, LastPresented = 0, LastLost = 0, LastReceived = 0, LastBytes = 0;
-    let LastDecodeTime = 0, LastJbDelay = 0, LastJbEmitted = 0, LastDropped = 0;
-    let PrevCallbackTime = 0, FrameDeltas = [];
-    function Frame(Time) {
-      if (!Current()) return;
-      Presented++;
-      if (PrevCallbackTime > 0) {
-        const Delta = Time - PrevCallbackTime;
-        if (Delta > 0.5 && Delta < 1000) FrameDeltas.push(Delta);
-      }
-      PrevCallbackTime = Time;
-      LastFrameTime = Time;
-      FrameHandle = Video.requestVideoFrameCallback(Frame);
-    }
-    if (Video.requestVideoFrameCallback) FrameHandle = Video.requestVideoFrameCallback(Frame);
-    StatsTimer = setInterval(async () => {
-      if (!Current()) return;
-      const Now = performance.now();
-      try {
-        const ReportSet = await Pc.getStats();
-        for (const R of ReportSet.values()) {
-          if (!Current() || R.type !== 'inbound-rtp' || R.kind !== 'video') continue;
-          const Frames = R.framesDecoded ?? 0;
-          if (!Video.requestVideoFrameCallback && Frames > LastFrames) LastFrameTime = Now;
-          const Lost = R.packetsLost ?? 0, Received = R.packetsReceived ?? 0;
-          const LostDelta = Math.max(0,Lost-LastLost), Samples = LostDelta+Math.max(0,Received-LastReceived);
-          const DecDelta = Math.max(0, Frames - LastFrames);
-          const DecodeTime = R.totalDecodeTime ?? 0;
-          const DecodeMs = DecDelta > 0 ? Math.round(((DecodeTime - LastDecodeTime) / DecDelta) * 10000) / 10 : 0;
-          const JbDelay = R.jitterBufferDelay ?? 0;
-          const JbEmitted = R.jitterBufferEmittedCount ?? 0;
-          const JbDelta = Math.max(0, JbEmitted - LastJbEmitted);
-          const JbMs = JbDelta > 0 ? Math.round(((JbDelay - LastJbDelay) / JbDelta) * 10000) / 10 : 0;
-          const Dropped = R.framesDropped ?? 0;
-          const DroppedDelta = Math.max(0, Dropped - LastDropped);
-          let Low1Fps = 0, MaxGapMs = 0, P95Ms = 0, BurstFps = 0;
-          if (FrameDeltas.length > 0) {
-            let BurstSum = 0, BurstCount = 0;
-            for (let I = FrameDeltas.length - 1; I >= 0; I--) {
-              if (FrameDeltas[I] <= 150) { BurstSum += FrameDeltas[I]; BurstCount++; }
-              else break;
-            }
-            if (BurstCount >= 1 && BurstSum > 0 && (Now - LastFrameTime) <= 350) {
-              BurstFps = Math.round(BurstCount * 1000 / BurstSum);
-            }
-            const Sorted = FrameDeltas.slice().sort((A, B) => A - B);
-            FrameDeltas = [];
-            MaxGapMs = Math.round(Sorted[Sorted.length - 1]);
-            P95Ms = Math.round(Sorted[Math.min(Sorted.length - 1, Math.floor(Sorted.length * 0.95))]);
-            const WorstCount = Math.max(1, Math.ceil(Sorted.length * 0.01));
-            let WorstSum = 0;
-            for (let I = Sorted.length - WorstCount; I < Sorted.length; I++) WorstSum += Sorted[I];
-            Low1Fps = Math.round(1000 / Math.max(1, WorstSum / WorstCount));
-          }
-          const WindowFps = Math.round(DecDelta * 1000 / Math.max(1, Now - LastTime));
-          const PresentFps = Video.requestVideoFrameCallback
-              ? Math.max(BurstFps, Math.round((Presented - LastPresented) * 1000 / Math.max(1, Now - LastTime)))
-              : Math.max(BurstFps, WindowFps);
-          Report('stats',{width:Video.videoWidth,height:Video.videoHeight,
-            fps:Math.max(BurstFps, WindowFps),
-            presentFps:PresentFps,
-            low1Fps:Low1Fps,
-            maxGapMs:MaxGapMs,
-            p95Ms:P95Ms,
-            decodeMs:DecodeMs,
-            jbMs:JbMs,
-            dropped:DroppedDelta,
-            decoder:R.decoderImplementation || '',
-            lost:Lost, lossPercent:Samples>20 ? 100*LostDelta/Samples : 0,
-            mbPerMinute:Math.max(0,((R.bytesReceived??0)-LastBytes))*0.06/Math.max(1,Now-LastTime),
-            age:Math.max(0,Math.round(Now-LastFrameTime)), frames:Frames});
-          LastLost=Lost; LastReceived=Received; LastPresented=Presented;
-          LastBytes=R.bytesReceived??0;
-          LastDecodeTime=DecodeTime; LastJbDelay=JbDelay; LastJbEmitted=JbEmitted; LastDropped=Dropped;
-          LastFrames = Frames; LastTime = Now;
-        }
-      } catch (_) { /* The next sample reflects a still-active connection. */ }
-    },250);
+    StartMediaStats(Pc, Current);
   } catch (Failure) {
     if (Current()) {
       EndDesktop();
@@ -283,6 +205,118 @@ async function StartDesktop(Sdp, Host, Local, Epoch, IceServer = null) {
     }
   }
 }
+function StartMediaStats(Pc, Current) {
+  let LastFrames = 0, LastTime = performance.now(), LastFrameTime = LastTime;
+  let Presented = 0, Previous = null, Sampling = false;
+  let PrevCallbackTime = 0, FrameDeltas = [];
+  function Frame(Time) {
+    if (!Current()) return;
+    Presented++;
+    if (PrevCallbackTime > 0) {
+      const Delta = Time - PrevCallbackTime;
+      if (Delta > 0.5 && Delta < 1000) FrameDeltas.push(Delta);
+    }
+    PrevCallbackTime = Time;
+    LastFrameTime = Time;
+    FrameHandle = Video.requestVideoFrameCallback(Frame);
+  }
+  if (Video.requestVideoFrameCallback) FrameHandle = Video.requestVideoFrameCallback(Frame);
+  StatsTimer = setInterval(async () => {
+    if (!Current() || Sampling) return;
+    Sampling = true;
+    try {
+      const ReportSet = await Pc.getStats();
+      if (!Current()) return;
+      const Now = performance.now();
+      const Reports = Array.from(ReportSet.values());
+      const Videos = Reports.filter(R => R.type === 'inbound-rtp' && (R.kind || R.mediaType) === 'video');
+      // Prefer the currently active SSRC over a retired inbound receiver.
+      Videos.sort((A, B) => (B.lastPacketReceivedTimestamp || 0) - (A.lastPacketReceivedTimestamp || 0));
+      if (!Videos.length) Previous = null;
+      for (const R of Videos.slice(0, 1)) {
+        const Transport = ReportSet.get(R.transportId);
+        const Candidates = Reports.filter(P => P.type === 'candidate-pair' &&
+          P.state === 'succeeded' && (P.selected || P.nominated) &&
+          (!R.transportId || !P.transportId || P.transportId === R.transportId));
+        const Pair = Transport?.selectedCandidatePairId
+          ? ReportSet.get(Transport.selectedCandidatePairId)
+          : Candidates.length === 1 ? Candidates[0] : null;
+        const Local = ReportSet.get(Pair?.localCandidateId);
+        const Remote = ReportSet.get(Pair?.remoteCandidateId);
+        const Relay = [Local, Remote].find(C => C?.candidateType === 'relay');
+        const Protocol = (Relay ? Relay.relayProtocol : Local?.protocol || Remote?.protocol)?.toUpperCase();
+        const Path = [Relay ? 'TURN' : 'WebRTC', Protocol].filter(Boolean).join(' ');
+        const Key = JSON.stringify([R.id, R.ssrc, Pair?.id, Path]);
+        const Time = R.timestamp ?? Now;
+        const Prev = Previous?.Key === Key && Time > Previous.Time &&
+          !(R.bytesReceived < Previous.R.bytesReceived || R.framesDecoded < Previous.R.framesDecoded ||
+            R.packetsReceived < Previous.R.packetsReceived) ? Previous : null;
+        const Delta = Name => {
+          if (!Prev || !Number.isFinite(R[Name]) || !Number.isFinite(Prev.R[Name])) return null;
+          const Value = R[Name] - Prev.R[Name];
+          return Value >= 0 ? Value : null;
+        };
+        const AverageMs = (Name, Count) => {
+          const Seconds = Delta(Name);
+          return Seconds != null && Count > 0 ? 1000 * Seconds / Count : null;
+        };
+        const Frames = R.framesDecoded ?? 0;
+        if (!Video.requestVideoFrameCallback && Frames > LastFrames) LastFrameTime = Now;
+        const LostDelta = Delta('packetsLost'), ReceivedDelta = Delta('packetsReceived');
+        const Samples = LostDelta == null || ReceivedDelta == null ? 0 : LostDelta + ReceivedDelta;
+        const DecDelta = Delta('framesDecoded');
+        const DecodeMs = AverageMs('totalDecodeTime', DecDelta);
+        const FrameMs = AverageMs('totalProcessingDelay', DecDelta);
+        const JbMs = AverageMs('jitterBufferDelay', Delta('jitterBufferEmittedCount'));
+        const DroppedDelta = Delta('framesDropped');
+        const Bytes = Delta('bytesReceived');
+        const Bps = Bytes == null ? null : Bytes * 8000 / (Time - Prev.Time);
+        const Rtt = Pair?.currentRoundTripTime;
+        if (!Prev) FrameDeltas = [];
+        let Low1Fps = 0, MaxGapMs = 0, P95Ms = 0, BurstFps = 0;
+        if (FrameDeltas.length > 0) {
+          let BurstSum = 0, BurstCount = 0;
+          for (let I = FrameDeltas.length - 1; I >= 0; I--) {
+            if (FrameDeltas[I] <= 150) { BurstSum += FrameDeltas[I]; BurstCount++; }
+            else break;
+          }
+          if (BurstCount >= 1 && BurstSum > 0 && (Now - LastFrameTime) <= 350) {
+            BurstFps = Math.round(BurstCount * 1000 / BurstSum);
+          }
+          const Sorted = FrameDeltas.slice().sort((A, B) => A - B);
+          FrameDeltas = [];
+          MaxGapMs = Math.round(Sorted[Sorted.length - 1]);
+          P95Ms = Math.round(Sorted[Math.min(Sorted.length - 1, Math.floor(Sorted.length * 0.95))]);
+          const WorstCount = Math.max(1, Math.ceil(Sorted.length * 0.01));
+          let WorstSum = 0;
+          for (let I = Sorted.length - WorstCount; I < Sorted.length; I++) WorstSum += Sorted[I];
+          Low1Fps = Math.round(1000 / Math.max(1, WorstSum / WorstCount));
+        }
+        const WindowFps = Math.round(DecDelta * 1000 / Math.max(1, Now - LastTime));
+        const PresentFps = Video.requestVideoFrameCallback && Prev
+            ? Math.round((Presented - Prev.Presented) * 1000 / Math.max(1, Now - Prev.Now)) : null;
+        Report('stats',{width:Video.videoWidth,height:Video.videoHeight,
+          fps:Math.max(BurstFps, WindowFps),
+          presentFps:PresentFps,
+          low1Fps:Low1Fps,
+          maxGapMs:MaxGapMs,
+          p95Ms:P95Ms,
+          decodeMs:DecodeMs,
+          jbMs:JbMs,
+          dropped:DroppedDelta,
+          decoder:R.decoderImplementation || '',
+          path:Path, frameMs:FrameMs, bps:Bps, mbps:Bps == null ? null : Bps / 1e6,
+          rttMs:Number.isFinite(Rtt) && Rtt >= 0 ? 1000 * Rtt : null,
+          lost:LostDelta, lossPercent:Samples > 0 ? 100 * LostDelta / Samples : null,
+          mbPerMinute:Bps == null ? null : Bps * 60 / (8 * 1024 * 1024),
+          age:Math.max(0,Math.round(Now-LastFrameTime)), frames:Frames});
+        Previous = {Key, R, Time, Now, Presented};
+        LastFrames = Frames; LastTime = Now;
+      }
+    } catch (_) { Previous = null; } finally { Sampling = false; }
+  },250);
+}
+
 window.StartDesktop = StartDesktop;
 window.EndDesktop = EndDesktop;
 window.EnableInput = Value => { InputAllowed = Value; };

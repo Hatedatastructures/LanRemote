@@ -4,6 +4,7 @@ class _DeviceHeroHeader extends StatelessWidget {
   const _DeviceHeroHeader({
     required this.PeerName,
     required this.HeroSubtitle,
+    required this.Status,
     required this.Online,
     required this.Dark,
     required this.Thumbnail,
@@ -12,10 +13,11 @@ class _DeviceHeroHeader extends StatelessWidget {
 
   final String PeerName;
   final String HeroSubtitle;
+  final String Status;
   final bool Online;
   final bool Dark;
   final Uint8List? Thumbnail;
-  final VoidCallback OnTapPreview;
+  final VoidCallback? OnTapPreview;
 
   @override
   Widget build(BuildContext Context) => GestureDetector(
@@ -25,50 +27,7 @@ class _DeviceHeroHeader extends StatelessWidget {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          const ColoredBox(color: Color(0xFF0F172A)),
-          if (Thumbnail != null)
-            Image.memory(
-              Thumbnail!,
-              fit: BoxFit.cover,
-              width: double.infinity,
-              height: double.infinity,
-              gaplessPlayback: true,
-            )
-          else
-            DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: Online
-                      ? (Dark
-                            ? const [
-                                Color(0xFF172554),
-                                Color(0xFF0369A1),
-                              ]
-                            : const [
-                                Color(0xFF93C5FD),
-                                Color(0xFF2563EB),
-                              ])
-                      : (Dark
-                            ? const [
-                                Color(0xFF1E293B),
-                                Color(0xFF334155),
-                              ]
-                            : const [
-                                Color(0xFFE2E8F0),
-                                Color(0xFFCBD5E1),
-                              ]),
-                ),
-              ),
-              child: Center(
-                child: Icon(
-                  Icons.desktop_windows_rounded,
-                  color: Colors.white.withValues(alpha: 0.72),
-                  size: 46,
-                ),
-              ),
-            ),
+          DeviceWallpaper(Bytes: Thumbnail, Online: Online),
           // 底部克制渐变暗罩，确保设备名在任意亮色/暗色壁纸上清晰可读
           const DecoratedBox(
             decoration: BoxDecoration(
@@ -89,10 +48,7 @@ class _DeviceHeroHeader extends StatelessWidget {
             left: 14,
             top: 14,
             child: Container(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 10,
-                vertical: 4,
-              ),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
               decoration: BoxDecoration(
                 color: Colors.black.withValues(alpha: 0.44),
                 borderRadius: BorderRadius.circular(999),
@@ -116,7 +72,7 @@ class _DeviceHeroHeader extends StatelessWidget {
                   ),
                   const SizedBox(width: 5),
                   Text(
-                    Online ? '在线' : '离线',
+                    Status,
                     style: const TextStyle(
                       fontSize: 11.5,
                       fontWeight: FontWeight.w600,

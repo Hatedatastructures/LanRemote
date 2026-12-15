@@ -107,9 +107,15 @@ void main() {
           Probe.Close();
         }
         const Sample = '第一次\n第二行';
-        await ClipboardTransfer().Exchange(Peer,Identity,Sample,(_){});
-        expect(await ClipboardTransfer().Exchange(Peer,Identity,null,(_){}),Sample);
-        await expectLater(ClipboardTransfer().Exchange(Peer,Identity,'a' * 16385,(_){}),throwsA(isA<MobileIssue>()));
+        await ClipboardTransfer().Exchange(Peer, Identity, Sample, (_) {});
+        expect(
+          await ClipboardTransfer().Exchange(Peer, Identity, null, (_) {}),
+          Sample,
+        );
+        await expectLater(
+          ClipboardTransfer().Exchange(Peer, Identity, 'a' * 16385, (_) {}),
+          throwsA(isA<MobileIssue>()),
+        );
         final Denied = MobileFiles(
           Peer,
           Identity,
@@ -143,6 +149,23 @@ void main() {
           },
           Done.complete,
         );
+        var Paused = false;
+        var Accepted = false;
+        var Updates = 0;
+        Files.OnProgress = (Count) async {
+          Updates++;
+          if (!Paused && Count < Bytes.length) {
+            Paused = true;
+            Files.SetPaused(true);
+            Timer(
+              const Duration(milliseconds: 125),
+              () => Files.SetPaused(false),
+            );
+          }
+        };
+        Files.OnFinished = (Success) async {
+          Accepted = Success;
+        };
         final End = Files.Run().then<Object?>(
           (_) => null,
           onError: (Object E) => E,
@@ -152,6 +175,9 @@ void main() {
             Done.future,
             End.then<File>((Reason) => throw StateError('文件回传前会话已结束：$Reason')),
           ]).timeout(const Duration(seconds: 25));
+          expect(Accepted, isTrue);
+          expect(Updates, greaterThan(1));
+          expect(Paused, isTrue);
           expect(await Saved.readAsBytes(), Bytes);
           expect(
             await File('${HostDir.path}/transfer.bin').readAsBytes(),

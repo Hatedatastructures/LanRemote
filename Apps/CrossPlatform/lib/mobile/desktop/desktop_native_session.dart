@@ -36,10 +36,12 @@ extension _DesktopNativeSession on _MobileDesktopPageState {
         }
       }
     }
-    final LongSide =
-        Target.width >= Target.height ? Target.width : Target.height;
-    final ShortSide =
-        Target.width >= Target.height ? Target.height : Target.width;
+    final LongSide = Target.width >= Target.height
+        ? Target.width
+        : Target.height;
+    final ShortSide = Target.width >= Target.height
+        ? Target.height
+        : Target.width;
     if (LongSide <= 0 || ShortSide <= 0) return (2400, 1080);
     final RawW = _Landscape ? LongSide : ShortSide;
     final RawH = _Landscape ? ShortSide : LongSide;
@@ -141,9 +143,7 @@ extension _DesktopNativeSession on _MobileDesktopPageState {
     }
     final EffectiveFps = _ThermalLimit ? 30 : _ResolvedTargetFps();
     final PhoneSize = _MatchPhoneResolution ? _PhoneMatchedResolution() : null;
-    final TargetWidth = _ThermalLimit
-        ? 854
-        : (PhoneSize?.$1 ?? _SelectedWidth);
+    final TargetWidth = _ThermalLimit ? 854 : (PhoneSize?.$1 ?? _SelectedWidth);
     final TargetHeight = _ThermalLimit
         ? 480
         : (PhoneSize?.$2 ?? _SelectedHeight);
@@ -181,7 +181,9 @@ extension _DesktopNativeSession on _MobileDesktopPageState {
         );
       }
     };
-    _Telemetry.value = const _DesktopTelemetry();
+    _PressureSamples = 0;
+    _LossSequence = null;
+    _Telemetry.value = const DesktopTelemetry();
     _HostScale.value = (Current: 0, Recommended: 0, Values: const []);
     _SetState(() {
       _Active = Active;
@@ -286,11 +288,11 @@ extension _DesktopNativeSession on _MobileDesktopPageState {
             if (!_UsingNative && _WebMounted) {
               unawaited(
                 _Web.runJavaScript(
-                  'PointerMode($_Trackpad); EnableInput(${!widget.ViewOnly})',
+                  'PointerMode($_Trackpad); EnableInput(${!_Viewing && !_ToolOpen && !_Pip})',
                 ),
               );
               unawaited(_ApplyViewport());
-              if (_Game != null && !widget.ViewOnly) {
+              if (_Game != null && !_Viewing && !_ToolOpen && !_Pip) {
                 unawaited(
                   _Web.runJavaScript(
                     'StartGame(${jsonEncode(_Game!.ToJson())},$_EditGame)',
@@ -314,7 +316,9 @@ extension _DesktopNativeSession on _MobileDesktopPageState {
               _Status =
                   '${Active.RouteName} · $ActualW × $ActualH · ${EffectiveFps}Hz';
             });
-            _SessionStartedAtMs = DateTime.now().millisecondsSinceEpoch;
+            widget.OnConnected?.call();
+            if (_SessionStartedAtMs == 0)
+              _SessionStartedAtMs = DateTime.now().millisecondsSinceEpoch;
             _PublishLiveSession(
               Kind: LiveIslandKind.Session,
               Title: '正在远控 ${widget.Peer.Name}',
@@ -323,7 +327,7 @@ extension _DesktopNativeSession on _MobileDesktopPageState {
               Chronometer: true,
             );
             unawaited(_ProbeHostVirtualDisplay());
-            unawaited(_AutoSyncClipboard(PreferLocal: true));
+            if (_CanSync) unawaited(_AutoSyncClipboard(PreferLocal: true));
             Active.RequestScreenScaleQuery();
           }
         },
@@ -389,6 +393,7 @@ extension _DesktopNativeSession on _MobileDesktopPageState {
     _Recovery?.cancel();
     _Sampling?.cancel();
     _HudIdleTimer?.cancel();
+    ++_InputVersion;
     final PrevEpoch = _Epoch;
     ++_Epoch;
     final Active = _Active;
@@ -410,15 +415,20 @@ extension _DesktopNativeSession on _MobileDesktopPageState {
     }
     if (_WebMounted && _Loaded) {
       unawaited(
-        _Web
-            .runJavaScript('ExitGame(); ReleaseInput(); EndDesktop()')
-            .catchError((Object _) {}),
+        _Web.runJavaScript(
+          'ExitGame(); ReleaseInput(); EndDesktop()',
+        ).catchError((Object _) {}),
       );
     }
-    _Telemetry.value = const _DesktopTelemetry();
+    _PressureSamples = 0;
+    _LossSequence = null;
+    _Telemetry.value = const DesktopTelemetry();
     _HostScale.value = (Current: 0, Recommended: 0, Values: const []);
     _SetState(() {
       _Ready = false;
+      _Annotating = false;
+      _InlineIme = false;
+      _GyroAim = false;
       _VideoLive = false;
       _UsingNative = false;
       _MicMuted = true;

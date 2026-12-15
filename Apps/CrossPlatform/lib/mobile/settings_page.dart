@@ -6,15 +6,14 @@ import 'package:material_ui/material_ui.dart';
 import 'coloros_icons.dart';
 import 'coloros_style.dart';
 import 'live_island.dart';
-import 'motion/page_routes.dart';
 import 'native_bridges.dart';
 import 'phone_host/phone_host_bridge.dart';
-import 'phone_host/phone_host_page.dart';
 
 /// 移动端独立「设置」二级页：集中收纳外观显示、安全认证、细腻触觉反馈与系统实况通知（ColorOS 17 分组风格）。
 class MobileSettingsPage extends StatefulWidget {
   const MobileSettingsPage({
     super.key,
+    required this.OnOpenPhoneHost,
     required this.LockedOnLeave,
     required this.OnToggleLock,
     required this.HapticsEnabled,
@@ -24,6 +23,7 @@ class MobileSettingsPage extends StatefulWidget {
     this.Embedded = false,
   });
 
+  final VoidCallback OnOpenPhoneHost;
   final bool LockedOnLeave;
   final Future<String?> Function() OnToggleLock;
   final bool HapticsEnabled;
@@ -107,7 +107,8 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
     if (!_AuthSupported) {
       final Now = DateTime.now();
       if (_LastRejectToastAt == null ||
-          Now.difference(_LastRejectToastAt!) > const Duration(milliseconds: 900)) {
+          Now.difference(_LastRejectToastAt!) >
+              const Duration(milliseconds: 900)) {
         _LastRejectToastAt = Now;
         HapticCue.ErrorReject();
         _ShowToast('未检测到系统锁屏密码或生物识别，请先在系统设置中开启。');
@@ -204,163 +205,140 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
           ),
         ],
         const ColorOsSectionTitle('外观显示'),
-              LuminousGlassCard(
-                Radius: 22,
-                Padding: const EdgeInsets.all(14),
-                Child: ValueListenableBuilder<ThemeMode>(
-                  valueListenable: MobileThemeMode,
-                  builder: (Context, Mode, _) {
-                    final Selected = switch (Mode) {
-                      ThemeMode.system => 0,
-                      ThemeMode.light => 1,
-                      ThemeMode.dark => 2,
-                    };
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        ColorOsSegmentedPill(
-                          Labels: const ['跟随系统', '浅色', '深色'],
-                          SelectedIndex: Selected,
-                          OnChanged: (Index) {
-                            if (Index != Selected) HapticCue.Detent();
-                            final Next = switch (Index) {
-                              1 => ThemeMode.light,
-                              2 => ThemeMode.dark,
-                              _ => ThemeMode.system,
-                            };
-                            unawaited(SetMobileThemeMode(Next));
-                          },
-                        ),
-                        const SizedBox(height: 10),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 4),
-                          child: Text(
-                            switch (Mode) {
-                              ThemeMode.system => '随系统深浅色模式自动切换',
-                              ThemeMode.light => '始终使用 ColorOS 浅色天光主题',
-                              ThemeMode.dark => '始终使用 ColorOS 深邃暗色主题',
-                            },
-                            style: Theme.of(Context).textTheme.bodySmall,
-                          ),
-                        ),
-                      ],
-                    );
+        LuminousGlassCard(
+          Radius: 22,
+          Padding: const EdgeInsets.all(14),
+          Child: ValueListenableBuilder<ThemeMode>(
+            valueListenable: MobileThemeMode,
+            builder: (Context, Mode, _) {
+              final Selected = switch (Mode) {
+                ThemeMode.system => 0,
+                ThemeMode.light => 1,
+                ThemeMode.dark => 2,
+              };
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  ColorOsSegmentedPill(
+                    Labels: const ['跟随系统', '浅色', '深色'],
+                    SelectedIndex: Selected,
+                    OnChanged: (Index) {
+                      if (Index != Selected) HapticCue.Detent();
+                      final Next = switch (Index) {
+                        1 => ThemeMode.light,
+                        2 => ThemeMode.dark,
+                        _ => ThemeMode.system,
+                      };
+                      unawaited(SetMobileThemeMode(Next));
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: Text(switch (Mode) {
+                      ThemeMode.system => '随系统深浅色模式自动切换',
+                      ThemeMode.light => '始终使用 ColorOS 浅色天光主题',
+                      ThemeMode.dark => '始终使用 ColorOS 深邃暗色主题',
+                    }, style: Theme.of(Context).textTheme.bodySmall),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+        const ColorOsSectionTitle('隐私与安全'),
+        LuminousGlassCard(
+          Radius: 22,
+          Padding: EdgeInsets.zero,
+          Child: Column(
+            children: [
+              ColorOsSettingRow(
+                Glyph: ColorOsGlyph.Lock,
+                Tone: Mint,
+                Title: '离开后验证身份',
+                Subtitle: _AuthSupported ? '切后台或锁屏后需本机认证' : '需先在系统设置中开启锁屏密码或指纹',
+                Trailing: ColorOsSwitch(
+                  Value: _Locked,
+                  AutoHaptic: false,
+                  OnChanged: _Busy ? null : _HandleLock,
+                ),
+              ),
+              if (PhoneHostChannel.Supported) ...[
+                Divider(
+                  height: 0.5,
+                  thickness: 0.5,
+                  indent: 64,
+                  color: Hairline,
+                ),
+                ColorOsSettingRow(
+                  Glyph: ColorOsGlyph.Desktop,
+                  Tone: Accent,
+                  Title: '电脑远控本机',
+                  Subtitle: '允许同账号或局域网共享的电脑远控本机并核验来源 IP',
+                  OnTap: widget.OnOpenPhoneHost,
+                ),
+              ],
+            ],
+          ),
+        ),
+        const ColorOsSectionTitle('触感与实况通知'),
+        LuminousGlassCard(
+          Radius: 22,
+          Padding: EdgeInsets.zero,
+          Child: Column(
+            children: [
+              ColorOsSettingRow(
+                Glyph: ColorOsGlyph.Haptics,
+                Tone: Accent,
+                Title: '清脆触觉反馈',
+                Subtitle: '仅在开关、导航切页与主操作时触发线性马达反馈',
+                Trailing: ColorOsSwitch(
+                  Value: _Haptics,
+                  OnChanged: (V) {
+                    setState(() => _Haptics = V);
+                    widget.OnToggleHaptics(V);
                   },
                 ),
               ),
-              const ColorOsSectionTitle('隐私与安全'),
-              LuminousGlassCard(
-                Radius: 22,
-                Padding: EdgeInsets.zero,
-                Child: Column(
-                  children: [
-                    ColorOsSettingRow(
-                      Glyph: ColorOsGlyph.Lock,
-                      Tone: Mint,
-                      Title: '离开后验证身份',
-                      Subtitle: _AuthSupported
-                          ? '切后台或锁屏后需本机认证'
-                          : '需先在系统设置中开启锁屏密码或指纹',
-                      Trailing: ColorOsSwitch(
-                        Value: _Locked,
-                        AutoHaptic: false,
-                        OnChanged: _Busy ? null : _HandleLock,
-                      ),
-                    ),
-                    if (PhoneHostChannel.Supported) ...[
-                      Divider(
-                        height: 0.5,
-                        thickness: 0.5,
-                        indent: 64,
-                        color: Hairline,
-                      ),
-                      ColorOsSettingRow(
-                        Glyph: ColorOsGlyph.Desktop,
-                        Tone: Accent,
-                        Title: '电脑远控本机（真息屏）',
-                        Subtitle: '允许同账号或局域网共享的电脑远控本机并核验来源 IP',
-                        OnTap: () => Navigator.push<void>(
-                          Context,
-                          ColorOsPageRoute((_) => const PhoneHostPage()),
-                        ),
-                      ),
-                    ],
-                  ],
+              Divider(height: 0.5, thickness: 0.5, indent: 64, color: Hairline),
+              ColorOsSettingRow(
+                Glyph: ColorOsGlyph.Bell,
+                Tone: Red,
+                Title: '系统实况通知',
+                Subtitle: LiveSubtitle,
+                Trailing: ColorOsSwitch(
+                  Value: _Notifications,
+                  OnChanged: _HandleNotifications,
                 ),
               ),
-              const ColorOsSectionTitle('触感与实况通知'),
-              LuminousGlassCard(
-                Radius: 22,
-                Padding: EdgeInsets.zero,
-                Child: Column(
-                  children: [
-                    ColorOsSettingRow(
-                      Glyph: ColorOsGlyph.Haptics,
-                      Tone: Accent,
-                      Title: '清脆触觉反馈',
-                      Subtitle: '仅在开关、导航切页与主操作时触发线性马达反馈',
-                      Trailing: ColorOsSwitch(
-                        Value: _Haptics,
-                        OnChanged: (V) {
-                          setState(() => _Haptics = V);
-                          widget.OnToggleHaptics(V);
-                        },
-                      ),
-                    ),
-                    Divider(
-                      height: 0.5,
-                      thickness: 0.5,
-                      indent: 64,
-                      color: Hairline,
-                    ),
-                    ColorOsSettingRow(
-                      Glyph: ColorOsGlyph.Bell,
-                      Tone: Red,
-                      Title: '系统实况通知',
-                      Subtitle: LiveSubtitle,
-                      Trailing: ColorOsSwitch(
-                        Value: _Notifications,
-                        OnChanged: _HandleNotifications,
-                      ),
-                    ),
-                    Divider(
-                      height: 0.5,
-                      thickness: 0.5,
-                      indent: 64,
-                      color: Hairline,
-                    ),
-                    ColorOsSettingRow(
-                      Glyph: ColorOsGlyph.Settings,
-                      Tone: Mint,
-                      Title: '系统通知与流体云权限',
-                      Subtitle: '前往系统设置管理实况通知权限',
-                      OnTap: () => unawaited(
-                        TaskNotificationBridge.OpenNotificationSettings(),
-                      ),
-                    ),
-                    Divider(
-                      height: 0.5,
-                      thickness: 0.5,
-                      indent: 64,
-                      color: Hairline,
-                    ),
-                    ColorOsSettingRow(
-                      Glyph: ColorOsGlyph.Terminal,
-                      Tone: const Color(0xFF6366F1),
-                      Title: '发送系统实况通知测试',
-                      Subtitle: '通过系统接口预览远控计时与传输进度',
-                      Trailing: Icon(
-                        Icons.play_circle_outline_rounded,
-                        color: Accent,
-                        size: 22,
-                      ),
-                      OnTap: _SendLiveTest,
-                    ),
-                  ],
+              Divider(height: 0.5, thickness: 0.5, indent: 64, color: Hairline),
+              ColorOsSettingRow(
+                Glyph: ColorOsGlyph.Settings,
+                Tone: Mint,
+                Title: '系统通知与流体云权限',
+                Subtitle: '前往系统设置管理实况通知权限',
+                OnTap: () => unawaited(
+                  TaskNotificationBridge.OpenNotificationSettings(),
                 ),
+              ),
+              Divider(height: 0.5, thickness: 0.5, indent: 64, color: Hairline),
+              ColorOsSettingRow(
+                Glyph: ColorOsGlyph.Terminal,
+                Tone: const Color(0xFF6366F1),
+                Title: '发送系统实况通知测试',
+                Subtitle: '通过系统接口预览远控计时与传输进度',
+                Trailing: Icon(
+                  Icons.play_circle_outline_rounded,
+                  color: Accent,
+                  size: 22,
+                ),
+                OnTap: _SendLiveTest,
               ),
             ],
-          );
+          ),
+        ),
+      ],
+    );
 
     if (widget.Embedded) {
       return Align(
@@ -387,7 +365,7 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
           centerTitle: true,
           title: const Text('设置'),
         ),
-        body: SafeArea(
+        body: MobileContent(
           child: Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 640),
