@@ -1,16 +1,15 @@
 #include <LanRemote/Media/FastInputChannel.hpp>
 #include "FastInputCodec.hpp"
+#include "FastInputWorker.hpp"
+#include "Sequence.hpp"
 #include <LanRemote/Signaling/P2pPunch.hpp>
-#include "WinThreadPolicy.hpp"
 
 #include <boost/asio/as_tuple.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
-#include <boost/asio/executor_work_guard.hpp>
 #include <boost/asio/ip/udp.hpp>
 #include <boost/asio/post.hpp>
 #include <boost/asio/steady_timer.hpp>
-#include <boost/asio/strand.hpp>
 #include <boost/asio/use_awaitable.hpp>
 
 #include <openssl/rand.h>
@@ -20,8 +19,8 @@
 #include <chrono>
 #include <cstring>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
-#include <thread>
 
 namespace lr::media
 {
@@ -31,13 +30,10 @@ namespace lr::media
         using asio::ip::udp;
     } // namespace
 
-    struct FastInputReceiver::Impl : std::enable_shared_from_this<Impl>
+    struct FastInputReceiver::Impl : detail::FastInputWorker, std::enable_shared_from_this<Impl>
     {
         Impl(asio::io_context& /*ExternalIo*/, IPv4 BindIp, InputCallback Callback)
-            : WorkGuard_(asio::make_work_guard(PrivateIo_)),
-              Strand_(asio::make_strand(PrivateIo_)),
-              Socket_(Strand_),
-              CursorTimer_(Strand_),
+            : CursorTimer_(Io_),
               OnInput_(std::move(Callback))
         {
             std::array<std::uint8_t, 16> KeyBytes{};
@@ -69,80 +65,50 @@ namespace lr::media
             Offer_.LocalPort = Socket_.local_endpoint().port();
         }
 
-        ~Impl()
-        {
-            Close();
-        }
-
         void Start(bool DiscoverStun)
         {
-            auto Self = shared_from_this();
-            asio::co_spawn(Strand_,
-                [Self, DiscoverStun]() -> asio::awaitable<void>
-                {
-                    if (DiscoverStun)
-                    {
-                        if (auto Mapped = co_await DiscoverPublicEndpoint(Self->Socket_, {},
-                                std::chrono::milliseconds(450)))
-                        {
-                            std::scoped_lock Guard(Self->MetaMutex_);
-                            Self->Offer_.PublicIp = Mapped->PublicIp;
-                            Self->Offer_.PublicPort = Mapped->PublicPort;
-                        }
-                    }
-                    co_await Self->RecvLoop();
-                },
-                asio::detached);
-            asio::co_spawn(Strand_, [Self]() -> asio::awaitable<void> { co_await Self->CursorLoop(); },
-                asio::detached);
-            Worker_ = std::thread(
-                [this]()
-                {
-#ifdef _WIN32
-                    const detail::ScopedMmcssPriority PriorityGuard(
-                        L"Games", nullptr, false, THREAD_PRIORITY_HIGHEST);
-#endif
-                    PrivateIo_.run();
-                });
+            asio::co_spawn(Io_, RecvLoop(DiscoverStun), asio::detached);
+            Launch(shared_from_this(), true);
         }
 
         auto CursorLoop() -> asio::awaitable<void>
         {
-            while (!Stopped_.load(std::memory_order_acquire))
+            while (!Stopped())
             {
-                if (LastClient_ && Socket_.is_open())
-                {
-                    const auto Shape = detail::QueryHostCursorShape();
-                    if (Shape != LastCursorShape_)
-                    {
-                        LastCursorShape_ = Shape;
-                        std::array<std::uint8_t, 10> Payload{};
-                        Payload[0] = static_cast<std::uint8_t>(Shape);
-                        Payload[1] = 1;
-                        const auto Pkt = detail::BuildFastPacket(detail::FastKindCursor, ++CursorSeq_, 0, 0,
-                            Payload, Offer_.Key0, Offer_.Key1);
-                        boost::system::error_code SendEc;
-                        Socket_.send_to(asio::buffer(Pkt), *LastClient_, 0, SendEc);
-                    }
-                }
                 CursorTimer_.expires_after(std::chrono::milliseconds(4));
                 auto [Ec] = co_await CursorTimer_.async_wait(asio::as_tuple(asio::use_awaitable));
-                if (Ec)
-                {
+                if (Ec || Stopped())
                     break;
+                const auto Shape = detail::QueryHostCursorShape();
+                if (Shape != LastCursorShape_)
+                {
+                    LastCursorShape_ = Shape;
+                    std::array<std::uint8_t, 10> Payload{};
+                    Payload[0] = static_cast<std::uint8_t>(Shape);
+                    Payload[1] = 1;
+                    const auto Pkt = detail::BuildFastPacket(detail::FastKindCursor, ++CursorSeq_, 0, 0,
+                        Payload, Offer_.Key0, Offer_.Key1);
+                    boost::system::error_code SendEc;
+                    Socket_.send_to(asio::buffer(Pkt), *LastClient_, 0, SendEc);
                 }
             }
         }
 
-        auto RecvLoop() -> asio::awaitable<void>
+        auto RecvLoop(bool DiscoverStun) -> asio::awaitable<void>
         {
+            if (DiscoverStun)
+            {
+                if (auto Mapped = co_await DiscoverPublicEndpoint(Socket_, {}, std::chrono::milliseconds(450)))
+                {
+                    std::scoped_lock Guard(MetaMutex_);
+                    Offer_.PublicIp = Mapped->PublicIp;
+                    Offer_.PublicPort = Mapped->PublicPort;
+                }
+            }
             std::array<std::uint8_t, 128> Buf{};
             udp::endpoint Sender;
-            std::uint32_t HighestSeq = 0;
-            std::uint32_t HighestMoveSeq = 0;
-            std::uint64_t ReplayMask = 0;
-            std::uint32_t ReliableHighestSeq = 0;
-            std::uint64_t ReliableMask = 0;
+            detail::SequenceWindow Motion, Reliable;
+            std::optional<std::uint32_t> LastMove;
 
             auto ProcessOne = [&](std::size_t Bytes, const udp::endpoint& From)
             {
@@ -151,7 +117,9 @@ namespace lr::media
                 {
                     return;
                 }
-                LastClient_ = From;
+                // 在同一执行器上接收和更新地址。未收到有效数据之前没有光标观察者。
+                if (!std::exchange(LastClient_, From))
+                    asio::co_spawn(Io_, CursorLoop(), asio::detached);
                 const std::uint8_t Kind = Buf[2];
                 const std::uint32_t Seq = lr::detail::ReadBe32(Buf.data() + 4);
                 const std::uint32_t TsUs = lr::detail::ReadBe32(Buf.data() + 8);
@@ -179,7 +147,7 @@ namespace lr::media
                         DisplayId, AckPayload, Offer_.Key0, Offer_.Key1);
                     boost::system::error_code SendEc;
                     Socket_.send_to(asio::buffer(Ack), From, 0, SendEc);
-                    if (!detail::CheckReplayWindow(Seq, ReliableHighestSeq, ReliableMask))
+                    if (!Reliable.Accept(Seq))
                     {
                         return;
                     }
@@ -191,6 +159,8 @@ namespace lr::media
                             if (OnInput_)
                             {
                                 OnInput_(*MoveEvt, DisplayId);
+                                if (Stopped())
+                                    return;
                             }
                         }
                     }
@@ -208,7 +178,8 @@ namespace lr::media
                 {
                     return;
                 }
-                if (!detail::CheckReplayWindow(Seq, HighestSeq, ReplayMask))
+                // 普通移动兼容早期未编号的位置。离散输入则始终按序号确认。
+                if (Seq != 0 && !Motion.Accept(Seq))
                 {
                     return;
                 }
@@ -217,11 +188,11 @@ namespace lr::media
                 {
                     if (Event->Kind == InputKind::Move && Seq > 0)
                     {
-                        if (Seq <= HighestMoveSeq)
+                        if (LastMove && !detail::NewerSequence(Seq, *LastMove))
                         {
                             return;
                         }
-                        HighestMoveSeq = Seq;
+                        LastMove = Seq;
                     }
                     PacketsAccepted_.fetch_add(1, std::memory_order_relaxed);
                     if (OnInput_)
@@ -231,20 +202,22 @@ namespace lr::media
                 }
             };
 
-            while (!Stopped_.load(std::memory_order_acquire))
+            while (!Stopped())
             {
                 auto [Ec, Bytes] = co_await Socket_.async_receive_from(asio::buffer(Buf), Sender,
                     asio::as_tuple(asio::use_awaitable));
+                if (Stopped())
+                    break;
                 if (Ec)
                 {
-                    if (Stopped_.load(std::memory_order_acquire) || Ec == asio::error::operation_aborted)
+                    if (Ec == asio::error::operation_aborted)
                     {
                         break;
                     }
                     continue;
                 }
                 ProcessOne(Bytes, Sender);
-                for (int Batch = 0; Batch < 64 && !Stopped_.load(std::memory_order_acquire); ++Batch)
+                for (int Batch = 0; Batch < 64 && !Stopped(); ++Batch)
                 {
                     boost::system::error_code PollEc;
                     udp::endpoint ExtraSender;
@@ -261,11 +234,13 @@ namespace lr::media
 
         void PunchToClient(std::vector<Address> Candidates)
         {
-            auto Self = shared_from_this();
-            asio::post(Strand_,
-                [Self, Candidates = std::move(Candidates)]()
+            if (Stopped())
+                return;
+            asio::post(Io_,
+                [Weak = weak_from_this(), Candidates = std::move(Candidates)]()
                 {
-                    if (Self->Stopped_.load(std::memory_order_acquire) || !Self->Socket_.is_open())
+                    const auto Self = Weak.lock();
+                    if (!Self || Self->Stopped() || !Self->Socket_.is_open())
                     {
                         return;
                     }
@@ -289,43 +264,18 @@ namespace lr::media
         {
             if (!Stopped_.exchange(true, std::memory_order_acq_rel))
             {
-                asio::post(Strand_,
-                    [this]()
-                    {
-                        CursorTimer_.cancel();
-                        boost::system::error_code Ec;
-                        Socket_.close(Ec);
-                        WorkGuard_.reset();
-                    });
+                Stop(CursorTimer_);
             }
-            std::thread ToJoin;
-            {
-                std::scoped_lock Guard(WorkerMutex_);
-                if (Worker_.joinable() && Worker_.get_id() != std::this_thread::get_id())
-                {
-                    ToJoin = std::move(Worker_);
-                }
-            }
-            if (ToJoin.joinable())
-            {
-                ToJoin.join();
-            }
+            Join();
         }
 
-        asio::io_context PrivateIo_;
-        asio::executor_work_guard<asio::io_context::executor_type> WorkGuard_;
-        asio::strand<asio::io_context::executor_type> Strand_;
-        udp::socket Socket_;
         asio::steady_timer CursorTimer_;
         InputCallback OnInput_;
         std::optional<udp::endpoint> LastClient_;
         CursorShapeId LastCursorShape_ = CursorShapeId::Arrow;
         std::uint32_t CursorSeq_ = 0;
-        std::mutex WorkerMutex_;
-        std::thread Worker_;
         mutable std::mutex MetaMutex_;
         FastInputOfferInfo Offer_{};
-        std::atomic_bool Stopped_{false};
         std::atomic<std::uint64_t> PacketsAccepted_{0};
     };
 

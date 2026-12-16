@@ -5,6 +5,7 @@ let FrameHandle = 0, AbortIce = null;
 function Report(Type, Value) { DesktopUi.postMessage(JSON.stringify({type:Type, value:Value, generation:Generation})); }
 function EndDesktop() {
   InputAllowed = false;
+  window.ReleaseInput?.();
   clearInterval(StatsTimer);
   StatsTimer = null;
   clearTimeout(DisconnectTimer);
@@ -319,6 +320,9 @@ function StartMediaStats(Pc, Current) {
 
 window.StartDesktop = StartDesktop;
 window.EndDesktop = EndDesktop;
-window.EnableInput = Value => { InputAllowed = Value; };
+window.EnableInput = Value => {
+  if (!Value && InputAllowed) window.ReleaseInput?.();
+  InputAllowed = Value;
+};
 window.addEventListener('load',() => Report('ready',null));
 

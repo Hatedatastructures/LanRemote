@@ -136,14 +136,7 @@ mixin _WorkspaceDialogsFlow on State<WorkspaceScreen> {
     switch (Action) {
       case 'connect':
         if (!_Model.View!.CanConnect) return;
-        final DirectPhoneHost =
-            Device.PhoneHost &&
-            Device.Nearby &&
-            (Device.Account || Device.LanShare || Device.TrustedLanDirect);
-        if (!Device.Trusted &&
-            !Device.Account &&
-            !(Device.TrustedLanDirect && Device.Nearby) &&
-            !DirectPhoneHost) {
+        if (Device.NeedsPairing) {
           _Add(Device);
           return;
         }
@@ -336,9 +329,7 @@ mixin _WorkspaceDialogsFlow on State<WorkspaceScreen> {
       } else if (Failed &&
           LastConnect != null &&
           View.Devices.any(
-            (D) =>
-                (D.Trusted || D.Account || (D.TrustedLanDirect && D.Nearby)) &&
-                D.Id == LastConnect['id'],
+            (D) => D.Id == LastConnect['id'] && !D.NeedsPairing,
           )) {
         ActionLabel = '重试';
         Action = () =>

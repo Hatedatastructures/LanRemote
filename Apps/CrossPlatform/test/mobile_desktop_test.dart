@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lanremote_workspace/mobile/desktop_session.dart';
@@ -257,6 +258,7 @@ Socket.onmessage = ({data}) => {
           (_) {},
         );
         final Dir = DeviceDirectory();
+        addTearDown(Dir.Dispose);
         final Specs = await Dir.FetchHostSpecs(Peer, Identity);
         expect(Specs, isNotNull);
         expect(Specs!.Os, contains('Windows'));
@@ -264,6 +266,8 @@ Socket.onmessage = ({data}) => {
         expect(Specs.Ram, contains('GB'));
         expect(Specs.Ram, isNot(contains('占用')));
         expect(Specs.Display, isEmpty);
+        expect(Specs.VirtualDisplayReady, isFalse);
+        expect(Specs.VirtualDisplayStatus, 1);
         // Verify JPEG thumbnail starts with valid SOI marker (FF D8 FF).
         final Thumb = await Dir.FetchThumbnail(Peer, Identity);
         expect(Thumb, isNotNull);
@@ -271,10 +275,17 @@ Socket.onmessage = ({data}) => {
         expect(Thumb[0], 0xFF);
         expect(Thumb[1], 0xD8);
         expect(Thumb[2], 0xFF);
+        final Codec = await ui.instantiateImageCodec(Thumb);
+        addTearDown(Codec.dispose);
+        final Preview = (await Codec.getNextFrame()).image;
+        addTearDown(Preview.dispose);
+        expect((Preview.width, Preview.height), (32, 24));
+        final Version = Dir.StatusRevision.value;
+        expect(await Dir.FetchThumbnail(Peer, Identity), isNull);
+        expect(Dir.Thumbnails[Peer.Fingerprint], same(Thumb));
+        expect(Dir.StatusRevision.value, Version);
         // ignore: avoid_print
-        print('HOST_SPECS=${jsonEncode(Specs.ToJson())}');
-        // ignore: avoid_print
-        print('THUMB_BYTES=${Thumb.length}');
+        print('WIC fixture 32x24, JPEG ${Thumb.length} bytes, cached repeat');
       } finally {
         Host.kill();
         await Host.exitCode;

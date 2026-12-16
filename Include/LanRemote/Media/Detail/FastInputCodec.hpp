@@ -119,30 +119,6 @@ namespace lr::media::detail
         return Expected == lr::detail::ReadBe64(Data.data() + 24);
     }
 
-    [[nodiscard]] inline auto CheckReplayWindow(std::uint32_t Seq, std::uint32_t& Highest,
-        std::uint64_t& Mask) noexcept
-        -> bool
-    {
-        if (Seq == 0)
-        {
-            return true;
-        }
-        if (Seq > Highest)
-        {
-            const std::uint32_t Shift = Seq - Highest;
-            Mask = Shift >= 64 ? 1ull : ((Mask << Shift) | 1ull);
-            Highest = Seq;
-            return true;
-        }
-        const std::uint32_t Diff = Highest - Seq;
-        if (Diff >= 64 || ((Mask >> Diff) & 1ull) != 0)
-        {
-            return false;
-        }
-        Mask |= (1ull << Diff);
-        return true;
-    }
-
     [[nodiscard]] inline auto QueryHostCursorShape() noexcept
         -> CursorShapeId
     {

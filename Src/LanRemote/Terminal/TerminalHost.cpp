@@ -1,3 +1,4 @@
+#include <LanRemote/Core/Detail/WireCodec.hpp>
 #include <LanRemote/Terminal/TerminalHost.hpp>
 #include <LanRemote/Terminal/Terminal.hpp>
 
@@ -390,11 +391,12 @@ namespace lr::terminal
                     Item->Width = Width;
                     Item->Height = Height;
                 }
-                const auto Output = Item->Shell->Read(Offset);
-                if (!Output.Data.empty())
+                constexpr std::uint8_t Prefix = 9;
+                auto Output = Item->Shell->Read(Offset, Prefix);
+                if (Output.Data.size() > Prefix)
                 {
                     Item->LastActivityEpochSec = EpochNowSec();
-                    if (const auto ExitCode = ParseOsc133ExitCode(Output.Data))
+                    if (const auto ExitCode = ParseOsc133ExitCode(std::span(Output.Data).subspan(Prefix)))
                     {
                         Item->LastExitCode = *ExitCode;
                         Changed_();
@@ -407,11 +409,9 @@ namespace lr::terminal
                         Item->LastActivityEpochSec = EpochNowSec();
                     Item->Shell->Input(InputSpan);
                 }
-                Bytes Packet;
-                Append(Packet, Output.Offset, 8);
-                Packet.push_back(Output.Ended ? 1 : 0);
-                Packet.insert(Packet.end(), Output.Data.begin(), Output.Data.end());
-                co_await Wire->Write(Kind::TerminalOutput, std::move(Packet), WriteWait);
+                lr::detail::WriteBe64(Output.Data.data(), Output.Offset);
+                Output.Data[8] = Output.Ended ? 1 : 0;
+                co_await Wire->Write(Kind::TerminalOutput, std::move(Output.Data), WriteWait);
                 if (Output.Ended)
                 {
                     if (!Spectator)

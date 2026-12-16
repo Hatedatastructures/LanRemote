@@ -31,6 +31,15 @@ class WorkspaceController extends ChangeNotifier {
   bool Busy(String Area) => _Busy.contains(Area);
   String? Issue(String Area) => _Issues[Area];
 
+  bool get HasDeviceIssues => _Issues.keys.any(
+    (Area) => Area.startsWith('device-') || Area.startsWith('phoneActivate-'),
+  );
+
+  bool CanStartConnection(WorkspaceSnapshot Snapshot, RemoteDevice Device) =>
+      Snapshot.CanConnect &&
+      !Busy('device-${Device.Id}') &&
+      (!Device.Account || Device.CanOpen);
+
   void Report(String Area, String? Issue) {
     if (_Disposed) return;
     if (Issue == null) {

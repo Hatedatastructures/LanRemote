@@ -62,13 +62,16 @@ extension _TerminalToolbarUi on TerminalPageState {
 
   Widget _BuildWorkspaceBody(BuildContext Context) {
     final Active = _Session?.Ready == true;
+    final Takeover = _Spectator && _Running;
     final CanvasBg = _Dark ? const Color(0xFF0B0F17) : const Color(0xFFFFFFFF);
     final ChromeBg = _Dark ? const Color(0xFF111622) : const Color(0xFFF5F7FA);
     final BorderColor = _Dark
         ? Colors.white.withValues(alpha: 0.07)
         : Colors.black.withValues(alpha: 0.08);
     final InkColor = _Dark ? const Color(0xFFE6EDF3) : const Color(0xFF111827);
-    final MutedColor = _Dark ? const Color(0xFF8B949E) : const Color(0xFF6B7280);
+    final MutedColor = _Dark
+        ? const Color(0xFF8B949E)
+        : const Color(0xFF6B7280);
     final StatusDot = Active
         ? const Color(0xFF22C55E)
         : (_Ended ? const Color(0xFF94A3B8) : const Color(0xFFF59E0B));
@@ -112,16 +115,18 @@ extension _TerminalToolbarUi on TerminalPageState {
                     ),
                   ),
                 ),
-                if (_Spectator && _Running)
+                if (Takeover || (!_Running && !_Ended && _LocalReady))
                   GestureDetector(
                     onTap: () {
                       HapticCue.Confirm();
-                      _Session?.Detach();
-                      _SetState(() {
-                        _Spectator = false;
-                        _Takeover = true;
-                        _Running = false;
-                      });
+                      if (Takeover) {
+                        _Session?.Detach();
+                        _SetState(() {
+                          _Spectator = false;
+                          _Takeover = true;
+                          _Running = false;
+                        });
+                      }
                       unawaited(_Connect());
                     },
                     child: Container(
@@ -133,34 +138,9 @@ extension _TerminalToolbarUi on TerminalPageState {
                         color: const Color(0xFF2563EB).withValues(alpha: 0.18),
                         borderRadius: BorderRadius.circular(999),
                       ),
-                      child: const Text(
-                        '接管输入',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: Color(0xFF60A5FA),
-                        ),
-                      ),
-                    ),
-                  )
-                else if (!_Running && !_Ended && _LocalReady)
-                  GestureDetector(
-                    onTap: () {
-                      HapticCue.Confirm();
-                      unawaited(_Connect());
-                    },
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF2563EB).withValues(alpha: 0.18),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: const Text(
-                        '重新连接',
-                        style: TextStyle(
+                      child: Text(
+                        Takeover ? '接管输入' : '重新连接',
+                        style: const TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w600,
                           color: Color(0xFF60A5FA),
@@ -285,9 +265,7 @@ extension _TerminalToolbarUi on TerminalPageState {
             child: Container(
               decoration: BoxDecoration(
                 color: ChromeBg,
-                border: Border(
-                  top: BorderSide(color: BorderColor, width: 0.5),
-                ),
+                border: Border(top: BorderSide(color: BorderColor, width: 0.5)),
               ),
               padding: const EdgeInsets.fromLTRB(10, 6, 6, 6),
               child: Row(
@@ -339,10 +317,7 @@ extension _TerminalToolbarUi on TerminalPageState {
                     color: MutedColor,
                     onPressed: () =>
                         FocusManager.instance.primaryFocus?.unfocus(),
-                    icon: const Icon(
-                      Icons.keyboard_hide_rounded,
-                      size: 19,
-                    ),
+                    icon: const Icon(Icons.keyboard_hide_rounded, size: 19),
                   ),
                 ],
               ),

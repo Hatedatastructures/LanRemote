@@ -22,6 +22,14 @@ namespace lr::media
     /** @brief 应用端口范围和移动系统分配端口的远端 LAN 候选策略。 */
     enum class LanPorts { Application, SystemAssigned };
 
+#ifdef _WIN32
+    struct ReceiverDevice;
+
+    /** @brief 在等待远端应答时尝试准备一个接收设备。只供此次请求使用，丢弃返回值即可取消交接。 */
+    [[nodiscard]] auto PrepareReceiverDevice(const VideoConfig& Video) noexcept
+        -> std::shared_ptr<ReceiverDevice>;
+#endif
+
     struct Options
     {
         bool Sending = false;
@@ -55,8 +63,12 @@ namespace lr::media
         std::optional<std::array<std::uint8_t, 32>> DirectLanKey;
         /** @brief 接收端直连视频对端 UDP 地址（由 Offer 协商得到）。 */
         std::optional<Address> DirectLanPeer;
-        /** @brief 接收端有新帧抵达时的轻量节流通知（>=50ms 触发一次，用于点击瞬间唤醒本地 HUD 刷新）。 */
+        /** @brief 相邻两帧相距至多 150 ms 时开始通知。连续活动期间通知间隔至少 33 ms。 */
         std::function<void()> OnFrameActivity;
+#ifdef _WIN32
+        /** @brief 仅在解码器和设备使用同一适配器时接管，未完成时沿用正常启动路径。 */
+        std::shared_ptr<ReceiverDevice> PreparedDevice;
+#endif
     };
 
     class Av1EncoderOpenError : public std::runtime_error
@@ -76,6 +88,13 @@ namespace lr::media
         Sent,
         Backpressured,
         Unavailable
+    };
+
+    /** @brief 同一个视频帧的发布计数和像素尺寸。尚未出帧时三个数均为零。 */
+    struct FrameSample
+    {
+        std::uint64_t Frames = 0;
+        unsigned Width = 0, Height = 0;
     };
 
     struct Stats
@@ -102,7 +121,7 @@ namespace lr::media
         unsigned CaptureWidth = 0, CaptureHeight = 0;
         std::optional<bool> CaptureCursor;
         bool FastPointer = false;
-        /** @brief 最近 250ms 内真实帧间隔换算的瞬时活动帧率（静止桌面为 0，由上层回退常规窗口均值）。 */
+        /** @brief 最近 32 帧中连续活动段的帧率。样本不足时返回其中一秒内的帧数。 */
         double ActiveFps = 0.0;
     };
 
@@ -143,6 +162,8 @@ namespace lr::media
         [[nodiscard]] bool Connected() const;
         [[nodiscard]] bool HasVideoFrame() const;
 #ifdef _WIN32
+        /** @brief Windows 接收端送入呈现入口的最后一帧。无需查询编解码器、网络或统计属性。 */
+        [[nodiscard]] auto ReceivedFrame() const noexcept -> FrameSample;
         [[nodiscard]] bool UsesDesktopDuplication() const;
         bool SwitchMonitor(std::uintptr_t Monitor, unsigned Width, unsigned Height);
         void SetThrottleFps(unsigned Fps);
@@ -161,7 +182,9 @@ namespace lr::media
     };
 
     void Initialize(const std::filesystem::path& Runtime);
-    void PreloadVideoPlugins(bool Sending, std::stop_token Stop);
+    /** @brief 后台预热。加载可选硬件编解码插件前允许调用方等待前台协商结束。 */
+    void PreloadVideoPlugins(bool Sending, std::stop_token Stop,
+        const std::function<void()>& BeforeHardware = {});
     bool SupportsAv1Video(bool Sending, unsigned Width = 7680, unsigned Height = 4320);
     bool SupportsHevcVideo(bool Sending, unsigned Width = 3840, unsigned Height = 2160,
         bool TrueColor444 = false);

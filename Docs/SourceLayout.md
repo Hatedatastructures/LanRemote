@@ -41,6 +41,9 @@ LanRemote/
 | --- | --- |
 | 「本机接收」页面上的开关、按钮和提示 | [receive_controls.dart](../Apps/CrossPlatform/lib/features/workspace/receive_controls.dart) |
 | 「添加设备」输入框或「连接中转服务」弹窗 | [workspace_dialogs.dart](../Apps/CrossPlatform/lib/workspace_dialogs.dart) |
+| Windows 设备目录、搜索、重排和选择 | [workspace.dart](../Apps/CrossPlatform/lib/workspace.dart) 与 [device_cards.dart](../Apps/CrossPlatform/lib/features/devices/device_cards.dart) |
+| 手机和平板的附近设备与分组列表 | [udp_lan_discovery.dart](../Apps/CrossPlatform/lib/mobile/udp_lan_discovery.dart) 与 [home_devices_tab.dart](../Apps/CrossPlatform/lib/mobile/home/home_devices_tab.dart) |
+| Android 本机媒体进程的就绪状态与备用队列 | [DaemonIpc.kt](../Apps/CrossPlatform/android/app/src/main/kotlin/org/lanremote/lanremote/phonehost/DaemonIpc.kt) 与 [FrameRelay.kt](../Apps/CrossPlatform/android/app/src/main/kotlin/org/lanremote/lanremote/phonehost/FrameRelay.kt) |
 | Flutter 点下按钮后，Windows 实际调用什么 | [Workspace/Commands.cpp](../Apps/CrossPlatform/windows/runner/Workspace/Commands.cpp) 与 [Workspace/Bridge.cpp](../Apps/CrossPlatform/windows/runner/Workspace/Bridge.cpp) |
 | 主窗口与被控端管理窗口之间怎么切换 | [ReceiverView.cpp](../Apps/CrossPlatform/windows/runner/ReceiverView.cpp) |
 | 安装版接收服务怎么启动，为什么能操作管理员窗口 | [ReceiverService.cpp](../Src/LanRemote/Platform/Windows/ReceiverService.cpp) 和 [Receiver.wxs](../Packaging/Windows/Receiver.wxs) |

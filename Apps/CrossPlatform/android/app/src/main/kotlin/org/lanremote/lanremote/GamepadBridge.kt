@@ -26,8 +26,7 @@ internal class GamepadBridge(private val AppContext: Context) :
     private val InputMgr = AppContext.getSystemService(Context.INPUT_SERVICE) as InputManager
     private val MainHandler = Handler(Looper.getMainLooper())
     private val DeviceSlots = linkedMapOf<Int, Int>()
-    private val ButtonMasks = mutableMapOf<Int, Int>()
-    private val LastAxes = mutableMapOf<Int, Int>()
+    private val States = Array(4) { GamepadState() }
     private var Registered = false
     private var Sink: EventChannel.EventSink? = null
 
@@ -45,12 +44,12 @@ internal class GamepadBridge(private val AppContext: Context) :
             Registered = false
         }
         DeviceSlots.clear()
-        ButtonMasks.clear()
-        LastAxes.clear()
+        States.forEach { it.Reset() }
         MainHandler.removeCallbacksAndMessages(null)
     }
 
     override fun onListen(Arguments: Any?, Events: EventChannel.EventSink) {
+        States.forEach { it.Reset() }
         Sink = Events
         RefreshDevices()
     }
@@ -89,8 +88,7 @@ internal class GamepadBridge(private val AppContext: Context) :
 
     override fun onInputDeviceRemoved(DeviceId: Int) {
         val Slot = DeviceSlots.remove(DeviceId) ?: return
-        ButtonMasks.remove(Slot)
-        for (Ch in 1..6) LastAxes.remove((Slot shl 4) or Ch)
+        States[Slot].Reset()
         // 断线立即推送全归零事件，杜绝方向或按键粘连。
         EmitEvent(mapOf("type" to "disconnected", "slot" to Slot, "channel" to -1, "value" to 0))
     }
@@ -101,19 +99,15 @@ internal class GamepadBridge(private val AppContext: Context) :
         if (!IsGamepadSource(Event.source)) return false
         val Slot = AssignSlot(Event.deviceId) ?: return false
         val Bit = KeyToButtonBit(Event.keyCode) ?: return false
-        val Pressed = Event.action == KeyEvent.ACTION_DOWN
-        val Current = ButtonMasks[Slot] ?: 0
-        val Next = if (Pressed) (Current or Bit) else (Current and Bit.inv())
-        if (Next != Current) {
-            ButtonMasks[Slot] = Next
-            EmitEvent(mapOf("type" to "input", "slot" to Slot, "channel" to 0, "value" to Next))
-        }
+        if (Sink == null) return true
+        States[Slot].Button(Bit, Event.action == KeyEvent.ACTION_DOWN)?.let { EmitInput(Slot, 0, it) }
         return true
     }
 
     fun HandleMotionEvent(Event: MotionEvent): Boolean {
         if (!IsGamepadSource(Event.source) || Event.action != MotionEvent.ACTION_MOVE) return false
         val Slot = AssignSlot(Event.deviceId) ?: return false
+        if (Sink == null) return true
         EmitAxis(Slot, 1, NormalizeStick(Event.getAxisValue(MotionEvent.AXIS_X)))
         EmitAxis(Slot, 2, NormalizeStick(-Event.getAxisValue(MotionEvent.AXIS_Y)))
         EmitAxis(Slot, 3, NormalizeStick(Event.getAxisValue(MotionEvent.AXIS_Z)))
@@ -131,7 +125,7 @@ internal class GamepadBridge(private val AppContext: Context) :
 
     private fun AssignSlot(DeviceId: Int): Int? {
         DeviceSlots[DeviceId]?.let { return it }
-        for (Candidate in 0 until 4) {
+        for (Candidate in States.indices) {
             if (!DeviceSlots.containsValue(Candidate)) {
                 DeviceSlots[DeviceId] = Candidate
                 return Candidate
@@ -156,11 +150,16 @@ internal class GamepadBridge(private val AppContext: Context) :
     }
 
     private fun EmitAxis(Slot: Int, Channel: Int, Value: Int) {
-        if (Sink == null) return
-        val Key = (Slot shl 4) or Channel
-        if (LastAxes[Key] == Value) return
-        LastAxes[Key] = Value
-        EmitEvent(mapOf("type" to "input", "slot" to Slot, "channel" to Channel, "value" to Value))
+        if (States[Slot].AxisChanged(Channel, Value)) EmitInput(Slot, Channel, Value)
+    }
+
+    private fun EmitInput(Slot: Int, Channel: Int, Value: Int) {
+        EmitEvent(buildMap(4) {
+            put("type", "input")
+            put("slot", Slot)
+            put("channel", Channel)
+            put("value", Value)
+        })
     }
 
     private fun EmitEvent(Payload: Map<String, Any>) {
@@ -168,7 +167,7 @@ internal class GamepadBridge(private val AppContext: Context) :
         if (Looper.myLooper() == Looper.getMainLooper()) {
             Target.success(Payload)
         } else {
-            MainHandler.post { Sink?.success(Payload) }
+            MainHandler.post { if (Sink === Target) Target.success(Payload) }
         }
     }
 

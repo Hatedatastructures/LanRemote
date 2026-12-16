@@ -1,5 +1,25 @@
 # 手机远控
 
+## Windows 发送队列
+
+这条队列用于 Windows 控制 Android。另一方向的 Android 原生桌面输入由 [DesktopInputDispatcher](../Apps/CrossPlatform/android/app/src/main/kotlin/org/lanremote/lanremote/desktop/DesktopInputDispatcher.kt) 负责。两端不能共用同一组丢弃和合并规则。
+
+窗口和媒体线程共用一条 64 槽命令队列。仅相邻的单指移动合并为最后一个坐标，按下、松开、按键和配置命令会中断合并。满载时优先移除最早的移动。全为离散命令时丢弃新移动，新的离散命令仍按原策略替换最早一条。持续超载时不能保证每条命令送达。
+
+发送线程在锁外进行网络写入。停止时在等待条件的同一把锁下关闭队列并清空待发命令，再唤醒发送线程。上一轮线程退出后才重新接收命令。对应回放在 [PhoneQueue](../Test/LanRemote/Unit/Regression.cpp)。
+
+## Android 接收状态
+
+接收页按原生快照开始读取时分配的 `revision` 合并方法返回和事件通知。较旧的状态不会覆盖新的开关值。无界面订阅时，服务省去通知专用的网卡和系统状态查询。开启后的激活提示仍等候 900 毫秒，开关在原生调用返回时即可再次使用。关闭、引擎就绪和离开页面会取消待发提示。
+
+### 应用与本机媒体进程
+
+[DaemonIpc](../Apps/CrossPlatform/android/app/src/main/kotlin/org/lanremote/lanremote/phonehost/DaemonIpc.kt) 在 IPv4 回环上监听。应用按接受顺序替换连接，只有收到完整的尺寸与能力消息后才标记为就绪。旧连接退出时只释放自己的资源。发送命令时，头和正文由同一个输出流串行写出。
+
+应用中转画面时，[FrameRelay](../Apps/CrossPlatform/android/app/src/main/kotlin/org/lanremote/lanremote/phonehost/FrameRelay.kt) 在读取线程、两个待发槽和写线程之间交换字节数组。写线程取包后释放队列锁，再进行编码和发送。空队列在入队或关闭时唤醒。两个槽都占用时，新预测帧触发一次关键帧请求，在同步帧前跳过后续预测帧。新的配置淘汰待发的旧视频。同步帧替换积压视频时保留配置和非视频消息。关键帧、配置、音频和控制消息都放不下时，读线程等候空位、连接替换或关闭。
+
+替换本机媒体进程时清空待发槽并重新检查所有权。电脑断开时关闭该连接的队列，旧写线程没有下一条队列的引用。协议头及消息号与原有客户端兼容。独立的手机直连媒体通道使用自己的发送队列。
+
 ## Android 设备名称
 
 Windows 设备列表优先显示手动备注。没有备注时，手机端可在原有 LRDISC2 标志行之后附加一行 `market=商品名`，使用厂商只读属性，不发送用户个人蓝牙名称。该行最多含 96 字节的 UTF-8 名称，整个报文仍不超过 512 字节。旧版客户端可以忽略这一行，原有品牌和型号字段保持不变。
@@ -45,6 +65,8 @@ Windows 手机远控窗口沿用电脑会话的单行标题栏、图标和控制
 
 ## 过载与计时
 
+Windows 的 [PhonePcm](../Include/LanRemote/PhoneControl/Detail/PhonePcm.hpp) 保留至多 65 ms 双声道 PCM16，按完整采样帧淘汰积压并保留最新音频。单个超长包也受相同容量约束。重置、停止及重连检查在内存和设备会话中分别执行。缓冲区的写入耗时不包含音频设备初始化、调度和播放延迟。
+
 默认优先走已授权设备的局域网媒体端口，端口不可用时尝试 USB。设置 `LR_PHONE_USB_FIRST=1` 可优先尝试 USB。若同时指定 `LR_PHONE_NO_USB=1`，本次连接禁用 USB。主动切换链路可能重建会话，中断期间的输入无法保证送达。
 
 16∶10 原桌面长边超过 2160 像素时，2160 档使用 2048×1280 或对应竖屏尺寸。除以下实测机型外，联发科 AVC 高帧配置仍采用至少 120 Hz 的名义帧率，高通编码在 400 万像素以上且至少 120 Hz 的 36 Mbps 档请求 48 Mbps。
@@ -72,7 +94,7 @@ Android 日志 `VideoP95Us` 每 240 帧统计源时间戳到编码输出、发�
 ## 复测
 
 1. 在已配置的 Windows 开发环境构建 `lr_phone_video_tests`，通过 CTest 的 `phone_video_queue` 检查窗口尺寸阈值、时间戳重置和慢速显示下的最新帧保留。40 帧突发测试比较全部消费和丢弃待显示旧帧的耗时，同时检查两组最后显示的帧号。
-2. 用 JDK 17 和 Android 平台的 `android.jar` 编译手机守护进程目录的所有 Java 文件与 `Test/LanRemote/Unit/PhoneTransportTest.java`。主类为 `org.lanremote.phonehost.daemon.PhoneTransportTest`。测试使用未连接套接字和内存输出流模拟发送端阻塞。
+2. 用 JDK 17 和 Android 平台的 `android.jar` 编译手机守护进程目录的所有 Java 文件与 `Test/LanRemote/Unit/PhoneTransportTest.java`。主类为 `org.lanremote.phonehost.daemon.PhoneTransportTest`。测试使用未连接套接字和内存输出流模拟发送端阻塞。另见[亮度、队列及镜像参数属性测试](Invariants.md)。
 3. 在单独获准的设备上，将 `Test/LanRemote/Integration/PhoneEncoderProbe.java` 与守护进程源码一起编译成临时测试 DEX。探针入口为 `org.lanremote.phonehost.daemon.PhoneEncoderProbe`。参数 `phone` 和 `pad` 分别对应 PHP110 和 23046RP50C 的合成输入。测试直接把 EGL 画面交给编码器，独立线程取出码流。每档 3 秒，排除前 0.5 秒，按原画、2160、1920 和逆序各测一次。耗时从提交画面时间戳到编码输出，不含真实桌面采集、触摸、网络、解码和显示。测试后清理临时文件。
 4. 改动守护进程后用 `Scripts/Build-PhoneDaemonDex.ps1` 同步两份 DEX。重新构建 Windows 包和 Android APK，并核对两个包内 DEX 的 SHA-256。更新文件后，仍在运行的旧守护进程需重新激活才能切换到新版。
 

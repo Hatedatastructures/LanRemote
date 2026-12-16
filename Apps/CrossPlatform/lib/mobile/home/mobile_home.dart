@@ -13,6 +13,7 @@ import '../dev_preview_page.dart';
 import '../device_detail_page.dart';
 import '../device_directory.dart';
 import '../device_identity.dart';
+import '../device_index.dart';
 import '../files_page.dart';
 import '../lan_link.dart';
 import '../mobile_pairing.dart';
@@ -84,7 +85,6 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
   bool _DesktopOpen = false;
   int _LoadVersion = 0;
   int _WriteVersion = 0;
-  bool _ProbingBackground = false;
   bool _SweepingStatus = false;
   bool _AppForeground = true;
   Timer? _StatusHeartbeatTimer;
@@ -201,13 +201,14 @@ class _MobileHomeState extends State<MobileHome> with WidgetsBindingObserver {
               child: ListenableBuilder(
                 listenable: Listenable.merge([_Tasks, _Transfers]),
                 builder: (Context, _) {
-                  final Items = _Tasks.AllTasks.where(
-                    (T) => Selected == null || T.Id == Selected,
-                  ).toList();
-                  final Extra = _Transfers.All.where(
-                    (E) =>
-                        (Selected == null || E.Id == Selected) &&
-                        !Items.any((T) => T.Id == E.Id),
+                  final Items = Selected == null
+                      ? _Tasks.AllTasks
+                      : [?_Tasks.Find(Selected)];
+                  final Transfers = Selected == null
+                      ? _Transfers.All
+                      : [?_Transfers.Find(Selected)];
+                  final Extra = Transfers.where(
+                    (Entry) => _Tasks.Find(Entry.Id) == null,
                   );
                   if (Items.isEmpty && Extra.isEmpty)
                     return Center(

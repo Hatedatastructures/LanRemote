@@ -82,17 +82,25 @@ public final class PhoneDaemonMain {
     private static volatile Thread encoderThread;
     private static volatile long touchDownTime = 0;
 
-    public static void main(String[] args) {
-        int ipcPort = DEFAULT_IPC_PORT;
+    static int ipcPort(String[] args) {
         if (args != null && args.length > 0 && !args[0].isEmpty()) {
             try {
                 int parsed = Integer.parseInt(args[0]);
                 if (parsed > 1024 && parsed <= 65535) {
-                    ipcPort = parsed;
+                    return parsed;
                 }
             } catch (NumberFormatException ignored) {
             }
         }
+        return DEFAULT_IPC_PORT;
+    }
+
+    static Socket openIpc(int ipcPort) throws IOException {
+        return new Socket(InetAddress.getByName("127.0.0.1"), ipcPort);
+    }
+
+    public static void main(String[] args) {
+        final int ipcPort = ipcPort(args);
         final boolean probeOnly = args != null && args.length > 0 && "--probe".equals(args[0]);
         if (probeOnly) {
             DisplayBridge.DisplayMetricsInfo info = DisplayBridge.getDisplayInfo();
@@ -138,7 +146,7 @@ public final class PhoneDaemonMain {
         System.out.println("LanRemote PhoneDaemon started, connecting to 127.0.0.1:" + ipcPort);
         String lastErr = "";
         while (true) {
-            try (Socket socket = new Socket(InetAddress.getByName("127.0.0.1"), ipcPort)) {
+            try (Socket socket = openIpc(ipcPort)) {
                 socket.setTcpNoDelay(true);
                 socket.setSendBufferSize(256 * 1024);
                 socket.setReceiveBufferSize(256 * 1024);

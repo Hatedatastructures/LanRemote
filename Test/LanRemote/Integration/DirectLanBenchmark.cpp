@@ -14,6 +14,7 @@
 #include <iostream>
 #include <numeric>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -27,6 +28,63 @@ namespace
         if (!Ok)
         {
             throw std::runtime_error(Message);
+        }
+    }
+
+    // 端口协商时编码器已经在运行。接收端没有看见开头的 SPS/PPS，也必须从下一次 IDR 开始解码。
+    void CheckLateJoin(const DirectLanTransport::SessionKey& Key, IPv4 Local)
+    {
+        VideoConfig Video;
+        Video.MaxWidth = 1280;
+        Video.MaxHeight = 720;
+        Video.Codec = VideoCodec::H264;
+        if (!UseNvencH264(true) || !SupportsVideoFormat(true, Video) || !SupportsVideoFormat(false, Video))
+        {
+            std::cout << "DirectLan H.264 late join unavailable\n";
+            return;
+        }
+        for (const auto Skip : {3u, 11u, 25u})
+        {
+            Options Send{true, Video, Local, Local, nullptr, 0, true, {}, [] {}};
+            Send.DirectLanKey = Key;
+            Send.NvencH264 = true;
+            Endpoint Sender(std::move(Send));
+            Sender.Start();
+            // 首轮不提前准备。其余两轮分别覆盖显式丢弃和移交给当前接收端。
+            auto Prepared = Skip == 3 ? nullptr : PrepareReceiverDevice(Video);
+            if (Skip == 11)
+                Prepared.reset();
+            const auto Deadline = Clock::now() + std::chrono::seconds(5);
+            while (Sender.ReadStats().Frames < Skip && Clock::now() < Deadline)
+            {
+                Sender.Poll();
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            const auto Encoded = Sender.ReadStats();
+            Check(Encoded.FirstKeyframe && Encoded.Frames >= Skip && Sender.DirectLanLocalPort(),
+                "no synthetic IDR before peer discovery");
+            Options Receive{false, Video, Local, Local, nullptr, 0, false, {}, [] {}};
+            Receive.PreparedDevice = std::move(Prepared);
+            const std::weak_ptr<ReceiverDevice> Ticket = Receive.PreparedDevice;
+            Receive.DirectLanKey = Key;
+            Receive.DirectLanPeer = Address{Local, *Sender.DirectLanLocalPort()};
+            Endpoint Receiver(std::move(Receive));
+            Receiver.Start();
+            Check(Receiver.DirectLanLocalPort().has_value(), "no direct receiver");
+            Sender.SetDirectLanPeer({Local, *Receiver.DirectLanLocalPort()});
+            const auto Joined = Clock::now();
+            while (Receiver.ReadStats().Frames < 4 && Clock::now() - Joined < std::chrono::seconds(4))
+            {
+                Sender.Poll();
+                Receiver.Poll();
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            const auto Decoded = Receiver.ReadStats();
+            Check(Ticket.expired(), "receiver retained its one-time device request");
+            Check(Decoded.Frames >= 4 && Decoded.FirstDecode && Decoded.Width == Video.MaxWidth &&
+                    Decoded.Height == Video.MaxHeight,
+                "late receiver could not decode DirectLan H.264 independently");
+            std::cout << "DirectLan H.264 late join after " << Encoded.Frames << " frames passed\n";
         }
     }
 
@@ -44,9 +102,11 @@ namespace
     }
 } // namespace
 
-int main()
+int main(int ArgCount, char** Args)
 try
 {
+    const bool Synthetic = ArgCount == 2 && std::string_view(Args[1]) == "--synthetic";
+    Check(Synthetic || ArgCount == 1, "unexpected arguments");
     using Steady = std::chrono::steady_clock;
     ScopedHighResTimer HighResTimer;
     BoostGamingThreadPriority();
@@ -284,16 +344,18 @@ try
     // =========================================================================
     // Stage 5: 真实 DXGI 桌面复制光标提取 + DirectFlip 能力探测 + 热路径缓存
     // =========================================================================
-    DirectDxgiCursorCapture DxgiCursor(0);
-    const bool DxgiCursorReady = DxgiCursor.Ready();
-    if (DxgiCursorReady)
+    bool DxgiCursorReady = false;
+    if (!Synthetic)
     {
-        (void)DxgiCursor.PollCursorShape(0);
+        DirectDxgiCursorCapture DxgiCursor(0);
+        DxgiCursorReady = DxgiCursor.Ready();
+        if (DxgiCursorReady)
+            (void)DxgiCursor.PollCursorShape(0);
     }
 
     const auto DesktopT0 = Steady::now();
     std::size_t ActiveCount = 0;
-    for (int I = 0; I < 10000; ++I)
+    for (int I = 0; !Synthetic && I < 10000; ++I)
     {
         ActiveCount += lr::windows::UserDesktopActive() ? 1u : 0u;
     }
@@ -379,6 +441,7 @@ try
     // =========================================================================
     // Stage 7: 本机真机硬件 H.265 (HEVC 4:2:0) 与 H.265 真彩 4:4:4 (Y444 零拷贝显存) WebRTC 回环实测
     // =========================================================================
+    CheckLateJoin(Key, Loopback);
     auto RunHardwareLoopback = [](VideoCodec Codec, VideoChroma Chroma, StreamProfile Profile,
                                    unsigned Width, unsigned Height, unsigned Fps, unsigned Kbps,
                                    const char* Label)
@@ -557,13 +620,20 @@ try
               << HostStats.UsoBatchesSent << ", URO rx=" << ViewerStats.UroBatchesReceived << ")\n"
               << "  [Stage 4] SpscRing lock-free throughput = " << RingMops << " M ops/sec\n"
               << "  [Stage 4] Fast input AEAD UDP p50/p95   = " << Percentile(InputLatencyUs, 0.50)
-              << " / " << Percentile(InputLatencyUs, 0.95) << " us\n"
-              << "  [Stage 5] UserDesktopActive 10k calls   = " << DesktopUs << " us ("
-              << (DesktopUs / 10000.0) << " us/call)\n"
-              << "  [Stage 5] DXGI cursor duplication ready = " << (DxgiCursorReady ? "true" : "false") << "\n"
-              << "  [Stage 5] DXGI 1.5 ALLOW_TEARING        = "
-              << (SupportsLowLatencyDirectFlip() ? "true" : "false") << "\n"
-              << "  [Stage 6] Extreme 25% weak-net FEC      = " << WeakDecision.FecPercent
+              << " / " << Percentile(InputLatencyUs, 0.95) << " us\n";
+    if (Synthetic)
+    {
+        std::cout << "  [Stage 5] desktop probes skipped\n";
+    }
+    else
+    {
+        std::cout << "  [Stage 5] UserDesktopActive 10k calls   = " << DesktopUs << " us ("
+                  << (DesktopUs / 10000.0) << " us/call)\n"
+                  << "  [Stage 5] DXGI cursor duplication ready = " << (DxgiCursorReady ? "true" : "false") << "\n"
+                  << "  [Stage 5] DXGI 1.5 ALLOW_TEARING        = "
+                  << (SupportsLowLatencyDirectFlip() ? "true" : "false") << "\n";
+    }
+    std::cout << "  [Stage 6] Extreme 25% weak-net FEC      = " << WeakDecision.FecPercent
               << "% (10/10 frames 100% recovered, trimmed_mem=" << (TrimmedMemBytes / 1024.0) << " KiB)\n"
               << "  [Stage 7] HEVC 1080p60 HW loopback      = " << Hevc420Report << "\n"
               << "  [Stage 7] HEVC True Color 4:4:4 HW      = " << Hevc444Report << "\n"

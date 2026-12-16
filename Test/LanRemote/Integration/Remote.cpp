@@ -14,9 +14,12 @@
 #include <atomic>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <random>
 #include <thread>
+#include <utility>
+#include <vector>
 
 namespace
 {
@@ -98,6 +101,17 @@ namespace
             return Mode == L"performance";
         }
 
+        bool FastMotion() const
+        {
+            return Mode == L"motion-fast" || Mode == L"motion-fast-hardware";
+        }
+
+        bool Motion() const
+        {
+            return FastMotion() || Mode == L"motion" || Mode == L"motion-hardware" || Mode == L"motion-switch" ||
+                Mode == L"motion-av1" || Mode == L"motion-hevc";
+        }
+
         bool ProtectedReceiver() const
         {
             return Mode == L"protected-receiver";
@@ -108,9 +122,19 @@ namespace
             return Mode == L"soak";
         }
 
+        bool OffscreenRates() const
+        {
+            return Mode == L"quality-rates-offscreen";
+        }
+
+        bool QualityRates() const
+        {
+            return Mode == L"quality-rates" || OffscreenRates();
+        }
+
         bool QualityMatrix() const
         {
-            return Mode == L"quality-sizes" || Mode == L"quality-rates";
+            return Mode == L"quality-sizes" || QualityRates();
         }
 
         bool LiveVideo() const
@@ -151,7 +175,7 @@ namespace
             {
                 Options.TestDisplays = {{0, {0, 0, 2880, 1800}, 144, false, 80.f, 1, true, true},
                     {0, {-3840, 0, 3840, 2160}, 240, false, 80.f, 2, false, false}};
-                if (Mode == L"quality-rates")
+                if (QualityRates())
                     Options.TestPatternFps = 240;
             }
             if (!Wan())
@@ -218,7 +242,7 @@ namespace
                 !Feature.Extensions() && !Feature.VideoRollback() && !Feature.Display() && !Feature.Files() &&
                 !Feature.Performance() && !Feature.ProtectedReceiver() && !Feature.Soak() &&
                 !Feature.LiveVideo() && !Feature.QualityMatrix() && Feature.Mode != L"adaptive" &&
-                Feature.Mode != L"session-ui")
+                Feature.Mode != L"session-ui" && !Feature.Motion())
             {
                 throw std::runtime_error("unknown test feature");
             }
@@ -680,6 +704,16 @@ namespace
         SetDirect(true);
         SetUnattended(false);
         Attempt(LocalConsent::Required);
+        // 遍历两项设置的组合，换序更新后得到相同结果，不能沿用上一次的授权。
+        for (unsigned Bits = 0; Bits < 8; ++Bits)
+        {
+            const bool Unattended = (Bits & 1) != 0;
+            const bool Direct = (Bits & 2) != 0;
+            if (Bits & 4) SetDirect(Direct);
+            SetUnattended(Unattended);
+            if (!(Bits & 4)) SetDirect(Direct);
+            Attempt(Unattended && Direct ? LocalConsent::Skipped : LocalConsent::Required);
+        }
         std::cout << "Installed receiver unattended authorization passed\n";
     }
 
@@ -855,16 +889,27 @@ namespace
     void RunHost(const std::filesystem::path& Path, TestPorts Ports, bool CaptureDesktop,
         const FeatureProbe& Feature)
     {
-        if ((Feature.Extensions() || Feature.VideoRollback()) && CaptureDesktop)
+        if ((Feature.Extensions() || Feature.VideoRollback() || Feature.Motion() || Feature.OffscreenRates()) &&
+            CaptureDesktop)
             throw std::runtime_error("this fixture requires synthetic capture");
+        struct InputTrace
+        {
+            std::mutex Mutex;
+            std::vector<std::pair<Input, std::int64_t>> Samples;
+        };
+        const auto Measurements = Feature.Performance() || Feature.Motion() ? std::make_shared<InputTrace>() : nullptr;
+        if (Measurements)
+        {
+            Measurements->Samples.reserve(512);
+        }
         DesktopOptions Config{Ports.Control, Ports.Pairing, Loopback, !CaptureDesktop,
-            [Path, Timed = Feature.Performance()](Input Event)
+            [Path, Measurements](Input Event)
             {
-                if (Timed && Event.Kind == InputKind::Move)
+                if (Measurements && Event.Kind == InputKind::Move)
                 {
                     const auto Tick = perf::Ticks();
-                    std::ofstream(Path / "motion.log", std::ios::app)
-                        << Event.A << ' ' << Event.B << ' ' << Tick << '\n';
+                    std::scoped_lock Guard(Measurements->Mutex);
+                    Measurements->Samples.emplace_back(Event, Tick);
                     return;
                 }
                 std::ofstream Log(Path / "input.log", std::ios::app);
@@ -924,6 +969,26 @@ namespace
         std::string LastStatus;
         while (Clock::now() < Deadline && !std::filesystem::exists(Path / "stop"))
         {
+            if (Measurements && ConsumeMarker(Path / "collect-motion"))
+            {
+                // 计时区间结束后批量导出，避免逐条打开日志干扰下一次输入。
+                decltype(Measurements->Samples) Samples;
+                {
+                    std::scoped_lock Guard(Measurements->Mutex);
+                    Samples.swap(Measurements->Samples);
+                }
+                std::ofstream Log(Path / "motion.tmp");
+                for (const auto& [Event, At] : Samples)
+                {
+                    Log << Event.A << ' ' << Event.B << ' ' << At << '\n';
+                }
+                Log.close();
+                if (!Log)
+                {
+                    throw std::runtime_error("cannot write input samples");
+                }
+                std::filesystem::rename(Path / "motion.tmp", Path / "motion.log");
+            }
             const auto State = Host.Snapshot();
             if (!State.Status.empty() && State.Status != LastStatus)
             {
@@ -1230,9 +1295,12 @@ namespace
     {
         constexpr unsigned ExtensionId = 3;
         const auto Submit =
-            [&](DisplayCommand Command, DisplayStatus Status, unsigned ExpectedId, bool Restarts)
+            [&](DisplayCommand Command, DisplayStatus Status, unsigned ExpectedId)
         {
             const auto Before = Viewer.Snapshot().Session;
+            // 仅移除当前观看的扩展屏需要重建画面。并行创建、拒绝和后台删除不能中断主流。
+            const bool Restarts = Command.Action == DisplayAction::Remove && Before.Display == ExtensionId;
+            const auto ExpectedDisplay = Restarts ? 1u : Before.Display;
             Viewer.ManageDisplay(Command, Before.Generation);
             WaitFor(
                 [&]
@@ -1241,7 +1309,7 @@ namespace
                     return (Restarts ? Current.Generation > Before.Generation
                                      : Current.Generation == Before.Generation) &&
                         Current.ControlConnections == Before.ControlConnections &&
-                        Current.Display == Before.Display && Current.Phase == Phase::Streaming &&
+                        Current.Display == ExpectedDisplay && Current.Phase == Phase::Streaming &&
                         Current.VideoTransition.empty() && Current.DisplayDevices &&
                         Current.DisplayDevices->Status == Status &&
                         Current.DisplayDevices->OwnedId == ExpectedId && !Current.DisplayCommandPending &&
@@ -1267,13 +1335,13 @@ namespace
                 "extension source did not produce the expected frames", Viewer);
         };
         const auto Rejected =
-            Submit({DisplayAction::Create, 2560, 1440, 60}, DisplayStatus::ModeRejected, 0, true);
+            Submit({DisplayAction::Create, 2560, 1440, 60}, DisplayStatus::ModeRejected, 0);
         if (Rejected.ExtensionAttempts.size() != 1 || Rejected.ExtensionAttempts.front().Confirmed ||
             Rejected.ExtensionAttempts.front().Mode.Width != 2560 || Rejected.Displays.size() != 2)
             throw std::runtime_error(
                 "the rejected preset changed the existing display list or lost its result");
         const auto Created =
-            Submit({DisplayAction::Create, 3840, 2160, 60}, DisplayStatus::Available, ExtensionId, true);
+            Submit({DisplayAction::Create, 3840, 2160, 60}, DisplayStatus::Available, ExtensionId);
         if (Created.Displays.size() != 3 || Created.ExtensionAttempts.size() != 2 ||
             !Created.ExtensionAttempts.back().Confirmed ||
             Created.ExtensionAttempts.back().Mode.Width != 3840)
@@ -1294,17 +1362,24 @@ namespace
             "closing the detached stream did not release it", Viewer);
         std::cout << "The primary stream and detached portrait stream delivered frames concurrently.\n";
         Select(ExtensionId, 3840, 2160);
-        Submit({DisplayAction::Remove}, DisplayStatus::SwitchFirst, ExtensionId, false);
         Select(1, 1920, 1080);
-        const auto Removed = Submit({DisplayAction::Remove}, DisplayStatus::Available, 0, true);
+        const auto Removed = Submit({DisplayAction::Remove}, DisplayStatus::Available, 0);
         if (Removed.Displays.size() != 2 || Removed.ExtensionAttempts.size() != 2 ||
             Read(Path / "extensions.log") != "created 3840x2160@60\nremoved 3840x2160@60\n")
             throw std::runtime_error("explicit removal did not target the single owned extension");
         std::cout << "Fixture refused QHD, confirmed 4K, streamed the owned target and deleted it after "
                      "returning to primary.\n";
 
-        Submit({DisplayAction::Create, 1080, 1920, 30}, DisplayStatus::Available, ExtensionId, true);
-        Select(ExtensionId, 1080, 1920);
+        const auto Portrait = [&]
+        {
+            Submit({DisplayAction::Create, 1080, 1920, 30}, DisplayStatus::Available, ExtensionId);
+            Select(ExtensionId, 1080, 1920);
+        };
+        Portrait();
+        const auto Restored = Submit({DisplayAction::Remove, 0, 0, 0, ExtensionId}, DisplayStatus::Available, 0);
+        if (Restored.Displays.size() != 2 || Restored.SourceWidth != 1920 || Restored.SourceHeight != 1080)
+            throw std::runtime_error("removing the live extension did not return to the primary source");
+        Portrait();
         return Viewer.Snapshot().Session;
     }
 
@@ -1431,7 +1506,8 @@ namespace
     void RunViewer(bool CaptureDesktop, unsigned Av1Rate, bool CheckNativeDisplay, bool PresentAv1,
         const FeatureProbe& Feature)
     {
-        if ((Feature.Extensions() || Feature.VideoRollback()) && CaptureDesktop)
+        if ((Feature.Extensions() || Feature.VideoRollback() || Feature.Motion() || Feature.OffscreenRates()) &&
+            CaptureDesktop)
             throw std::runtime_error("this fixture requires synthetic capture");
         if (CheckNativeDisplay)
         {
@@ -1446,7 +1522,8 @@ namespace
             CopyHubIdentities(Feature, Files.Path);
         const auto Ports = AvailablePorts();
         HostProcess Host(Files.Path, Ports, CaptureDesktop, Feature);
-        DesktopOptions Config{Ports.Control, Ports.Pairing, Loopback, true, {}, {}};
+        // 主控的 TestPattern 会禁用快速输入协商。被控端仍强制合成采集，仅记录移动。
+        DesktopOptions Config{Ports.Control, Ports.Pairing, Loopback, !Feature.FastMotion(), {}, {}};
         Feature.Apply(Config, false);
         if (Feature.Workspace())
             UseTestClipboard(Config, Files.Path, false);
@@ -1495,7 +1572,8 @@ namespace
             if (Feature.Mode == L"session-ui")
                 VerifyInitialWindowSizing();
             if ((CaptureDesktop && !CheckNativeDisplay) || PresentAv1 || Feature.Mode == L"session-ui" ||
-                Feature.Performance() || Feature.Soak() || Feature.LiveVideo() || Feature.QualityMatrix())
+                Feature.Performance() || Feature.Soak() || Feature.LiveVideo() ||
+                (Feature.QualityMatrix() && !Feature.OffscreenRates()))
             {
                 SessionCallbacks Callbacks;
                 Callbacks.Input = [&](Input Event)
@@ -1520,6 +1598,14 @@ namespace
             }
             auto Quality =
                 CaptureDesktop || Feature.Performance() || Feature.Soak() ? HighBitrate : Compatible;
+            if (Feature.Motion() && Feature.Mode != L"motion" && Feature.Mode != L"motion-switch" &&
+                Feature.Mode != L"motion-fast")
+            {
+                Quality.Software = false;
+                Quality.Codec = Feature.Mode == L"motion-av1" ? VideoCodec::Av1
+                    : Feature.Mode == L"motion-hevc"          ? VideoCodec::Hevc
+                                                              : VideoCodec::H264;
+            }
             if (Av1Rate)
             {
                 const auto Profile = std::ranges::find(EightK, Av1Rate, &VideoConfig::Fps);
@@ -1631,7 +1717,7 @@ namespace
                       << First.Encoder << " -> " << First.Video.Backend << '\n';
             if (Feature.QualityMatrix())
             {
-                VerifyQualityMatrix(Viewer, First, Quality, Feature.Mode == L"quality-rates", CaptureDesktop,
+                VerifyQualityMatrix(Viewer, First, Quality, Feature.QualityRates(), CaptureDesktop,
                     Streaming);
                 Viewer.Disconnect();
                 WaitFor([&] { return Viewer.Snapshot().Session.Phase == Phase::Disconnected; },
@@ -1718,22 +1804,45 @@ namespace
                     "relative pointer input did not reach the session host", Viewer);
                 std::cout << "Relative pointer motion reached the host over the ordered input channel.\n";
             }
-            if (Feature.Performance() || Feature.Soak())
+            if (Feature.Performance() || Feature.Soak() || Feature.Motion())
             {
-                if (First.Video.Width != 1920 || First.Video.Height != 1080 || First.TargetFps != 60 ||
+                if (!Feature.Motion() &&
+                    (First.Video.Width != 1920 || First.Video.Height != 1080 || First.TargetFps != 60 ||
                     First.Video.Backend.find("DXVA") == std::string::npos ||
-                    First.Encoder.find("Media Foundation") == std::string::npos)
+                    First.Encoder.find("Media Foundation") == std::string::npos))
                 {
                     throw std::runtime_error("performance test requires the 1080p60 hardware path");
                 }
-                if (Feature.Performance())
-                    perf::Measure(Viewer, static_cast<HWND>(Surface->VideoHandle()), Host.Handle(),
+                if (Feature.FastMotion())
+                {
+                    WaitFor([&] { return Viewer.Snapshot().Session.FastInputActive; },
+                        "fast input did not become ready on loopback", Viewer, 5s);
+                }
+                if (!Feature.Soak())
+                    perf::Measure(Viewer, Surface ? static_cast<HWND>(Surface->VideoHandle()) : nullptr, Host.Handle(),
                         Files.Path, MotionDispatched);
                 else
                     perf::Soak(Viewer, Host.Handle(), 30min);
                 Viewer.Disconnect();
                 WaitFor([&] { return Viewer.Snapshot().Session.Phase == Phase::Disconnected; },
                     "performance session did not close", Viewer);
+                if (Feature.Mode == L"motion-switch")
+                {
+                    Quality.Software = false;
+                    Viewer.Connect(Peer.Fingerprint, Peer.Address, Quality, nullptr, Clock::now());
+                    WaitFor([&] { return Viewer.Snapshot().Session.Phase == Phase::Streaming; },
+                        "hardware session did not start", Viewer);
+                    const auto Next = Viewer.Snapshot().Session;
+                    if (!Next.FirstVideoMs || Next.Generation == First.Generation)
+                    {
+                        throw std::runtime_error("missing fresh session on reconnect");
+                    }
+                    std::cout << "reconnect," << *Next.FirstVideoMs << ',' << Next.SetupMs.HostReady << ','
+                              << Next.Encoder << " -> " << Next.Video.Backend << '\n';
+                    Viewer.Disconnect();
+                    WaitFor([&] { return Viewer.Snapshot().Session.Phase == Phase::Disconnected; },
+                        "hardware session did not close", Viewer);
+                }
                 if (Host.Stop())
                     throw std::runtime_error("performance host did not exit cleanly");
                 return;
@@ -2063,7 +2172,9 @@ namespace
                     [&]
                     {
                         const auto Current = Viewer.Snapshot().Session;
-                        return Current.Generation > Resumed && Current.Phase == Phase::Streaming &&
+                        return Current.Generation == Resumed && Current.Phase == Phase::Streaming &&
+                            Current.ControlConnections == Restored.ControlConnections &&
+                            Current.Video.Frames > Restored.Video.Frames && Current.Display == Restored.Display &&
                             Current.VideoTransition.empty() && Current.DisplayDevices &&
                             Current.DisplayDevices->OwnedId == 3;
                     },
@@ -2124,7 +2235,8 @@ namespace
                     [&]
                     {
                         return Read(Files.Path / "extensions.log") ==
-                            "created 3840x2160@60\nremoved 3840x2160@60\ncreated 1080x1920@30\nreleased "
+                            "created 3840x2160@60\nremoved 3840x2160@60\n"
+                            "created 1080x1920@30\nremoved 1080x1920@30\ncreated 1080x1920@30\nreleased "
                             "1080x1920@30\n"
                             "created 1920x1080@60\nreleased 1920x1080@60\n";
                     },
@@ -2309,8 +2421,21 @@ namespace
         ViewerOptions.DefaultClipboardShare = true;
         ViewerOptions.ClipboardStagingRoot = Staging / L"viewer";
 
+        // 在发布回调里检查第一个 Streaming 快照，避免后续遥测刷新掩盖中间状态。
+        std::atomic<DesktopService*> Observer{nullptr};
+        std::atomic<int> FirstSync{-1};
+        ViewerOptions.StateChanged = [&]
+        {
+            const auto* Service = Observer.load();
+            if (!Service || FirstSync.load() >= 0)
+                return;
+            const auto Info = Service->Snapshot().Session;
+            if (Info.Phase == Phase::Streaming)
+                FirstSync.store(Info.ClipboardSync ? 1 : 0);
+        };
         DesktopService Host(Root.Path / "host", "OfflineHost", HostOptions);
         DesktopService Viewer(Root.Path / "viewer", "OfflineViewer", ViewerOptions);
+        Observer.store(&Viewer);
         Host.Listen(Loopback);
         Host.LoginAccount("lan-user", "secret-pass-99");
         Viewer.LoginAccount("lan-user", "secret-pass-99");
@@ -2331,11 +2456,16 @@ namespace
                 {
                     throw std::runtime_error("same-account LAN connection unexpectedly asked for approval");
                 }
-                return H.Session.Phase == Phase::Streaming && V.Session.Phase == Phase::Streaming;
+                return H.Session.Phase == Phase::Streaming && V.Session.Phase == Phase::Streaming &&
+                    FirstSync.load() >= 0;
             },
             "same-account LAN direct connection did not stream without approval", Viewer);
         const auto HostSession = Host.Snapshot().Session;
         const auto ViewerSession = Viewer.Snapshot().Session;
+        if (FirstSync.load() != 1)
+        {
+            throw std::runtime_error("first streaming snapshot omitted the negotiated clipboard state");
+        }
         if (!HostSession.ClipboardAllowed || !ViewerSession.ClipboardSync)
         {
             throw std::runtime_error("clipboard was not shared by default on same-account LAN session");
@@ -2347,6 +2477,7 @@ namespace
                     Viewer.Snapshot().Session.Phase == Phase::Disconnected;
             },
             "offline LAN account session did not disconnect", Viewer);
+        Observer.store(nullptr);
         std::cout << "Offline same-account LAN auto-approve and default rich clipboard passed\n";
     }
 

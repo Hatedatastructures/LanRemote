@@ -11,6 +11,7 @@
 #include "Codec.hpp"
 
 #include <LanRemote/Platform/Windows/Desktop.hpp>
+#include <LanRemote/Platform/Windows/Detail/FilePicker.hpp>
 #include <LanRemote/Platform/Windows/Detail/ReceiverInterface.hpp>
 #include <LanRemote/PhoneControl/PhoneControl.hpp>
 #include <LanRemote/Platform/Windows/DevicePreferences.hpp>
@@ -32,12 +33,31 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 class SessionQualityWindow;
 
 namespace workspace
 {
+
+    /** @brief 串流时，这些控件状态的变化须立即通知工作区。长文本另行比较，避免逐帧复制。 */
+    inline auto VisibleControls(const lr::windows::DesktopState& Current)
+    {
+        const auto& Session = Current.Session;
+        return std::tuple{
+            Session.Phase, Session.Generation, Session.Display, Session.Displays.size(),
+            Session.DisplayStreams.size(), Session.InputBlocked,
+            Session.PrivacyBlank, Session.Recording, Session.AudioMuted, Session.File.Id, Session.File.Phase,
+            Session.ClipboardPending, Session.ClipboardAllowed,
+            Current.Accepting, Current.Adding, Current.Confirmation.has_value(),
+            Current.Confirmation ? Current.Confirmation->Id : 0, Current.Peers.size(), Current.Terminals.size(),
+            Current.TrustedLanDirectEnabled, Current.UnattendedAccessEnabled, Current.SecureDesktopEnabled,
+            Current.AccessLocked, Current.AccessPasswordEnabled};
+    }
+
+    using Controls = decltype(VisibleControls(std::declval<const lr::windows::DesktopState&>()));
 
     inline constexpr UINT WorkspaceChanged = WM_APP + 0x152;
     inline constexpr UINT OpenFilePicker = WM_APP + 0x153;
@@ -101,14 +121,6 @@ namespace workspace
         std::string Name;
         bool LanAccount = false;
         bool TrustedLan = false;
-    };
-
-    /** @brief 待主窗口消息泵处理的文件选择器请求。 */
-    struct FilePickerRequest
-    {
-        std::uint64_t Generation;
-        std::uint64_t Id;
-        bool Receiving;
     };
 
 } // namespace workspace
@@ -242,8 +254,6 @@ struct WorkspaceBridge::State
         -> void;
     [[nodiscard]] auto DeferCloseForFilePicker() noexcept
         -> bool;
-    auto ChooseTransfer(const lr::windows::SessionInfo& Info, bool Receiving)
-        -> void;
     auto QueueFilePicker(const lr::windows::SessionInfo& Info, bool Receiving)
         -> void;
     auto OpenPendingFilePicker()
@@ -257,6 +267,9 @@ struct WorkspaceBridge::State
         -> void;
     auto ApplySessionToolPane(bool Displays, HWND Pane, bool Restore)
         -> void;
+    /** @brief 主窗口与独立屏幕共用的会话操作，不捕获显示器标识。 */
+    [[nodiscard]] auto CommonViewerCallbacks()
+        -> lr::windows::SessionCallbacks;
     auto StartViewer(const lr::Peer& Peer, lr::Address Address,
         lr::windows::ConnectionOrigin Origin = lr::windows::ConnectionOrigin::Paired,
         std::optional<lr::Digest> AssistanceKey = {}, bool LanAccount = false, bool TrustedLan = false)
@@ -315,22 +328,8 @@ struct WorkspaceBridge::State
     std::future<std::optional<ReceiverSnapshot>> ReceiverPoll_;
     std::future<std::vector<lr::windows::Interface>> LanInterfacesPoll_;
     lr::Clock::time_point LastFlutterPush_{};
-    bool LastFlutterStreaming_ = false;
-    std::uint64_t LastFlutterGen_ = 0;
-    unsigned LastFlutterDisplay_ = 0;
-    std::size_t LastFlutterDisplayCount_ = 0;
-    std::size_t LastFlutterStreamCount_ = 0;
+    workspace::Controls LastControls_{};
     std::string LastFlutterStatus_;
-    bool LastFlutterAccepting_ = false;
-    bool LastFlutterAdding_ = false;
-    bool LastFlutterHasConfirm_ = false;
-    std::size_t LastFlutterPeerCount_ = 0;
-    std::size_t LastFlutterTerminalCount_ = 0;
-    bool LastFlutterPrivacy_ = false;
-    bool LastFlutterRecording_ = false;
-    bool LastFlutterAudioMuted_ = false;
-    lr::FilePhase LastFlutterFilePhase_ = lr::FilePhase::Idle;
-    bool LastFlutterClipPending_ = false;
     std::string LastFlutterTransition_;
     std::optional<ReceiverSnapshot> Managed_;
     ReceiverView ReceiverPage_;
@@ -385,7 +384,7 @@ struct WorkspaceBridge::State
     lr::Clock::time_point DropOfferSentAt_{};
     std::unique_ptr<SessionQualityWindow> QualityWindow_;
     Microsoft::WRL::ComPtr<IFileDialog> FilePicker_;
-    std::optional<workspace::FilePickerRequest> PendingFilePicker_;
+    lr::windows::detail::FilePickerState Picker_;
 
     // --- 发现、接收与会话运行时状态 ---
     std::vector<lr::windows::Interface> Networks_;
@@ -413,7 +412,6 @@ struct WorkspaceBridge::State
     std::string OpenPanel_;
     std::int64_t PanelRevision_ = 0;
     std::atomic<std::uint64_t> Generation_{0};
-    std::uint64_t PickerGeneration_ = 0;
     std::uint64_t ClipboardRevision_ = 0;
     std::wstring ClipboardNotice_;
     lr::Clock::time_point ClipboardNoticeUntil_{};
@@ -427,9 +425,6 @@ struct WorkspaceBridge::State
     bool ScreenScalingAllowed_ = true;
     lr::DisplayStatus VirtualStatus_ = lr::DisplayStatus::DriverMissing;
     bool FlutterDialog_ = false;
-    bool FileDialog_ = false;
-    bool PickerDismissRequested_ = false;
-    bool CloseAfterFilePicker_ = false;
     bool Countdown_ = false;
     bool SeenViewer_ = false;
     bool Closing_ = false;

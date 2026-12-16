@@ -89,6 +89,8 @@ class TaskCenterController extends ChangeNotifier {
 
   bool get NotificationsEnabled => _NotificationsEnabled;
 
+  TaskItem? Find(String Id) => _Items[Id];
+
   List<TaskItem> get AllTasks {
     final List = _Items.values.toList()
       ..sort((A, B) => B.UpdatedAtMs.compareTo(A.UpdatedAtMs));
@@ -124,10 +126,9 @@ class TaskCenterController extends ChangeNotifier {
     }
     _Items[Item.Id] = Item;
     if (_Items.length > 60) {
-      final Sorted = _Items.values.toList()
-        ..sort((A, B) => B.UpdatedAtMs.compareTo(A.UpdatedAtMs));
-      final Keep = Sorted.take(60).map((E) => E.Id).toSet();
-      _Items.removeWhere((K, _) => !Keep.contains(K));
+      for (final Old in AllTasks.skip(60)) {
+        _Items.remove(Old.Id);
+      }
     }
     notifyListeners();
     if (Item.Kind == TaskKind.Terminal) {
@@ -145,7 +146,7 @@ class TaskCenterController extends ChangeNotifier {
             ShowChronometer: true,
             PrimaryLabel: '查看终端',
             SecondaryLabel: '隐藏提醒',
-            DeepLink: 'lanremote://tasks/${Item.Id}',
+            DeepLink: 'lanremote://tasks/${Uri.encodeComponent(Item.Id)}',
           ),
         );
       } else {
@@ -153,7 +154,9 @@ class TaskCenterController extends ChangeNotifier {
       }
     }
     await _Persist();
-    if (SendNotification && _NotificationsEnabled) {
+    if (SendNotification &&
+        _NotificationsEnabled &&
+        identical(_Items[Item.Id], Item)) {
       final Channel = switch (Item.Kind) {
         TaskKind.Transfer => 'transfer',
         TaskKind.Session => 'session',
@@ -170,7 +173,7 @@ class TaskCenterController extends ChangeNotifier {
             : -1,
         Ongoing: Item.Status == TaskStatus.Running,
         Version: Item.Version,
-        DeepLink: 'lanremote://tasks/${Item.Id}',
+        DeepLink: 'lanremote://tasks/${Uri.encodeComponent(Item.Id)}',
       );
     }
   }

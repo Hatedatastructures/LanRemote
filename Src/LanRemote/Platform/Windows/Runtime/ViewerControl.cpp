@@ -205,10 +205,8 @@ namespace lr::windows
                     auto Video = Current->Info.ConfiguredVideo;
                     if (runtime::UsesSourceProfile(Policy))
                     {
-                        Loop.Quality = runtime::ResolveSourceQuality(Video, Policy, Source,
-                            Current->Info.LocalQualityPath,
-                            runtime::LocalMonitorRefresh(Loop.Window),
-                            runtime::LocalLinkSpeedKbps(Attempt.Local));
+                        Loop.Quality = runtime::ResolveWindowQuality(Video, Policy, Source,
+                            Current->Info.LocalQualityPath, Loop.Window, Attempt.Local);
                     }
                     else
                     {
@@ -287,9 +285,10 @@ namespace lr::windows
                     const std::uint16_t LocalUdp = Sender->LocalPort();
                     Current->FastInputSend = Sender;
                     {
-                        std::scoped_lock FastGuard(FastInputMutex);
+                        std::scoped_lock Guard(InputMutex);
                         FastInputActiveSender = Sender;
                         FastInputActiveGen = Current->Info.Generation;
+                        FastRoute = {};
                     }
                     Bytes ReadyBody(8, 0);
                     ReadyBody[0] = static_cast<std::uint8_t>(LocalUdp >> 8);
@@ -435,22 +434,7 @@ namespace lr::windows
         const bool SampleReady = Now - Attempt.Stamp >= runtime::MinimumStatsInterval;
         if (SampleReady)
         {
-            // The authenticated sender is producing new RTP while no packets or
-            // decoded frames reach us. A genuinely static desktop clears this timer.
-            const bool Missing = !Current->InputRecoverySince && Attempt.PreviousRemote &&
-                Remote[1] > (*Attempt.PreviousRemote)[1] &&
-                Remote[0] > (*Attempt.PreviousRemote)[0] &&
-                Stats.RtpBytes == Attempt.Previous.RtpBytes &&
-                Stats.Frames == Attempt.Previous.Frames;
-            if (!Missing)
-            {
-                Attempt.MissingRtpSince.reset();
-            }
-            else if (!Attempt.MissingRtpSince)
-            {
-                Attempt.MissingRtpSince = Attempt.Stamp;
-            }
-            else if (Now - *Attempt.MissingRtpSince >= std::chrono::seconds(4))
+            if (Attempt.MediaStalled(!Current->InputRecoverySince && Attempt.SenderActive(Remote), Stats, Now))
             {
                 Attempt.Endpoint->Send({InputKind::Release});
                 co_await Wire->Write(Kind::Restart, {}, runtime::WireWait);

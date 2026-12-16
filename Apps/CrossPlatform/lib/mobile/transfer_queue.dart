@@ -54,6 +54,9 @@ class TransferEntry {
   final String Message;
   final int Version;
 
+  bool get Finished =>
+      State == TransferState.Cancelled || State == TransferState.Completed;
+
   double get Progress =>
       TotalBytes <= 0 ? 0 : (TransferredBytes / TotalBytes).clamp(0, 1);
 
@@ -130,6 +133,8 @@ class TransferQueueController extends ChangeNotifier {
   List<TransferEntry> ForDevice(String Fingerprint) =>
       _Entries.values.where((E) => E.DeviceFingerprint == Fingerprint).toList();
 
+  TransferEntry? Find(String Id) => _Entries[Id];
+
   List<TransferEntry> get All => _Entries.values.toList();
 
   Future<void> PurgeDevice(String Fingerprint) async {
@@ -140,7 +145,7 @@ class TransferQueueController extends ChangeNotifier {
     notifyListeners();
     await _Store.Write(
       'transfers',
-      jsonEncode(All.map((E) => E.ToJson()).toList()),
+      jsonEncode([for (final Entry in _Entries.values) Entry.ToJson()]),
     );
   }
 
@@ -206,8 +211,8 @@ class TransferQueueController extends ChangeNotifier {
   }) async {
     final Existing = _Entries[Id];
     if (Existing == null ||
-        Existing.State == TransferState.Cancelled ||
-        Existing.State == TransferState.Paused)
+        (Existing.State != TransferState.Queued &&
+            Existing.State != TransferState.Running))
       return;
     final Next = Existing.CopyWith(
       TransferredBytes: TransferredBytes.clamp(0, Existing.TotalBytes),
@@ -232,107 +237,96 @@ class TransferQueueController extends ChangeNotifier {
         StartedAtMs: DateTime.now().millisecondsSinceEpoch,
         PrimaryLabel: '查看传输',
         SecondaryLabel: '取消传输',
-        DeepLink: 'lanremote://transfer/${Next.Id}',
+        DeepLink: 'lanremote://transfer/${Uri.encodeComponent(Next.Id)}',
         OnSecondary: () => unawaited(Cancel(Next.Id)),
       ),
     );
   }
 
-  Future<void> Pause(String Id, {String Reason = '已暂停，当前会话内可继续'}) async {
+  Future<void> _Change(
+    String Id,
+    TransferState State,
+    String Message, {
+    String? Digest,
+  }) async {
     final Existing = _Entries[Id];
-    if (Existing == null) return;
+    if (Existing == null || Existing.Finished) return;
+    final Completed = State == TransferState.Completed;
+    if (State != TransferState.Cancelled &&
+        (Existing.State == TransferState.Failed ||
+            Existing.State == TransferState.NeedsConfirm))
+      return;
     final Next = Existing.CopyWith(
-      State: TransferState.Paused,
-      Message: Reason,
+      State: State,
+      Message: Message,
+      Sha256Hex: Digest,
+      TransferredBytes: Completed ? Existing.TotalBytes : null,
     );
     _Entries[Id] = Next;
     LiveIslandController.Instance.Remove('xfer_$Id');
-    await _SyncAndPersist(Next);
+    await _SyncAndPersist(
+      Next,
+      NotifySystem: Completed || State == TransferState.Failed,
+    );
   }
 
-  /// 断点恢复前检测本地源文件是否变更；若变更则要求用户重新确认，严禁静默覆盖或拼接损坏文件。
+  Future<void> Pause(String Id, {String Reason = '已暂停，当前会话内可继续'}) =>
+      _Change(Id, TransferState.Paused, Reason);
+
+  /// 文件检查期间可能发生取消或设备移除。只提交同一条记录的恢复结果。
   Future<TransferState> PrepareResume(String Id) async {
     final Existing = _Entries[Id];
-    if (Existing == null) return TransferState.Cancelled;
+    if (Existing == null || Existing.Finished)
+      return Existing?.State ?? TransferState.Cancelled;
+    var State = TransferState.Queued;
+    var Message = '等待继续传输';
     if (Existing.Direction == TransferDirection.Upload &&
         Existing.LocalPath.isNotEmpty) {
-      final FileObj = File(Existing.LocalPath);
-      if (!await FileObj.exists()) {
-        final Failed = Existing.CopyWith(
-          State: TransferState.Failed,
-          Message: '源文件已不存在',
-        );
-        _Entries[Id] = Failed;
-        await _SyncAndPersist(Failed);
-        return TransferState.Failed;
-      }
-      final Stat = await FileObj.stat();
-      if (Existing.SourceModifiedMs > 0 &&
+      final Stat = await File(Existing.LocalPath).stat();
+      if (!identical(_Entries[Id], Existing))
+        return _Entries[Id]?.State ?? TransferState.Cancelled;
+      if (Stat.type != FileSystemEntityType.file) {
+        State = TransferState.Failed;
+        Message = '源文件已不存在';
+      } else if (Existing.SourceModifiedMs > 0 &&
           (Stat.size != Existing.TotalBytes ||
               Stat.modified.millisecondsSinceEpoch !=
                   Existing.SourceModifiedMs)) {
-        final Confirm = Existing.CopyWith(
-          TransferredBytes: 0,
-          State: TransferState.NeedsConfirm,
-          Message: '源文件已变化，请确认是否重新发送',
-        );
-        _Entries[Id] = Confirm;
-        await _SyncAndPersist(Confirm);
-        return TransferState.NeedsConfirm;
+        State = TransferState.NeedsConfirm;
+        Message = '源文件已变化，请确认是否重新发送';
       }
     }
-    final Resumed = Existing.CopyWith(
-      State: TransferState.Queued,
-      Message: '等待继续传输',
+    final Next = Existing.CopyWith(
+      State: State,
+      Message: Message,
+      TransferredBytes: State == TransferState.NeedsConfirm ? 0 : null,
     );
-    _Entries[Id] = Resumed;
-    await _SyncAndPersist(Resumed);
-    return TransferState.Queued;
+    _Entries[Id] = Next;
+    await _SyncAndPersist(Next);
+    return _Entries[Id]?.State ?? TransferState.Cancelled;
   }
 
-  Future<void> Complete(String Id, {String Sha256Hex = ''}) async {
-    final Existing = _Entries[Id];
-    if (Existing == null) return;
-    final Done = Existing.CopyWith(
-      TransferredBytes: Existing.TotalBytes,
-      Sha256Hex: Sha256Hex,
-      State: TransferState.Completed,
-      Message: Sha256Hex.isEmpty ? '传输完成' : '已完成 · SHA-256 校验通过',
-    );
-    _Entries[Id] = Done;
-    LiveIslandController.Instance.Remove('xfer_$Id');
-    await _SyncAndPersist(Done, NotifySystem: true);
-  }
+  Future<void> Complete(String Id, {String Sha256Hex = ''}) => _Change(
+    Id,
+    TransferState.Completed,
+    Sha256Hex.isEmpty ? '传输完成' : '已完成 · SHA-256 校验通过',
+    Digest: Sha256Hex,
+  );
 
-  Future<void> Fail(String Id, String Reason) async {
-    final Existing = _Entries[Id];
-    if (Existing == null) return;
-    final Failed = Existing.CopyWith(
-      State: TransferState.Failed,
-      Message: Reason,
-    );
-    _Entries[Id] = Failed;
-    LiveIslandController.Instance.Remove('xfer_$Id');
-    await _SyncAndPersist(Failed, NotifySystem: true);
-  }
+  Future<void> Fail(String Id, String Reason) =>
+      _Change(Id, TransferState.Failed, Reason);
 
-  /// 取消并清理关联的 `.partial` 残片文件。
+  /// 先发布取消状态，避免清理残片期间的迟到进度重开任务。
   Future<void> Cancel(String Id, {String? PartialPath}) async {
-    final Existing = _Entries[Id];
-    if (Existing == null) return;
-    LiveIslandController.Instance.Remove('xfer_$Id');
+    if (_Entries[Id]?.Finished != false) return;
+    final Saved = _Change(Id, TransferState.Cancelled, '已取消并清理残片');
     if (PartialPath != null && PartialPath.isNotEmpty) {
       try {
         final Partial = File(PartialPath);
         if (await Partial.exists()) await Partial.delete();
       } catch (_) {}
     }
-    final Cancelled = Existing.CopyWith(
-      State: TransferState.Cancelled,
-      Message: '已取消并清理残片',
-    );
-    _Entries[Id] = Cancelled;
-    await _SyncAndPersist(Cancelled);
+    await Saved;
   }
 
   /// 构造协议层 `Kind::FileResumeOffer` 负载：[8字节总长][8字节续传偏移][UTF-8 文件名]。
@@ -370,16 +364,15 @@ class TransferQueueController extends ChangeNotifier {
   }) async {
     notifyListeners();
     try {
-      final AllEntries = _Entries.values.toList();
-      final Recent = AllEntries.length > 60
-          ? AllEntries.sublist(AllEntries.length - 60)
-          : AllEntries;
+      final Recent = _Entries.values.skip(
+        (_Entries.length - 60).clamp(0, _Entries.length),
+      );
       await _Store.Write(
         'transfers',
-        jsonEncode(Recent.map((E) => E.ToJson()).toList()),
+        jsonEncode([for (final E in Recent) E.ToJson()]),
       );
     } catch (_) {}
-    if (!_Entries.containsKey(Entry.Id)) return;
+    if (!identical(_Entries[Entry.Id], Entry)) return;
     if (_Tasks != null) {
       final Status = switch (Entry.State) {
         TransferState.Queued || TransferState.Running => TaskStatus.Running,

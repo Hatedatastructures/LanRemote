@@ -26,11 +26,20 @@ Package=${Package:-0}
         flutter test --no-pub
     fi
     flutter build linux --release --no-pub
+    if [[ $SkipTests -eq 0 ]]; then
+        cmake --build build/linux/x64/release --target lr_check_workspace
+    fi
 )
 
 Bundle="$App/build/linux/x64/release/bundle"
 if [[ ! -x "$Bundle/LanRemote" ]]; then
     echo "Expected Flutter bundle at $Bundle" >&2
+    exit 1
+fi
+# Verify the linked ELF, including --as-needed decisions made after CMake configuration.
+Dependencies=$(LC_ALL=C readelf -Wd "$Bundle/LanRemote")
+if [[ $Dependencies != *'[libgcc_s.so.1]'*'[libflutter_linux_gtk.so]'* ]]; then
+    echo 'Expected libgcc_s before the Flutter engine for C++ exception unwinding.' >&2
     exit 1
 fi
 printf 'Linux x86_64 bundle: %s\n' "$Bundle"

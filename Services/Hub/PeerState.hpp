@@ -152,13 +152,9 @@ namespace hub
 
         struct Flow
         {
-            explicit Flow(asio::io_context& IoContext) : Stall(IoContext)
-            {
-            }
-
             Bandwidth::Slot ReadWait;
             Bandwidth::Slot WriteWait;
-            asio::steady_timer Stall;
+            SteadyClock::time_point Stall = SteadyClock::time_point::max();
         };
 
         struct PairPublication
@@ -174,7 +170,7 @@ namespace hub
         Tcp::socket Turn;
         asio::steady_timer Deadline;
         asio::steady_timer Ping;
-        asio::steady_timer ControlWrite;
+        SteadyClock::time_point ControlWrite = SteadyClock::time_point::max();
         asio::steady_timer Gate;
         Flow FromClient;
         Flow FromTurn;
@@ -183,7 +179,7 @@ namespace hub
         std::string Ticket;
         std::string Target;
         std::weak_ptr<Peer> Partner;
-        SteadyClock::time_point Cutoff{};
+        SteadyClock::time_point Cutoff = SteadyClock::time_point::max();
         SteadyClock::time_point TicketExpiry{};
         bool TimerArmed = false;
         bool Writing = false;
@@ -214,6 +210,10 @@ namespace hub
         // 会话生命周期、控制帧排队、监听心跳与中继转发（PeerRelay.cpp）
         auto Run(asio::awaitable<void> Task)
             -> void;
+        /** @brief 控制帧与两个转发方向中最早的未完成写入期限。 */
+        [[nodiscard]] auto WriteLimit() const noexcept
+            -> SteadyClock::time_point;
+        /** @brief 仅在没有等待或需要更早唤醒时提交等待。回调复查当前期限。 */
         auto ArmDeadline()
             -> void;
         auto Until(SteadyClock::time_point At)
@@ -223,8 +223,6 @@ namespace hub
         auto Unlist()
             -> void;
         auto Close()
-            -> void;
-        auto WatchWrite(asio::steady_timer& Timer, SteadyClock::duration Limit)
             -> void;
         auto Drain()
             -> asio::awaitable<void>;

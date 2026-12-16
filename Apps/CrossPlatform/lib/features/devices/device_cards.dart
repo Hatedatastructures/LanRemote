@@ -9,19 +9,11 @@ import '../../workspace_widgets.dart';
 
 enum WorkbenchDirectoryFilter { All, Online, Lan, Pinned }
 
-List<RemoteDevice> FilterDesktopDevices(
-  List<RemoteDevice> Devices,
-  String Query,
-) => Query.isEmpty
-    ? Devices
-    : Devices.where((Device) => Device.MatchesSearch(Query))
-          .toList(growable: false);
-
 /// 搜索与快捷列表只收录可控电脑。移动主控在接收页管理。
 class WindowsDeviceEntries extends StatelessWidget {
   const WindowsDeviceEntries({
     super.key,
-    required this.Devices,
+    required this.View,
     required this.Search,
     required this.FocusValue,
     required this.SelectedId,
@@ -30,10 +22,10 @@ class WindowsDeviceEntries extends StatelessWidget {
     required this.ShowDirectory,
   });
 
-  final List<RemoteDevice> Devices;
+  final WorkspaceSnapshot View;
   final TextEditingController Search;
   final FocusNode FocusValue;
-  final String? SelectedId;
+  final Object? SelectedId;
   final bool ShowAll;
   final ValueChanged<RemoteDevice> Select;
   final VoidCallback ShowDirectory;
@@ -41,16 +33,16 @@ class WindowsDeviceEntries extends StatelessWidget {
   @override
   Widget build(BuildContext Context) {
     final T = FluentTokens.FromContext(Context);
-    final Desktops = Devices;
     return ValueListenableBuilder<TextEditingValue>(
       valueListenable: Search,
       builder: (Context, Value, _) {
-        final Query = Value.text.trim().toLowerCase();
-        final Filtered = FilterDesktopDevices(Desktops, Query);
+        final Filtered = View.SearchDesktops(Value.text);
         final Selected = SelectedId == null || ShowAll
             ? null
-            : Query.isEmpty
-            ? Filtered.where((Device) => Device.Id == SelectedId).firstOrNull ??
+            : identical(Filtered, View.DesktopDevices)
+            ? Filtered.where(
+                    (Device) => View.DirectoryKey(Device) == SelectedId,
+                  ).firstOrNull ??
                   Filtered.firstOrNull
             : Filtered.length == 1
             ? Filtered.single
@@ -73,13 +65,16 @@ class WindowsDeviceEntries extends StatelessWidget {
                     itemExtent: 38,
                     itemBuilder: (Context, Index) {
                       final Device = Filtered[Index];
+                      final RowKey = View.DirectoryKey(Device);
                       return _RailDeviceItem(
                         T,
-                        KeyValue: ValueKey('device-row-${Device.Id}'),
+                        KeyValue: RowKey is String
+                            ? ValueKey('device-row-$RowKey')
+                            : ValueKey(RowKey),
                         Label: Device.Name,
                         System: Device.System,
                         Description: Device.Availability,
-                        Selected: Selected?.Id == Device.Id,
+                        Selected: identical(Selected, Device),
                         Online: Device.Nearby || Device.AccountOnline,
                         Pinned: Device.Pinned,
                         Open: () => Select(Device),
@@ -278,25 +273,13 @@ class DeviceConnectButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext Context) {
-    final DirectPhoneHost =
-        Device.PhoneHost &&
-        Device.Nearby &&
-        (Device.Account || Device.LanShare || Device.TrustedLanDirect);
-    final Paired =
-        Device.Trusted ||
-        Device.Account ||
-        (Device.TrustedLanDirect && Device.Nearby) ||
-        DirectPhoneHost;
-    final CanConnect =
-        View.CanConnect &&
-        !Model.Busy('device-${Device.Id}') &&
-        (!Device.Account || Device.CanOpen);
-    final Label = Paired ? '连接' : '配对';
     return WinUiButton(
-      Label: Label,
+      Label: Device.NeedsPairing ? '配对' : '连接',
       Accent: false,
       Compact: true,
-      OnPressed: CanConnect ? () => Manage(Device, 'connect') : null,
+      OnPressed: Model.CanStartConnection(View, Device)
+          ? () => Manage(Device, 'connect')
+          : null,
     );
   }
 }
@@ -379,18 +362,24 @@ class DeviceDirectoryView extends StatelessWidget {
   @override
   Widget build(BuildContext Context) {
     final T = FluentTokens.FromContext(Context);
-    final Filtered = Devices.where(
-      (Device) => switch (Filter) {
-        WorkbenchDirectoryFilter.All => true,
-        WorkbenchDirectoryFilter.Online =>
-          Device.Nearby || Device.AccountOnline,
-        WorkbenchDirectoryFilter.Lan => Device.Nearby,
-        WorkbenchDirectoryFilter.Pinned => Device.Pinned,
-      },
-    ).toList();
-    final OnlineCount = Devices.where(
-      (Device) => Device.Nearby || Device.AccountOnline,
-    ).length;
+    final Filtered = Filter == WorkbenchDirectoryFilter.All
+        ? Devices
+        : Devices.where(
+            (Device) => switch (Filter) {
+              WorkbenchDirectoryFilter.All => true,
+              WorkbenchDirectoryFilter.Online =>
+                Device.Nearby || Device.AccountOnline,
+              WorkbenchDirectoryFilter.Lan => Device.Nearby,
+              WorkbenchDirectoryFilter.Pinned => Device.Pinned,
+            },
+          ).toList(growable: false);
+    final OnlineCount = identical(Devices, View.DesktopDevices)
+        ? View.OnlineDesktops
+        : Filter == WorkbenchDirectoryFilter.Online
+        ? Filtered.length
+        : Devices.where(
+            (Device) => Device.Nearby || Device.AccountOnline,
+          ).length;
 
     final Filters = WinUiSegmentedControl<WorkbenchDirectoryFilter>(
       Selected: Filter,
@@ -429,7 +418,7 @@ class DeviceDirectoryView extends StatelessWidget {
             ),
       style: TextStyle(fontSize: 13, color: T.Ink),
     );
-    return Column(
+    final Controls = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         LayoutBuilder(
@@ -479,9 +468,21 @@ class DeviceDirectoryView extends StatelessWidget {
                 ),
               ],
             ),
-          )
-        else
-          for (final Device in Filtered) ...[
+          ),
+      ],
+    );
+    // 列表和搜索框共用外层滚动视口。设备顺序变化时，焦点和操作提示仍跟随原设备。
+    late final Positions = {
+      for (var I = 0; I < Filtered.length; I++)
+        View.DirectoryKey(Filtered[I]): I,
+    };
+    final Rows = SliverChildBuilderDelegate(
+      (Context, Index) {
+        final Device = Filtered[Index];
+        return Column(
+          key: ValueKey(View.DirectoryKey(Device)),
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
             _DeviceRow(
               key: ValueKey('directory-${Device.Id}'),
               Device: Device,
@@ -494,6 +495,31 @@ class DeviceDirectoryView extends StatelessWidget {
             CommandIssue(Model, 'device-${Device.Id}'),
             const SizedBox(height: 8),
           ],
+        );
+      },
+      childCount: Filtered.length,
+      findChildIndexCallback: (KeyValue) =>
+          KeyValue is ValueKey<Object> ? Positions[KeyValue.value] : null,
+    );
+    return SliverMainAxisGroup(
+      slivers: [
+        SliverToBoxAdapter(child: Controls),
+        SliverLayoutBuilder(
+          builder: (Context, Bounds) {
+            // 宽窗常规字号的行高由图标、上下内边距和行距决定。跳转到末尾无需布局中间行。
+            final Scale = MediaQuery.textScalerOf(Context);
+            if (Bounds.crossAxisExtent >= 540 &&
+                Scale.scale(14) <= 14 &&
+                Scale.scale(12) <= 12 &&
+                !Model.HasDeviceIssues) {
+              return SliverFixedExtentList(
+                itemExtent: 42 + 14 * 2 + 8,
+                delegate: Rows,
+              );
+            }
+            return SliverList(delegate: Rows);
+          },
+        ),
       ],
     );
   }

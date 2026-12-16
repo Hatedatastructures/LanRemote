@@ -20,36 +20,36 @@ internal class SessionInputChannel(
 ) {
     private val QueueLock = Any()
     private val Queue = ArrayDeque<ByteArray>(32)
-    private val DrainScheduled = AtomicBoolean(false)
+    private var DrainScheduled = false
 
     fun Enqueue(Packet: ByteArray) {
         if (!Running.get()) return
-        val Copy = Packet.copyOf()
-        val Coalescable = DesktopWireProtocol.IsCoalescableMove(Copy)
         synchronized(QueueLock) {
-            if (Coalescable && Queue.isNotEmpty() && DesktopWireProtocol.TryCoalesceMove(Queue.last(), Copy)) {
+            if (!Running.get()) return
+            if (Queue.isNotEmpty() && DesktopWireProtocol.TryCoalesceMove(Queue.last(), Packet)) {
                 return
             }
             if (Queue.size >= 64) {
-                val Iter = Queue.iterator()
-                while (Iter.hasNext()) {
-                    if (DesktopWireProtocol.IsCoalescableMove(Iter.next())) {
-                        Iter.remove()
+                // 超过 64 项的前提是上次追加前已无可淘汰移动，只有队尾可能是移动。
+                val Start = if (Queue.size == 64) 0 else Queue.lastIndex
+                for (Index in Start..Queue.lastIndex) {
+                    if (DesktopWireProtocol.IsCoalescableMove(Queue[Index])) {
+                        Queue.removeAt(Index)
                         break
                     }
                 }
             }
-            Queue.addLast(Copy)
+            Queue.addLast(Packet.copyOf())
+            if (DrainScheduled) return
+            DrainScheduled = true
         }
-        if (DrainScheduled.compareAndSet(false, true)) {
-            ExecuteReliable { DrainQueue() }
-        }
+        ExecuteReliable { DrainQueue() }
     }
 
     fun Clear() {
         synchronized(QueueLock) {
             Queue.clear()
-            DrainScheduled.set(false)
+            DrainScheduled = false
         }
     }
 
@@ -57,7 +57,7 @@ internal class SessionInputChannel(
         while (Running.get()) {
             val Next = synchronized(QueueLock) {
                 if (Queue.isEmpty()) {
-                    DrainScheduled.set(false)
+                    DrainScheduled = false
                     null
                 } else {
                     Queue.removeFirst()

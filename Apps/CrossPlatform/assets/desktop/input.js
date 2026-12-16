@@ -4,15 +4,17 @@ const TouchSlots = new Map();
 let Drag = false, Many = false, Trackpad = false, HoldTimer, LongPress = false;
 let X = 32767, Y = 32767;
 let FirstSpan = 0, LastSpan = 0, Pinching = false, LastCenter;
-let CachedRect = null, PendingMove = false;
+let CachedRect = null, MoveFrame = null, PendingMove = false;
 function RefreshVideoRect() {
   CachedRect = Video.getBoundingClientRect();
   return CachedRect;
 }
 window.addEventListener('resize', () => { CachedRect = null; });
-function SendInput(Kind,A=0,B=0) {
+function SendInput(Kind,A=0,B=0,FinalPosition=false) {
   if (!InputAllowed || InputChannel?.readyState !== 'open') return;
-  if (InputChannel.bufferedAmount > 32768 && (Kind === 1 || Kind === 12)) return;
+  // 拥塞时只舍弃可被替换的中间位置，保留触点状态变化和按键前的最终位置。
+  if (InputChannel.bufferedAmount > 32768 &&
+      ((Kind === 1 && !FinalPosition) || (Kind === 12 && (A >>> 12) === 2))) return;
   InputChannel.send(new Uint8Array([Kind,A>>8,A,B>>8,B]));
 }
 function SendTouch(Phase, Slot, X12, Y12) {
@@ -30,7 +32,7 @@ function AllocTouchSlot(PointerId) {
   }
   return null;
 }
-function MapTouch12(Event) {
+function VideoBounds() {
   if (!Video.videoWidth || !Video.videoHeight) return null;
   const Rect = CachedRect || RefreshVideoRect();
   const Cover = typeof DocumentMode !== 'undefined' && DocumentMode === 'cover';
@@ -38,40 +40,49 @@ function MapTouch12(Event) {
     ? Math.max(Rect.width/Video.videoWidth, Rect.height/Video.videoHeight)
     : Math.min(Rect.width/Video.videoWidth, Rect.height/Video.videoHeight);
   const Width = Video.videoWidth*Scale, Height = Video.videoHeight*Scale;
-  const U = Math.max(0, Math.min(1, (Event.clientX-Rect.left-(Rect.width-Width)/2)/Width));
-  const V = Math.max(0, Math.min(1, (Event.clientY-Rect.top-(Rect.height-Height)/2)/Height));
+  if (!(Width > 0 && Height > 0)) return null;
+  return {Width, Height, Left:Rect.left+(Rect.width-Width)/2, Top:Rect.top+(Rect.height-Height)/2};
+}
+function MapTouch12(Event) {
+  const Bounds = VideoBounds();
+  if (!Bounds) return null;
+  const U = Math.max(0, Math.min(1, (Event.clientX-Bounds.Left)/Bounds.Width));
+  const V = Math.max(0, Math.min(1, (Event.clientY-Bounds.Top)/Bounds.Height));
   return { x12: Math.round(U * 4095), y12: Math.round(V * 4095) };
 }
-function FlushPointerMove() {
+function CancelPendingMove() {
+  if (MoveFrame !== null) cancelAnimationFrame(MoveFrame);
+  MoveFrame = null;
   PendingMove = false;
-  SendInput(1, X, Y);
+}
+function EmitPosition(Required) {
+  SendInput(1, X, Y, Required);
   if (Trackpad) FollowPoint(X, Y);
 }
 function QueuePointerMove(Immediate) {
   if (Immediate) {
-    PendingMove = false;
-    SendInput(1, X, Y);
-    if (Trackpad) FollowPoint(X, Y);
-    return;
-  }
-  if (!PendingMove) {
+    CancelPendingMove();
+    EmitPosition(true);
+  } else if (MoveFrame !== null) {
     PendingMove = true;
-    requestAnimationFrame(FlushPointerMove);
+  } else {
+    EmitPosition(false);
+    MoveFrame = requestAnimationFrame(() => {
+      MoveFrame = null;
+      if (PendingMove) EmitPosition(false);
+      PendingMove = false;
+    });
   }
 }
 function ReleaseInput() {
   clearTimeout(HoldTimer); CancelAllTouches(); Contacts.clear(); LongPress = Drag = Many = Pinching = false;
-  PendingMove = false;
+  CancelPendingMove();
   SendInput(6);
 }
 function Position(Event, Previous, Immediate = false) {
-  if (!Video.videoWidth || !Video.videoHeight) return false;
-  const Rect = CachedRect || RefreshVideoRect();
-  const Cover = typeof DocumentMode !== 'undefined' && DocumentMode === 'cover';
-  const Scale = Cover
-    ? Math.max(Rect.width/Video.videoWidth, Rect.height/Video.videoHeight)
-    : Math.min(Rect.width/Video.videoWidth, Rect.height/Video.videoHeight);
-  const Width = Video.videoWidth*Scale, Height = Video.videoHeight*Scale;
+  const Bounds = VideoBounds();
+  if (!Bounds) return false;
+  const {Width,Height,Left,Top} = Bounds;
   const Bound = V => Math.max(0, Math.min(65535, Math.round(V)));
   if (Trackpad) {
     if (Previous) {
@@ -80,8 +91,8 @@ function Position(Event, Previous, Immediate = false) {
       Y = Bound(Y+(Event.clientY-Previous.y)*Gain*65535/Height);
     }
   } else {
-    const U = (Event.clientX-Rect.left-(Rect.width-Width)/2)/Width;
-    const V = (Event.clientY-Rect.top-(Rect.height-Height)/2)/Height;
+    const U = (Event.clientX-Left)/Width;
+    const V = (Event.clientY-Top)/Height;
     if (!Previous && (U<0 || V<0 || U>1 || V>1)) return false;
     X = Bound(U*65535); Y = Bound(V*65535);
   }
@@ -107,7 +118,7 @@ Video.addEventListener('pointerdown', E => {
         const Pt = MapTouch12(E); const Slot = AllocTouchSlot(E.pointerId);
         if (Pt && Slot !== null) SendTouch(1, Slot, Pt.x12, Pt.y12);
       }
-    } else if (Drag) { SendInput(2,1,0); Drag=false; }
+    } else if (Drag) { QueuePointerMove(true); SendInput(2,1,0); Drag=false; }
   } else if (TouchMode) {
     const Pt = MapTouch12(E); const Slot = AllocTouchSlot(E.pointerId);
     if (Pt && Slot !== null) SendTouch(1, Slot, Pt.x12, Pt.y12);
@@ -161,7 +172,11 @@ Video.addEventListener('pointerup', E => {
     const Pt = MapTouch12(E);
     SendTouch(3, Slot, Pt ? Pt.x12 : 0, Pt ? Pt.y12 : 0);
   } else if (P) {
-    if (Drag) { SendInput(2,1,0); Drag=false; }
+    if (Drag) {
+      if (!Position(E,P,true)) QueuePointerMove(true);
+      SendInput(2,1,0);
+      Drag=false;
+    }
     else if (!Many && !P.moved) Click(LongPress || E.button===2 ? 2 : 1);
   }
   Contacts.delete(E.pointerId);

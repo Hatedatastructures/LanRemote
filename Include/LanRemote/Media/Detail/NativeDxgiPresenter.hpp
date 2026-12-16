@@ -1,7 +1,7 @@
 #pragma once
 
 /** @file
- * @brief Windows 原生零队列 DXGI Flip-Discard 硬件呈现器（零拷贝直出 GPU 解码纹理，消除 d3d11videosink 排队延迟）。
+ * @brief 从桌面会话 appsink 取得最新解码样本并通过 DXGI 呈现。
  */
 
 #ifdef _WIN32
@@ -12,7 +12,7 @@
 
 namespace lr::media
 {
-    /** @brief 从 GStreamer appsink 零拷贝接出 D3D11 解码纹理并通过 DXGI FLIP_DISCARD (MaximumFrameLatency=1 + ALLOW_TEARING) 直出窗口。 */
+    /** @brief 桌面端使用 Flip Discard，在支持时允许撕裂。保留上一帧供窗口重绘。 */
     class NativeDxgiPresenter
     {
     public:

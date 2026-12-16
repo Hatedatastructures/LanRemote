@@ -31,11 +31,11 @@ auto WorkspaceBridge::State::ShowWorkspace()
 auto WorkspaceBridge::State::DismissFilePicker() noexcept
     -> void
 {
-    if (!FilePicker_ || PickerDismissRequested_)
+    if (!FilePicker_ || Picker_.Dismissing)
     {
         return;
     }
-    PickerDismissRequested_ = true;
+    Picker_.Dismissing = true;
     const auto Popup = GetLastActivePopup(Window_);
     wchar_t ClassName[32]{};
     if (Popup != Window_ && GetWindow(Popup, GW_OWNER) == Window_ &&
@@ -50,7 +50,7 @@ auto WorkspaceBridge::State::DismissFilePicker() noexcept
     TraceStartup("file.picker.cancel");
     if (FAILED(Dialog->Close(HRESULT_FROM_WIN32(ERROR_CANCELLED))))
     {
-        PickerDismissRequested_ = false;
+        Picker_.Dismissing = false;
         TraceStartup("file.picker.cancel.failed");
     }
     else
@@ -59,117 +59,91 @@ auto WorkspaceBridge::State::DismissFilePicker() noexcept
     }
 }
 
-auto WorkspaceBridge::State::DeferCloseForFilePicker() noexcept
-    -> bool
+auto WorkspaceBridge::State::DeferCloseForFilePicker() noexcept -> bool
 {
-    if (!FileDialog_)
+    if (!Picker_.DeferClose())
     {
         return false;
     }
-    // Shell 模态文件框期间会泵送主窗口消息；需等待对话框退出后再销毁工作区与通道。
-    CloseAfterFilePicker_ = true;
     TraceStartup("file.picker.owner.close");
     DismissFilePicker();
     return true;
 }
 
-auto WorkspaceBridge::State::ChooseTransfer(const win::SessionInfo& Info, bool Receiving)
-    -> void
+auto WorkspaceBridge::State::QueueFilePicker(const win::SessionInfo& Info, bool Receiving) -> void
 {
-    if (FileDialog_)
+    if (!Picker_.Queue({Info.Generation, Info.File.Id, Receiving}))
     {
         return;
     }
-    if (!Info.File.Available || Info.Phase != lr::Phase::Streaming)
-    {
-        throw std::runtime_error("文件通道正在准备，请稍后再试。");
-    }
-    if (Receiving && Info.File.Phase != lr::FilePhase::Incoming)
-    {
-        throw std::runtime_error("文件请求已结束。");
-    }
-    FileDialog_ = true;
-    PickerGeneration_ = Info.Generation;
-    UpdateInputPause();
-
-    struct ResumeGuard
-    {
-        State& Owner;
-
-        ~ResumeGuard()
-        {
-            Owner.FilePicker_.Reset();
-            Owner.PickerGeneration_ = 0;
-            Owner.PickerDismissRequested_ = false;
-            Owner.FileDialog_ = false;
-            Owner.UpdateInputPause();
-            if (Owner.CloseAfterFilePicker_)
-            {
-                PostMessageW(Owner.Window_, WorkspaceBridge::FinishClosing, 0, 0);
-            }
-        }
-    } Guard{*this};
-
-    ShowWorkspace();
-    TraceStartup("file.picker.show.begin");
-    const auto Path = workspace::SelectFile(
-        Window_, Receiving ? std::optional(win::Wide(Info.File.Name)) : std::nullopt, FilePicker_,
-        CloseAfterFilePicker_);
-    if (!Path || CloseAfterFilePicker_)
-    {
-        return;
-    }
-    const auto Current = Service_->Snapshot().Session;
-    if (Current.Phase != lr::Phase::Streaming || Current.Generation != Info.Generation)
-    {
-        throw std::runtime_error("会话在选择文件时重新连接，请打开本次会话的文件面板后重试。");
-    }
-    if (Receiving && (Current.File.Phase != lr::FilePhase::Incoming || Current.File.Id != Info.File.Id))
-    {
-        throw std::runtime_error("这次文件请求已结束，请让对方重新发送。");
-    }
-    if (Receiving)
-    {
-        Service_->ApproveFile(Path, Info.Generation, Info.File.Id);
-    }
-    else
-    {
-        Service_->OfferFile(*Path, Info.Generation);
-    }
-}
-
-auto WorkspaceBridge::State::QueueFilePicker(const win::SessionInfo& Info, bool Receiving)
-    -> void
-{
-    if (CloseAfterFilePicker_ || FileDialog_ || PendingFilePicker_)
-    {
-        return;
-    }
-    PendingFilePicker_ = workspace::FilePickerRequest{Info.Generation, Info.File.Id, Receiving};
     if (!PostMessageW(Window_, workspace::OpenFilePicker, 0, 0))
     {
-        PendingFilePicker_.reset();
+        Picker_.Pending.reset();
         throw std::runtime_error("无法打开文件选择器。");
     }
     TraceStartup(Receiving ? "file.picker.queued.save" : "file.picker.queued.open");
 }
 
-auto WorkspaceBridge::State::OpenPendingFilePicker()
-    -> void
+auto WorkspaceBridge::State::OpenPendingFilePicker() -> void
 {
-    const auto Request = std::exchange(PendingFilePicker_, std::nullopt);
+    const auto Request = Picker_.Begin();
     if (!Request)
     {
         return;
     }
     try
     {
+        struct ResumeGuard
+        {
+            State& Owner;
+
+            ~ResumeGuard()
+            {
+                Owner.FilePicker_.Reset();
+                const bool Closing = Owner.Picker_.Finish();
+                Owner.UpdateInputPause();
+                if (Closing)
+                {
+                    PostMessageW(Owner.Window_, WorkspaceBridge::FinishClosing, 0, 0);
+                }
+            }
+        } Guard{*this};
+
         const auto Info = RequireStreaming(Request->Generation);
-        if (Request->Receiving && Info.File.Id != Request->Id)
+        if (!Info.File.Available)
+        {
+            throw std::runtime_error("文件通道正在准备，请稍后再试。");
+        }
+        if (Request->Receiving && (Info.File.Phase != lr::FilePhase::Incoming || Info.File.Id != Request->Id))
         {
             throw std::runtime_error("文件请求已结束。");
         }
-        ChooseTransfer(Info, Request->Receiving);
+        UpdateInputPause();
+        ShowWorkspace();
+        TraceStartup("file.picker.show.begin");
+        const auto Path = workspace::SelectFile(Window_,
+            Request->Receiving ? std::optional(win::Wide(Info.File.Name)) : std::nullopt, FilePicker_,
+            Picker_.Closing);
+        if (Path && !Picker_.Closing)
+        {
+            const auto Current = Service_->Snapshot().Session;
+            if (Current.Phase != lr::Phase::Streaming || Current.Generation != Request->Generation)
+            {
+                throw std::runtime_error("会话在选择文件时重新连接，请打开本次会话的文件面板后重试。");
+            }
+            if (Request->Receiving)
+            {
+                if (Current.File.Phase != lr::FilePhase::Incoming || Current.File.Id != Request->Id)
+                {
+                    throw std::runtime_error("这次文件请求已结束，请让对方重新发送。");
+                }
+                Service_->ApproveFile(Path, Request->Generation, Request->Id);
+            }
+            else
+            {
+                Service_->OfferFile(*Path, Request->Generation);
+            }
+        }
     }
     catch (const std::exception& Error)
     {

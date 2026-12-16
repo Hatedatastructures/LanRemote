@@ -5,29 +5,6 @@ import '../../workspace.dart';
 import 'device_cards.dart';
 import 'device_detail_pane.dart';
 
-class EmptySearchState extends StatelessWidget {
-  const EmptySearchState({super.key, required this.OnClear});
-
-  final VoidCallback OnClear;
-
-  @override
-  Widget build(BuildContext Context) {
-    final T = FluentTokens.FromContext(Context);
-    return WinUiSurface(
-      Elevated: false,
-      PaddingValue: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
-      Child: Row(
-        children: [
-          Expanded(
-            child: Text('没有匹配的电脑', style: TextStyle(color: T.InkSecondary)),
-          ),
-          WinUiButton(Label: '清除搜索', Compact: true, OnPressed: OnClear),
-        ],
-      ),
-    );
-  }
-}
-
 class FirstRunEmptyState extends StatelessWidget {
   const FirstRunEmptyState({
     super.key,

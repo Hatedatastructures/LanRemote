@@ -70,6 +70,60 @@ void main() {
   );
 
   testWidgets(
+    'phone and tablet directories keep the final partial row reachable',
+    (Tester) async {
+      Tester.view.devicePixelRatio = 1;
+      addTearDown(Tester.view.resetPhysicalSize);
+      addTearDown(Tester.view.resetDevicePixelRatio);
+      for (final Count in [29, 30]) {
+        Store['devices'] = jsonEncode([
+          for (var I = 0; I < Count; I++)
+            PairedDevice(
+              '测试设备 $I',
+              '192.0.2.${I + 1}',
+              45861,
+              I.toRadixString(16).padLeft(64, '0'),
+            ).ToJson(),
+        ]);
+        for (final SizeValue in [
+          const Size(400, 800),
+          const Size(844, 390),
+          const Size(700, 810),
+          const Size(1180, 800),
+        ]) {
+          Tester.view.physicalSize = SizeValue;
+          await Tester.pumpWidget(
+            MaterialApp(
+              home: MobileHome(
+                LockedOnLeave: false,
+                ToggleLock: () async => null,
+              ),
+            ),
+          );
+          await Tester.pumpAndSettle();
+          final Page = find.byKey(const PageStorageKey('device-scroll'));
+          final Scroll = Tester.state<ScrollableState>(
+            find.descendant(of: Page, matching: find.byType(Scrollable)).first,
+          ).position;
+          expect(find.text('测试设备 0'), findsOneWidget);
+          expect(find.text('测试设备 ${Count - 1}'), findsNothing);
+          for (var Trial = 0; Trial < 3; ++Trial) {
+            Scroll.jumpTo(Scroll.maxScrollExtent);
+            await Tester.pumpAndSettle();
+          }
+          expect(find.text('测试设备 ${Count - 1}'), findsOneWidget);
+          Scroll.jumpTo(0);
+          await Tester.pumpAndSettle();
+          expect(find.text('测试设备 0'), findsOneWidget);
+          expect(Tester.takeException(), isNull);
+          await Tester.pumpWidget(const SizedBox.shrink());
+          await Tester.pump();
+        }
+      }
+    },
+  );
+
+  testWidgets(
     'filter thirty devices by owner and retain a terminal list across width changes',
     (Tester) async {
       Tester.view.devicePixelRatio = 1;
@@ -188,45 +242,75 @@ void main() {
     },
   );
 
-  testWidgets(
-    'cold notification resolves exact transfer without opening a remote session',
-    (Tester) async {
-      Store['tasks'] = jsonEncode([
-        for (final Id in ['one', 'two'])
-          {
-            'id': Id,
-            'kind': 'Transfer',
-            'name': '电脑',
-            'title': '任务 $Id',
-            'detail': '已接收',
-          },
-      ]);
-      const Notifications = MethodChannel('lanremote/notifications');
-      final Messenger =
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      Messenger.setMockMethodCallHandler(
-        Notifications,
-        (Call) async => Call.method == 'consumePendingLink'
-            ? 'lanremote://transfer/two'
-            : null,
+  for (final Host in ['tasks', 'transfer']) {
+    for (final Id in ['two', '文档 ?#', 'transfer-only', 'gone']) {
+      testWidgets(
+        'notification $Host/$Id resolves exactly once without a session',
+        (Tester) async {
+          Store['tasks'] = jsonEncode([
+            for (final Key in ['one', 'two', '文档 ?#'])
+              {
+                'id': Key,
+                'kind': 'Transfer',
+                'name': '电脑',
+                'title': '任务 $Key',
+                'detail': '已接收',
+              },
+          ]);
+          Store['transfers'] = jsonEncode([
+            {'id': 'two', 'file': 'duplicate'},
+            {'id': 'transfer-only', 'file': 'partial'},
+          ]);
+          const Notifications = MethodChannel('lanremote/notifications');
+          final Messenger =
+              TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+          final Link = 'lanremote://$Host/${Uri.encodeComponent(Id)}';
+          Messenger.setMockMethodCallHandler(
+            Notifications,
+            (Call) async => Call.method == 'consumePendingLink' ? Link : null,
+          );
+          addTearDown(
+            () => Messenger.setMockMethodCallHandler(Notifications, null),
+          );
+          await Tester.pumpWidget(
+            MaterialApp(
+              home: MobileHome(
+                LockedOnLeave: false,
+                ToggleLock: () async => null,
+              ),
+            ),
+          );
+          await Tester.pumpAndSettle();
+          final Title = switch (Id) {
+            'transfer-only' => 'partial',
+            'gone' => '任务已移除或已过期',
+            _ => '任务 $Id',
+          };
+          expect(find.text(Title), findsOneWidget);
+          await Messenger.handlePlatformMessage(
+            Notifications.name,
+            Notifications.codec.encodeMethodCall(
+              MethodCall('openTaskLink', {'link': Link}),
+            ),
+            null,
+          );
+          await Tester.pumpAndSettle();
+          expect(find.text('任务详情', skipOffstage: false), findsOneWidget);
+          expect(find.text(Title), findsOneWidget);
+          expect(find.text('任务 one'), findsNothing);
+          expect(find.text('duplicate'), findsNothing);
+          expect(Store['recent'], isNull);
+        },
       );
-      addTearDown(
-        () => Messenger.setMockMethodCallHandler(Notifications, null),
-      );
-      await Tester.pumpWidget(
-        MaterialApp(
-          home: MobileHome(LockedOnLeave: false, ToggleLock: () async => null),
-        ),
-      );
-      await Tester.pumpAndSettle();
-      expect(find.text('任务详情'), findsOneWidget);
-      expect(find.text('任务 two'), findsOneWidget);
-      expect(find.text('任务 one'), findsNothing);
-      expect(Store['recent'], isNull);
-    },
-  );
+    }
+  }
 
-  for (final SizeValue in const [Size(1152, 720), Size(720, 1152)]) {
+  for (final SizeValue in const [
+    Size(1152, 720),
+    Size(720, 1152),
+    Size(840, 720),
+    Size(720, 840),
+  ]) {
     testWidgets(
       'tablet switches directly from phone host settings at $SizeValue',
       (Tester) async {

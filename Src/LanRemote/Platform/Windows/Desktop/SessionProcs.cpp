@@ -657,7 +657,10 @@ namespace lr::windows
             }
             break;
         case detail::FlushMouseMessage:
-            Self->OnMoveMessage(WParam);
+            if (Self->Moves.OnMessage(WParam == Self->InputEpoch))
+            {
+                Self->FlushMove();
+            }
             return 0;
         case detail::OpenSessionOptionsMessage:
             Self->OpenSessionOptions(static_cast<unsigned>(WParam), static_cast<std::uint64_t>(LParam));
@@ -814,7 +817,7 @@ namespace lr::windows
             Self->SurfaceHandle.store(nullptr, std::memory_order_release);
             Self->RendererHandle.store(nullptr, std::memory_order_release);
             SetWindowLongPtrW(Hwnd, GWLP_USERDATA, 0);
-            Self->MovePosted = false;
+            Self->Moves = {};
             Self->Renderer = nullptr;
             Self->ToolPane = nullptr;
             Self->Surface = nullptr;

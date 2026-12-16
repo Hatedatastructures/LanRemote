@@ -11,7 +11,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
-#include <deque>
+#include <list>
 #include <memory>
 
 namespace hub
@@ -24,6 +24,9 @@ namespace hub
     // ingress/egress limit avoids multiplying the allowance by the number of connections.
     class Bandwidth
     {
+        struct Request;
+        using Pending = std::list<std::shared_ptr<Request>>;
+
         struct Request
         {
             Request(asio::io_context& Io, std::size_t N) : Wake(Io, SteadyClock::time_point::max()), Bytes(N)
@@ -32,6 +35,9 @@ namespace hub
 
             asio::steady_timer Wake;
             std::size_t Bytes;
+            // 仅在 Owner 指向本限速器时 Position 有效。唤醒协程前先解除队列关联。
+            Bandwidth* Owner = nullptr;
+            Pending::iterator Position;
             bool Granted = false;
         };
 
@@ -72,8 +78,9 @@ namespace hub
                 co_return true;
             }
             auto Request = std::make_shared<Bandwidth::Request>(Io, Bytes);
+            Request->Position = Queue.insert(Queue.end(), Request);
+            Request->Owner = this;
             Slot = Request;
-            Queue.push_back(Request);
             if (Queue.size() == 1)
                 Schedule();
             if (!Request->Granted)
@@ -87,10 +94,11 @@ namespace hub
 
         void Cancel(Slot& Slot)
         {
-            if (!Slot)
+            if (!Slot || Slot->Owner != this)
                 return;
-            const bool First = !Queue.empty() && Queue.front() == Slot;
-            std::erase(Queue, Slot);
+            const bool First = Slot->Position == Queue.begin();
+            Slot->Owner = nullptr;
+            Queue.erase(Slot->Position);
             Slot->Wake.cancel();
             if (First)
             {
@@ -130,6 +138,7 @@ namespace hub
                     return;
                 }
                 Credit -= Charge;
+                Request->Owner = nullptr;
                 Request->Granted = true;
                 Request->Wake.cancel();
                 Queue.pop_front();
@@ -181,6 +190,6 @@ namespace hub
         const double BytesPerSecond;
         SteadyClock::time_point Last = SteadyClock::now();
         double Credit = BlockSize;
-        std::deque<Slot> Queue;
+        Pending Queue;
     };
 } // namespace hub

@@ -102,6 +102,7 @@ namespace lr::terminal
         std::atomic_bool Stopping{false}, Eof{false};
         std::mutex InputMutex;
         Bytes Queued;
+        std::size_t Consumed = 0;
         OutputHistory History;
 
         auto Notify() -> void
@@ -207,8 +208,16 @@ namespace lr::terminal
                 if (Polls[0].revents & POLLOUT)
                 {
                     std::lock_guard Lock(InputMutex);
-                    const auto Size = write(Master, Queued.data(), Queued.size());
-                    if (Size > 0) Queued.erase(Queued.begin(), Queued.begin() + Size);
+                    const auto Size = write(Master, Queued.data() + Consumed, Queued.size() - Consumed);
+                    if (Size > 0)
+                    {
+                        Consumed += static_cast<std::size_t>(Size);
+                        if (Consumed == Queued.size())
+                        {
+                            Queued.clear();
+                            Consumed = 0;
+                        }
+                    }
                     else if (Size < 0 && errno != EAGAIN && errno != EINTR) break;
                 }
             }
@@ -233,14 +242,22 @@ namespace lr::terminal
     auto Terminal::Input(std::span<const std::uint8_t> Data) -> void
     {
         std::lock_guard Lock(State_->InputMutex);
-        if (State_->Eof || Data.size() > 65536 - State_->Queued.size())
+        auto& Queue = State_->Queued;
+        const auto Pending = Queue.size() - State_->Consumed;
+        if (State_->Eof || Data.size() > 65536 - Pending)
         {
             throw std::runtime_error("terminal input unavailable");
         }
         if (!Data.empty())
         {
-            State_->Queued.insert(State_->Queued.end(), Data.begin(), Data.end());
-            State_->Notify();
+            // 只在新数据需要复用已消费的前缀时压实，不在每次 PTY 短写时移动整个尾部。
+            if (State_->Consumed && Queue.size() + Data.size() > Queue.capacity())
+            {
+                Queue.erase(Queue.begin(), Queue.begin() + State_->Consumed);
+                State_->Consumed = 0;
+            }
+            Queue.insert(Queue.end(), Data.begin(), Data.end());
+            if (!Pending) State_->Notify();
         }
     }
 
@@ -250,9 +267,9 @@ namespace lr::terminal
         Check(ioctl(State_->Master, TIOCSWINSZ, &Size), "resize PTY");
     }
 
-    auto Terminal::Read(std::uint64_t Offset) const -> TerminalOutput
+    auto Terminal::Read(std::uint64_t Offset, std::uint8_t Prefix) const -> TerminalOutput
     {
-        return State_->History.Read(Offset, State_->Eof);
+        return State_->History.Read(Offset, State_->Eof, Prefix);
     }
 
     auto Terminal::ProcessId() const -> std::uint32_t { return static_cast<std::uint32_t>(State_->Child); }

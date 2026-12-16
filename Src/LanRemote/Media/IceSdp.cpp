@@ -111,7 +111,7 @@ namespace lr::media
             }
             GstSDPMessage* Raw = nullptr;
             gst_sdp_message_new(&Raw);
-            auto Message = detail::SdpOwner(Raw);
+            auto Message = detail::SdpPtr(Raw);
             const guint Tracks = (DirectVideo ? 1u : 2u) + (Audio ? 1u : 0u);
             if (!Raw ||
                 gst_sdp_message_parse_buffer(reinterpret_cast<const guint8*>(Text.data()),
@@ -634,7 +634,7 @@ namespace lr::media
             S.SetLinuxReceiveCaps(gst_sdp_message_get_media(Parsed.get(), 0));
         }
 #endif
-        const auto Desc = detail::DescOwner(gst_webrtc_session_description_new(
+        const auto Desc = detail::WebRtcDescPtr(gst_webrtc_session_description_new(
             IsOffer ? GST_WEBRTC_SDP_TYPE_OFFER : GST_WEBRTC_SDP_TYPE_ANSWER, Parsed.release()));
         S.Reply = detail::EmitWebRtcAction(S.Rtc, "set-remote-description", nullptr, Desc.get());
         S.Job = IsOffer ? EndpointState::SignalingJob::RemoteOffer
@@ -650,7 +650,7 @@ namespace lr::media
         }
         GstWebRTCSessionDescription* Raw = nullptr;
         g_object_get(S.Rtc, "local-description", &Raw, nullptr);
-        const auto Description = detail::DescOwner(Raw);
+        const auto Description = detail::WebRtcDescPtr(Raw);
         if (!Description)
         {
             return {};
@@ -702,7 +702,7 @@ namespace lr::media
         }
         GstWebRTCSessionDescription* Raw = nullptr;
         g_object_get(S.Rtc, "local-description", &Raw, nullptr);
-        const auto Description = detail::DescOwner(Raw);
+        const auto Description = detail::WebRtcDescPtr(Raw);
         if (!Description)
         {
             return {};

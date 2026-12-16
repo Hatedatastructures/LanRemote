@@ -31,44 +31,6 @@ namespace lr::windows
                 : nullptr;
         }
 
-        auto TargetSignal(const DISPLAYCONFIG_PATH_INFO& Path, const detail::DisplayConfiguration& Configuration)
-            -> const DISPLAYCONFIG_VIDEO_SIGNAL_INFO*
-        {
-            const auto Index = Path.flags & DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE
-                ? Path.targetInfo.targetModeInfoIdx
-                : Path.targetInfo.modeInfoIdx;
-            if (Index >= Configuration.Modes.size())
-            {
-                return nullptr;
-            }
-            const auto& Mode = Configuration.Modes[Index];
-            return Mode.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_TARGET &&
-                    detail::Same(Mode.adapterId, Path.targetInfo.adapterId) && Mode.id == Path.targetInfo.id
-                ? &Mode.targetMode.targetVideoSignalInfo
-                : nullptr;
-        }
-
-        auto SameRate(DISPLAYCONFIG_RATIONAL Left, DISPLAYCONFIG_RATIONAL Right) noexcept
-            -> bool
-        {
-            return Left.Numerator == Right.Numerator && Left.Denominator == Right.Denominator;
-        }
-
-        auto SameSignal(const DISPLAYCONFIG_VIDEO_SIGNAL_INFO* Left,
-            const DISPLAYCONFIG_VIDEO_SIGNAL_INFO* Right) noexcept
-            -> bool
-        {
-            if (!Left || !Right)
-            {
-                return Left == Right;
-            }
-            return Left->pixelRate == Right->pixelRate && SameRate(Left->vSyncFreq, Right->vSyncFreq) &&
-                SameRate(Left->hSyncFreq, Right->hSyncFreq) && Left->activeSize.cx == Right->activeSize.cx &&
-                Left->activeSize.cy == Right->activeSize.cy && Left->totalSize.cx == Right->totalSize.cx &&
-                Left->totalSize.cy == Right->totalSize.cy && Left->videoStandard == Right->videoStandard &&
-                Left->scanLineOrdering == Right->scanLineOrdering;
-        }
-
         auto HdrState(const detail::Target& Value)
             -> bool
         {

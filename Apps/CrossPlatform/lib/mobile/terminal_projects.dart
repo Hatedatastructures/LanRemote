@@ -305,18 +305,10 @@ class _ProjectEditorState extends State<_ProjectEditor> {
     return ColorOsBackdrop(
       Child: Scaffold(
         backgroundColor: Colors.transparent,
-        appBar: AppBar(
-          leading: Padding(
-            padding: const EdgeInsets.all(8),
-            child: GlassCircleAction(
-              Glyph: ColorOsGlyph.Back,
-              TooltipText: '返回',
-              OnPressed: () => Navigator.maybePop(Context),
-            ),
-          ),
-          centerTitle: true,
-          title: Text(widget.Project == null ? '添加项目' : '编辑项目'),
-          actions: [
+        appBar: MobilePageBar(
+          Context,
+          Text(widget.Project == null ? '添加项目' : '编辑项目'),
+          Actions: [
             Padding(
               padding: const EdgeInsets.only(right: 10),
               child: TextButton(

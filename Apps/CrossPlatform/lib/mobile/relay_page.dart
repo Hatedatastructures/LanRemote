@@ -71,28 +71,11 @@ class _RelayPageState extends State<RelayPage> {
     final Green = ColorOsPalette.AccentMint(Dark);
     final Hairline = ColorOsPalette.Hairline(Dark);
 
-    final Content = ListView(
-      padding: EdgeInsets.fromLTRB(
-        widget.Embedded ? 0 : 16,
-        widget.Embedded ? 18 : 12,
-        widget.Embedded ? 0 : 16,
-        32,
-      ),
-      children: [
-        if (widget.Embedded) ...[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(4, 0, 4, 18),
-            child: Text(
-              '自建中继服务',
-              style: TextStyle(
-                fontSize: 28,
-                fontWeight: FontWeight.w700,
-                color: ColorOsPalette.Ink(Dark),
-                letterSpacing: -0.4,
-              ),
-            ),
-          ),
-        ],
+    return MobileSettingsList(
+      Context,
+      Title: '自建中继服务',
+      Embedded: widget.Embedded,
+      Children: [
         if (widget.Profile case final Profile?) ...[
           const ColorOsSectionTitle('当前已登记'),
           LuminousGlassCard(
@@ -217,42 +200,6 @@ class _RelayPageState extends State<RelayPage> {
           ),
         ],
       ],
-    );
-
-    if (widget.Embedded) {
-      return Align(
-        alignment: Alignment.topCenter,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 540),
-          child: Content,
-        ),
-      );
-    }
-
-    return ColorOsBackdrop(
-      Child: Scaffold(
-        backgroundColor: Colors.transparent,
-        appBar: AppBar(
-          leading: Padding(
-            padding: const EdgeInsets.all(8),
-            child: GlassCircleAction(
-              Glyph: ColorOsGlyph.Back,
-              TooltipText: '返回',
-              OnPressed: () => Navigator.maybePop(Context),
-            ),
-          ),
-          centerTitle: true,
-          title: const Text('自建中继服务'),
-        ),
-        body: MobileContent(
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 640),
-              child: Content,
-            ),
-          ),
-        ),
-      ),
     );
   }
 }

@@ -123,7 +123,15 @@ window.addEventListener('pagehide', window.DisposeTerminal);
 
 window.RenderOutput = (Encoded, Reset) => {
   if (Reset) Screen.reset();
-  const Bytes = Uint8Array.from(atob(Encoded), Byte => Byte.charCodeAt(0));
+  // Dart sends standard base64. Keep one owned byte array until xterm finishes the write.
+  let Bytes;
+  if (typeof Uint8Array.fromBase64 === 'function') {
+    Bytes = Uint8Array.fromBase64(Encoded);
+  } else {
+    const Raw = atob(Encoded);
+    Bytes = new Uint8Array(Raw.length);
+    for (let I = 0; I < Raw.length; ++I) Bytes[I] = Raw.charCodeAt(I);
+  }
   Screen.write(Bytes, () => Report('rendered', true));
 };
 

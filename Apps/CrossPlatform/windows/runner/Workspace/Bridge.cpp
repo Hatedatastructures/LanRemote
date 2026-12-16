@@ -361,7 +361,7 @@ auto WorkspaceBridge::State::UpdateInputPause()
     // 仅在本地弹出系统文件选择框时暂停输入，避免主窗口/管理窗口可见导致误触发"无法输入"提示。
     if (Service_)
     {
-        Service_->SetLocalInteraction(FileDialog_);
+        Service_->SetLocalInteraction(Picker_.Generation.has_value());
     }
 }
 
@@ -444,7 +444,7 @@ auto WorkspaceBridge::State::Publish(bool Deadline)
 {
     FinishRelayJoin();
     FinishVirtualInstall();
-    const auto Current = Service_->Snapshot();
+    auto Current = Service_->Snapshot();
     if (MachineAgent_)
     {
         const auto [AcctUser, AcctSecret] = Service_->AccountLanCredentials();
@@ -464,7 +464,7 @@ auto WorkspaceBridge::State::Publish(bool Deadline)
         ShowReceiver(true);
     }
     if (FilePicker_ &&
-        (Current.Session.Phase != lr::Phase::Streaming || Current.Session.Generation != PickerGeneration_))
+        (Current.Session.Phase != lr::Phase::Streaming || Current.Session.Generation != Picker_.Generation))
     {
         DismissFilePicker();
     }
@@ -474,7 +474,7 @@ auto WorkspaceBridge::State::Publish(bool Deadline)
     {
         QualityWindow_->Publish();
     }
-    const auto Effective = WithMachineReceiver(Current);
+    auto Effective = WithMachineReceiver(std::move(Current));
     const bool NeedsCountdown =
         ((Effective.Pairing.has_value() || !Effective.ShortPairingCode.empty()) &&
             !Effective.PairingPermanent) ||
@@ -495,27 +495,12 @@ auto WorkspaceBridge::State::Publish(bool Deadline)
     {
         return;
     }
-    // 串流态本地遥测会以 <=50ms 节拍推动原生 Win32 HUD 即时更新；对背后 Flutter 主窗口仅在非遥测状态变化
-    // 或距上次推送满 350ms 时才序列化 55 键 EncodableMap，避免高频点击导致 UI 线程 IPC 过载。
+    // 会话窗口继续实时刷新。工作区的纯遥测推送限制在 350ms 一次，控件状态变化立即发布。
     const auto NowPush = lr::Clock::now();
-    const bool IsStreamingNow = Effective.Session.Phase == lr::Phase::Streaming;
-    const bool NonTelemetryChanged = !LastSnapshot_.has_value() || Deadline ||
-        IsStreamingNow != LastFlutterStreaming_ || Effective.Session.Generation != LastFlutterGen_ ||
-        Effective.Session.Display != LastFlutterDisplay_ ||
-        Effective.Session.Displays.size() != LastFlutterDisplayCount_ ||
-        Effective.Session.DisplayStreams.size() != LastFlutterStreamCount_ ||
-        Effective.Status != LastFlutterStatus_ || Effective.Accepting != LastFlutterAccepting_ ||
-        Effective.Adding != LastFlutterAdding_ ||
-        Effective.Confirmation.has_value() != LastFlutterHasConfirm_ ||
-        Effective.Peers.size() != LastFlutterPeerCount_ ||
-        Effective.Terminals.size() != LastFlutterTerminalCount_ ||
-        Effective.Session.PrivacyBlank != LastFlutterPrivacy_ ||
-        Effective.Session.Recording != LastFlutterRecording_ ||
-        Effective.Session.AudioMuted != LastFlutterAudioMuted_ ||
-        Effective.Session.File.Phase != LastFlutterFilePhase_ ||
-        Effective.Session.ClipboardPending != LastFlutterClipPending_ ||
-        Effective.Session.VideoTransition != LastFlutterTransition_;
-    if (IsStreamingNow && !NonTelemetryChanged && NowPush - LastFlutterPush_ < std::chrono::milliseconds(350))
+    const auto Controls = workspace::VisibleControls(Effective);
+    if (Effective.Session.Phase == lr::Phase::Streaming && !Deadline && LastSnapshot_ &&
+        NowPush - LastFlutterPush_ < std::chrono::milliseconds(350) && Controls == LastControls_ &&
+        Effective.Status == LastFlutterStatus_ && Effective.Session.VideoTransition == LastFlutterTransition_)
     {
         return;
     }
@@ -525,23 +510,9 @@ auto WorkspaceBridge::State::Publish(bool Deadline)
         return;
     }
     LastFlutterPush_ = NowPush;
-    LastFlutterStreaming_ = IsStreamingNow;
-    LastFlutterGen_ = Effective.Session.Generation;
-    LastFlutterDisplay_ = Effective.Session.Display;
-    LastFlutterDisplayCount_ = Effective.Session.Displays.size();
-    LastFlutterStreamCount_ = Effective.Session.DisplayStreams.size();
-    LastFlutterStatus_ = Effective.Status;
-    LastFlutterAccepting_ = Effective.Accepting;
-    LastFlutterAdding_ = Effective.Adding;
-    LastFlutterHasConfirm_ = Effective.Confirmation.has_value();
-    LastFlutterPeerCount_ = Effective.Peers.size();
-    LastFlutterTerminalCount_ = Effective.Terminals.size();
-    LastFlutterPrivacy_ = Effective.Session.PrivacyBlank;
-    LastFlutterRecording_ = Effective.Session.Recording;
-    LastFlutterAudioMuted_ = Effective.Session.AudioMuted;
-    LastFlutterFilePhase_ = Effective.Session.File.Phase;
-    LastFlutterClipPending_ = Effective.Session.ClipboardPending;
-    LastFlutterTransition_ = Effective.Session.VideoTransition;
+    LastControls_ = Controls;
+    LastFlutterStatus_ = std::move(Effective.Status);
+    LastFlutterTransition_ = std::move(Effective.Session.VideoTransition);
     LastSnapshot_ = std::move(Next);
     Sink_->Success(*LastSnapshot_);
 }

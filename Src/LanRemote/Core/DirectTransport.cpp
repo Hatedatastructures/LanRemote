@@ -206,21 +206,9 @@ namespace lr
         {
             return 0;
         }
-        std::size_t DataShards = (Payload.size() + MaxShardPayload - 1) / MaxShardPayload;
-        std::size_t ShardSize = MaxShardPayload;
-        if (DataShards > ReedSolomonFec::MaxDataShards)
-        {
-            DataShards = ReedSolomonFec::MaxDataShards;
-            ShardSize = (Payload.size() + DataShards - 1) / DataShards;
-        }
-        else if (DataShards == 1)
-        {
-            ShardSize = Payload.size();
-        }
-        else
-        {
-            ShardSize = (Payload.size() + DataShards - 1) / DataShards;
-        }
+        const auto DataShards = std::min(1 + (Payload.size() - 1) / MaxShardPayload,
+            ReedSolomonFec::MaxDataShards);
+        const auto ShardSize = 1 + (Payload.size() - 1) / DataShards;
         const unsigned EffectivePercent = Keyframe ? std::max(FecPercent, 25u) : FecPercent;
         const std::size_t ParityShards = std::clamp<std::size_t>(
             (DataShards * EffectivePercent + 99) / 100, 1, ReedSolomonFec::MaxParityShards);
@@ -233,9 +221,6 @@ namespace lr
         {
             Slab_.resize(Needed);
         }
-
-        std::array<std::span<const std::uint8_t>, ReedSolomonFec::MaxDataShards> DataViews{};
-        std::array<std::span<std::uint8_t>, ReedSolomonFec::MaxParityShards> ParityViews{};
 
         DirectShardHeader Header;
         Header.Kind = DirectPacketKind::VideoShard;
@@ -252,32 +237,9 @@ namespace lr
             Header.ShardIndex = static_cast<std::uint8_t>(I);
             const auto EncodedHeader = EncodeDirectShardHeader(Header);
             std::memcpy(Slot, EncodedHeader.data(), DirectShardHeaderSize);
-
-            auto* Body = Slot + DirectShardHeaderSize;
-            if (I < DataShards)
-            {
-                const std::size_t Offset = I * ShardSize;
-                const std::size_t CopyLen =
-                    Offset < Payload.size() ? std::min(ShardSize, Payload.size() - Offset) : 0;
-                if (CopyLen > 0)
-                {
-                    std::memcpy(Body, Payload.data() + Offset, CopyLen);
-                }
-                if (CopyLen < ShardSize)
-                {
-                    std::memset(Body + CopyLen, 0, ShardSize - CopyLen);
-                }
-                DataViews[I] = std::span<const std::uint8_t>(Body, ShardSize);
-            }
-            else
-            {
-                ParityViews[I - DataShards] = std::span<std::uint8_t>(Body, ShardSize);
-            }
         }
-
         const auto& Fec = ReedSolomonFec::Cached(DataShards, ParityShards);
-        if (!Fec.Encode(std::span(DataViews).first(DataShards),
-                std::span(ParityViews).first(ParityShards)))
+        if (!Fec.EncodeInterleaved(Payload, std::span(Slab_).subspan(DirectShardHeaderSize), Stride))
         {
             return 0;
         }
@@ -388,8 +350,8 @@ namespace lr
                 Target = OldestSlot;
                 ++DroppedFrames_;
             }
-            const std::size_t Stride = (ShardPayload.size() + 31u) & ~std::size_t{31};
-            const std::size_t Needed = TotalShards * Stride;
+            // 按原顺序紧排数据片，尾部的填充仅在交付时截掉。校验片单独按需分配。
+            const std::size_t Needed = Header->DataShards * ShardPayload.size();
             if (Target->Slab.size() < Needed)
             {
                 Target->Slab.resize(Needed);
@@ -403,8 +365,8 @@ namespace lr
             Target->Flags = Header->Flags;
             Target->Keyframe = (Header->Flags & DirectFlagKeyframe) != 0;
             Target->ShardSize = ShardPayload.size();
-            Target->Stride = Stride;
             Target->ReceivedCount = 0;
+            Target->ReceivedData = 0;
             Target->FirstSeenUs = ArrivalUs;
             Target->NackSent = false;
             std::fill_n(Target->Present.begin(), TotalShards, false);
@@ -419,24 +381,26 @@ namespace lr
         {
             return false;
         }
-        std::memcpy(Slot.Slab.data() + Header->ShardIndex * Slot.Stride, ShardPayload.data(),
-            Slot.ShardSize);
+        const auto ShardAddress = [&](std::size_t Index)
+        {
+            return Index < Slot.DataShards ? Slot.Slab.data() + Index * Slot.ShardSize :
+                Slot.Parity.data() + (Index - Slot.DataShards) * Slot.ShardSize;
+        };
+        if (Header->ShardIndex >= Slot.DataShards && Slot.Parity.size() < Slot.ParityShards * Slot.ShardSize)
+        {
+            Slot.Parity.resize(Slot.ParityShards * Slot.ShardSize);
+        }
+        std::memcpy(ShardAddress(Header->ShardIndex), ShardPayload.data(), Slot.ShardSize);
         Slot.Present[Header->ShardIndex] = true;
+        Slot.ReceivedData += Header->ShardIndex < Slot.DataShards;
         ++Slot.ReceivedCount;
         if (Slot.ReceivedCount < Slot.DataShards)
         {
             return false;
         }
 
-        bool NeedsRecovery = false;
-        for (std::size_t I = 0; I < Slot.DataShards; ++I)
-        {
-            if (!Slot.Present[I])
-            {
-                NeedsRecovery = true;
-                break;
-            }
-        }
+        // 只计首个副本。总片数已经足够，若仍缺数据片，至少一片校验片已到达并分配了整个校验区。
+        const bool NeedsRecovery = Slot.ReceivedData < Slot.DataShards;
         if (NeedsRecovery)
         {
             std::array<std::span<std::uint8_t>,
@@ -444,7 +408,7 @@ namespace lr
                 Views{};
             for (std::size_t I = 0; I < TotalShards; ++I)
             {
-                Views[I] = std::span<std::uint8_t>(Slot.Slab.data() + I * Slot.Stride, Slot.ShardSize);
+                Views[I] = std::span<std::uint8_t>(ShardAddress(I), Slot.ShardSize);
             }
             const auto& Fec = ReedSolomonFec::Cached(Slot.DataShards, Slot.ParityShards);
             if (!Fec.Reconstruct(std::span(Views).first(TotalShards),
@@ -467,13 +431,15 @@ namespace lr
         Output.SliceCount = UnpackSliceCount(Slot.Flags);
         Output.TimestampUs = Slot.TimestampUs;
         Output.RecoveredByFec = NeedsRecovery;
-        Output.Payload.resize(Slot.FrameBytes);
-        std::size_t Copied = 0;
-        for (std::size_t I = 0; I < Slot.DataShards && Copied < Slot.FrameBytes; ++I)
+        // 通常交换整块存储。槽位仍保留上个大帧的容量时，避免把这块内存转交给一个小帧。
+        if (Slot.Slab.capacity() > std::max(MaxBytes, Output.Payload.capacity()))
         {
-            const auto Chunk = std::min(Slot.ShardSize, std::size_t{Slot.FrameBytes} - Copied);
-            std::memcpy(Output.Payload.data() + Copied, Slot.Slab.data() + I * Slot.Stride, Chunk);
-            Copied += Chunk;
+            Output.Payload.assign(Slot.Slab.data(), Slot.Slab.data() + Slot.FrameBytes);
+        }
+        else
+        {
+            Output.Payload.swap(Slot.Slab);
+            Output.Payload.resize(Slot.FrameBytes);
         }
         const auto Delivered = Output.FrameId;
         if (!HighestDelivered_)
@@ -497,13 +463,9 @@ namespace lr
         }
         const bool SlicedMode = Output.SliceCount > 1;
         const auto HighestFrame = *HighestDelivered_;
-        const auto DeliveredFrameGroup = SlicedMode ? (HighestFrame >> 2) : HighestFrame;
-        // 非切片多块大帧（>32KB 拆成多个连续 ChunkSeq）下，保留 6 个序号的乱序容忍窗：
-        // 避免较小尾块（如 2KB/3 片）在 Wi-Fi 上比前块（32KB/26 片+FEC）早到 1 包就把前块误杀导致整帧丢弃！
+        // 始终在 32 位序号空间比较。切片保留当前四片组，普通帧保留最近六个序号。
         constexpr std::uint32_t ReorderTolerance = 6u;
-        const auto EvictThreshold = SlicedMode
-            ? ((DeliveredFrameGroup << 2) - 1u)
-            : (HighestFrame > ReorderTolerance ? (HighestFrame - ReorderTolerance) : 0u);
+        const auto EvictThreshold = SlicedMode ? (HighestFrame & ~3u) - 1u : HighestFrame - ReorderTolerance;
         if (!LastDelivered_ || IsNewerU32(EvictThreshold, *LastDelivered_))
         {
             LastDelivered_ = EvictThreshold;
@@ -519,16 +481,7 @@ namespace lr
             {
                 Candidate.Active = false;
             }
-            else if (SlicedMode)
-            {
-                const auto CandGroup = Candidate.FrameId >> 2;
-                if (CandGroup != DeliveredFrameGroup && !IsNewerU32(CandGroup, DeliveredFrameGroup))
-                {
-                    Candidate.Active = false;
-                    ++DroppedFrames_;
-                }
-            }
-            else if (EvictThreshold > 0 && !IsNewerU32(Candidate.FrameId, EvictThreshold))
+            else if (!IsNewerU32(Candidate.FrameId, *LastDelivered_))
             {
                 Candidate.Active = false;
                 ++DroppedFrames_;
@@ -556,7 +509,8 @@ namespace lr
         for (auto& Slot : Slots_)
         {
             if (!Slot.Active || Slot.NackSent || Slot.FirstSeenUs == 0 ||
-                Slot.ReceivedCount >= Slot.DataShards || NowUs < Slot.FirstSeenUs + MinAgeUs)
+                Slot.ReceivedCount >= Slot.DataShards || NowUs < Slot.FirstSeenUs ||
+                NowUs - Slot.FirstSeenUs < MinAgeUs)
             {
                 continue;
             }
@@ -595,7 +549,7 @@ namespace lr
         std::size_t Total = 0;
         for (const auto& Slot : Slots_)
         {
-            Total += Slot.Slab.capacity();
+            Total += Slot.Slab.capacity() + Slot.Parity.capacity();
         }
         return Total;
     }
@@ -605,10 +559,12 @@ namespace lr
     {
         for (auto& Slot : Slots_)
         {
-            if (!Slot.Active && Slot.Slab.capacity() > MaxSlotBytes)
+            if (!Slot.Active && Slot.Slab.capacity() + Slot.Parity.capacity() > MaxSlotBytes)
             {
                 Slot.Slab.clear();
                 Slot.Slab.shrink_to_fit();
+                Slot.Parity.clear();
+                Slot.Parity.shrink_to_fit();
             }
         }
     }

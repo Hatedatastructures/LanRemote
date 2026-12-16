@@ -20,7 +20,6 @@ part 'terminal_workspace_bar.dart';
 
 class _OpenTerminalTab {
   _OpenTerminalTab({
-    required this.KeyId,
     required this.Label,
     this.Bookmark,
     this.Project,
@@ -28,7 +27,6 @@ class _OpenTerminalTab {
     this.TakeoverWriter = false,
   }) : StateKey = GlobalKey<TerminalPageState>();
 
-  final int KeyId;
   final String Label;
   final TerminalBookmark? Bookmark;
   final TerminalProject? Project;
@@ -151,7 +149,6 @@ class _TerminalsPageState extends State<TerminalsPage> {
     setState(() {
       _OpenTabs.add(
         _OpenTerminalTab(
-          KeyId: Id,
           Label: ReadOnlySpectator ? '$Label · 旁观' : Label,
           Bookmark: Resume,
           Project: Project,

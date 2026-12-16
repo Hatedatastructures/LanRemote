@@ -1,4 +1,5 @@
 #include "HdrCaptureState.hpp"
+#include "CaptureTiming.hpp"
 #include "WinThreadPolicy.hpp"
 
 #ifdef _WIN32
@@ -479,6 +480,24 @@ namespace lr::media
                 continue;
             }
 
+            // 取帧后再丢弃会吞掉最后一次变化，也会让后续增量更新缺少前驱。
+            // 先等待再取帧，期间不持有复制资源或设备锁。
+            std::chrono::nanoseconds GatePeriod;
+            {
+                std::unique_lock Guard(Mutex);
+                GatePeriod = detail::CapturePeriod(Config.Fps, ThrottleFps.load());
+                const auto Due = detail::CaptureDue(Next, GatePeriod);
+                if (CanvasInitialized && !ReplayRequested && Clock::now() < Due)
+                {
+                    PacerWake.wait_until(Guard, Stop, Due, [this, Due]
+                        {
+                            const auto Period = detail::CapturePeriod(Config.Fps, ThrottleFps.load());
+                            return Stopped || ReplayRequested || PendingMonitor.load() ||
+                                detail::CaptureDue(Next, Period) != Due;
+                        });
+                    continue;
+                }
+            }
             DXGI_OUTDUPL_FRAME_INFO FrameInfo{};
             ComPtr<IDXGIResource> Resource;
             const bool ConstantActive = ConstantFps.load(std::memory_order_relaxed);
@@ -507,9 +526,6 @@ namespace lr::media
                 }
                 const bool NeedForcePush = ReplayRequested.exchange(false, std::memory_order_acq_rel);
                 const auto NowPush = Clock::now();
-                const unsigned CurThrottle = ThrottleFps.load(std::memory_order_relaxed);
-                const unsigned TargetFps = std::clamp(CurThrottle ? CurThrottle : Config.Fps, 1u, 240u);
-                const auto FramePeriod = std::chrono::nanoseconds(1000000000 / TargetFps);
                 // 独立维护 NextReplay 节拍，绝不改写实帧限频 Next，彻底杜绝静态复推帧误杀随后到达的真实鼠标/拖拽帧！
                 const bool ConstantDue = CanvasInitialized && ConstantActive &&
                     (NextReplay == Clock::time_point{} || NowPush >= NextReplay);
@@ -525,8 +541,8 @@ namespace lr::media
                         if (ConstantDue)
                         {
                             NextReplay = NextReplay == Clock::time_point{}
-                                ? (NowPush + FramePeriod)
-                                : std::max(NextReplay + FramePeriod, NowPush);
+                                ? (NowPush + GatePeriod)
+                                : std::max(NextReplay + GatePeriod, NowPush);
                         }
                         PushBufferSerialized(Replay);
                     }
@@ -603,16 +619,8 @@ namespace lr::media
                 continue;
             }
 
-            // 帧率门控前置到显存拷贝之前，保留 1/4 帧周期容差确保高刷 VSync 轻微抖动不误丢帧。
             const auto GateNow = Clock::now();
-            const unsigned GateThrottle = ThrottleFps.load(std::memory_order_relaxed);
-            const unsigned GateFps = std::clamp(GateThrottle ? GateThrottle : Config.Fps, 1u, 240u);
-            const auto GatePeriod = std::chrono::nanoseconds(1000000000 / GateFps);
-            const bool GateForce = ReplayRequested.exchange(false, std::memory_order_acq_rel);
-            if (!GateForce && CanvasInitialized && Next > GateNow + GatePeriod / 4)
-            {
-                continue;
-            }
+            ReplayRequested.exchange(false, std::memory_order_acq_rel);
 
             UINT MoveCount = 0;
             UINT DirtyCount = 0;
@@ -661,7 +669,6 @@ namespace lr::media
                     break;
                 }
                 const auto Now = Clock::now();
-                const auto Period = std::chrono::nanoseconds(1000000000 / std::max(1u, Config.Fps));
                 const bool FullCopy = DxgiSameAdapter || !CanvasInitialized ||
                     (MoveCount == 0 && DirtyCount == 0) || DirtyArea * 100ull >= FrameArea * 65ull;
 
@@ -708,36 +715,19 @@ namespace lr::media
                     }
                 }
 
-                GstBufferPoolAcquireParams Params{};
-                Params.flags = GST_BUFFER_POOL_ACQUIRE_FLAG_DONTWAIT;
-                GstBuffer* Raw = nullptr;
-                if (gst_buffer_pool_acquire_buffer(Buffers.get(), &Raw, &Params) != GST_FLOW_OK)
-                {
-                    continue;
-                }
-                Next = (Next < GateNow - GatePeriod ? GateNow : Next) + GatePeriod;
-                std::unique_ptr<GstBuffer, decltype(&gst_buffer_unref)> Output(Raw, gst_buffer_unref);
-                auto* Memory = gst_buffer_peek_memory(Output.get(), 0);
-                GstMapInfo Map{};
-                if (gst_memory_map(Memory, &Map, static_cast<GstMapFlags>(GST_MAP_WRITE | GST_MAP_D3D11)))
-                {
+                auto Output = AcquireBuffer();
+                if (!Output || !detail::WriteTexture(gst_buffer_peek_memory(Output.get(), 0),
+                    [&](ID3D11Texture2D* Target, UINT Index) noexcept
                     {
-                        detail::D3d11DeviceLock Lock(Device.get());
                         if (WaitFenceVal != 0 && NvencCtx4 && NvencFence)
-                        {
                             NvencCtx4->Wait(NvencFence.Get(), WaitFenceVal);
-                        }
-                        // 同上下文直接排队进 d3d11convert，省去多余 Context->Flush() 的额外 WDDM 提交开销
-                        Context->CopySubresourceRegion(reinterpret_cast<ID3D11Texture2D*>(Map.data),
-                            gst_d3d11_memory_get_subresource_index(GST_D3D11_MEMORY_CAST(Memory)),
-                            0, 0, 0, SharedDstRing[Slot].Get(), 0, nullptr);
-                    }
-                    gst_memory_unmap(Memory, &Map);
-                    GST_BUFFER_DURATION(Output.get()) = static_cast<GstClockTime>(Period.count());
-                    LastFrame.reset(gst_buffer_ref(Output.get()));
-                    LastPush = Now;
-                    ToPush = Output.release();
-                }
+                        // 复制和后续 d3d11convert 共用同一上下文，无需单独 Flush。
+                        Context->CopySubresourceRegion(Target, Index, 0, 0, 0, SharedDstRing[Slot].Get(), 0, nullptr);
+                    }))
+                    continue;
+                GatePeriod = detail::CapturePeriod(Config.Fps, ThrottleFps.load());
+                Next = detail::AfterCapture(Next, GateNow, GatePeriod);
+                ToPush = FinishCapture(std::move(Output), Now);
             }
             if (ToPush)
             {

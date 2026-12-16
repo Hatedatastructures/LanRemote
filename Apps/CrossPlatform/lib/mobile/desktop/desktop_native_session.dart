@@ -133,7 +133,8 @@ extension _DesktopNativeSession on _MobileDesktopPageState {
   }
 
   Future<void> _Connect() async {
-    if (!_Loaded || _Background || _Active != null) return;
+    if (!mounted || _Exiting || !_Loaded || _Background || _Active != null)
+      return;
     final Epoch = ++_Epoch;
     _Recovery?.cancel();
     bool Retry = false;
@@ -269,6 +270,9 @@ extension _DesktopNativeSession on _MobileDesktopPageState {
           }
           if (!_WebReady.isCompleted) {
             await _EnsureWebViewLoaded();
+          }
+          if (!mounted || _Exiting || Epoch != _Epoch) {
+            throw const MobileIssue('会话已关闭。');
           }
           debugPrint('MobileDesktop Answer start peer=$Peer local=$Local');
           final Result = _Answer = Completer<String>();

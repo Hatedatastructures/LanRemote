@@ -22,13 +22,8 @@ extension _HomeDevicesTab on _MobileHomeState {
     final HorizontalPad = IsWide ? 28.0 : (IsGrid ? 22.0 : 16.0);
     final BottomPad = CompactLandscape ? 8.0 : (IsWide ? 36.0 : 112.0);
 
-    final Filtered = _Devices.where(
-      (Peer) => _Directory.For(
-        Peer,
-      ).Matches(_Query, Peer, _Directory.DisplayStatus(Peer.Fingerprint)),
-    ).toList();
-    // In a grid, keep non-online devices together. Each card retains its exact status.
     final Grouped = IsGrid || CompactLandscape;
+    final Groups = _Directory.Groups(_Devices, _Query, Grouped: Grouped);
     final ShowSearch = _Devices.length >= 4 || _Query.isNotEmpty;
 
     final EmptyHero = Container(
@@ -113,7 +108,7 @@ extension _HomeDevicesTab on _MobileHomeState {
       OnSelectLanHost: (Host) => unawaited(_SelectLanHost(Host)),
       OnHostsChanged: _OnLanHostsChanged,
       IsGrid: IsGrid,
-      HasPairedDevices: Filtered.isNotEmpty,
+      HasPairedDevices: Groups.isNotEmpty,
     );
 
     return SafeArea(
@@ -254,135 +249,115 @@ extension _HomeDevicesTab on _MobileHomeState {
           Expanded(
             child: RefreshIndicator(
               onRefresh: _Refresh,
-              child: ListView(
+              child: CustomScrollView(
                 key: const PageStorageKey('device-scroll'),
                 physics: const AlwaysScrollableScrollPhysics(),
-                padding: EdgeInsets.fromLTRB(
-                  HorizontalPad,
-                  4,
-                  HorizontalPad,
-                  BottomPad,
-                ),
-                children: [
-                  if (_Issue != null) ...[
-                    _NoticeBanner(Context, Accent),
-                    const SizedBox(height: 10),
-                  ],
-
-                  if (!InlineSearch && ShowSearch) ...[
-                    TextField(
-                      controller: _SearchText,
-                      onChanged: (V) => _SetState(() => _Query = V.trim()),
-                      decoration: InputDecoration(
-                        hintText: '搜索设备、地址或负责人',
-                        prefixIcon: Padding(
-                          padding: const EdgeInsets.all(13),
-                          child: ColorOsIcon(
-                            ColorOsGlyph.Search,
-                            ColorValue: Muted,
-                            Size: 18,
-                          ),
-                        ),
-                        filled: true,
-                        fillColor: Surface,
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 12,
-                        ),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: BorderSide.none,
-                        ),
-                      ),
+                slivers: [
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(
+                      HorizontalPad,
+                      4,
+                      HorizontalPad,
+                      BottomPad,
                     ),
-                    const SizedBox(height: 14),
-                  ],
+                    sliver: SliverMainAxisGroup(
+                      slivers: [
+                        SliverToBoxAdapter(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (_Issue != null) ...[
+                                _NoticeBanner(Context, Accent),
+                                const SizedBox(height: 10),
+                              ],
 
-                  if (!_InitialLoaded) ...[
-                    const SizedBox(height: 12),
-                  ] else if (Filtered.isNotEmpty) ...[
-                    for (final Status
-                        in Grouped
-                            ? const ['在线', '其他']
-                            : const [
-                                '在线',
-                                '检测中',
-                                '未授权',
-                                '身份核验未通过',
-                                '主机拒绝请求',
-                                '能力未确认',
-                                '离线',
-                              ])
-                      ...() {
-                        final Items = Filtered.where((Peer) {
-                          final State = _Directory.DisplayStatus(
-                            Peer.Fingerprint,
-                          );
-                          return Status == '其他'
-                              ? State != '在线'
-                              : State == Status;
-                        }).toList();
-                        if (Items.isEmpty) return <Widget>[];
-                        final Expanded = !_CollapsedGroups.contains(Status);
-                        return [
-                          _GroupHeader(
-                            Title:
-                                Status == '其他' &&
-                                    Items.every(
-                                      (Peer) =>
-                                          _Directory.DisplayStatus(
-                                            Peer.Fingerprint,
-                                          ) ==
-                                          '离线',
-                                    )
-                                ? '离线设备 ${Items.length}'
-                                : '${Status}设备 ${Items.length}',
-                            Expanded: Expanded,
-                            Muted: Muted,
-                            DotColor: switch (Status) {
-                              '在线' => const Color(0xFF22C55E),
-                              '离线' || '其他' => Muted,
-                              '检测中' => Accent,
-                              _ => const Color(0xFFF59E0B),
-                            },
-                            OnTap: () => _SetState(() {
-                              if (Expanded) {
-                                _CollapsedGroups.add(Status);
-                              } else {
-                                _CollapsedGroups.remove(Status);
-                              }
-                            }),
-                          ),
-                          if (Expanded)
-                            if (IsGrid || CompactLandscape)
-                              _BuildDeviceGrid(Context, Items, CompactLandscape)
-                            else
-                              for (final Peer in Items)
-                                Padding(
-                                  key: ValueKey(Peer.Fingerprint),
-                                  padding: const EdgeInsets.only(bottom: 12),
-                                  child: _UuDeviceCard(Context, Peer),
+                              if (!InlineSearch && ShowSearch) ...[
+                                TextField(
+                                  controller: _SearchText,
+                                  onChanged: (V) =>
+                                      _SetState(() => _Query = V.trim()),
+                                  decoration: InputDecoration(
+                                    hintText: '搜索设备、地址或负责人',
+                                    prefixIcon: Padding(
+                                      padding: const EdgeInsets.all(13),
+                                      child: ColorOsIcon(
+                                        ColorOsGlyph.Search,
+                                        ColorValue: Muted,
+                                        Size: 18,
+                                      ),
+                                    ),
+                                    filled: true,
+                                    fillColor: Surface,
+                                    contentPadding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 12,
+                                    ),
+                                    border: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(12),
+                                      borderSide: BorderSide.none,
+                                    ),
+                                  ),
                                 ),
-                        ];
-                      }(),
-                    const SizedBox(height: 6),
-                    DiscoverySection,
-                  ] else if (IsGrid) ...[
-                    // 平板空态居中平衡排版：上方居中空态卡片，下方直接衔接画廊对齐的局域网发现网格
-                    SizedBox(height: IsWide ? 24 : 14),
-                    Center(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 540),
-                        child: EmptyHero,
-                      ),
+                                const SizedBox(height: 14),
+                              ],
+                            ],
+                          ),
+                        ),
+                        if (!_InitialLoaded)
+                          const SliverToBoxAdapter(child: SizedBox(height: 12))
+                        else ...[
+                          if (Groups.isNotEmpty) ...[
+                            for (final Status
+                                in Grouped
+                                    ? const ['在线', '其他']
+                                    : const [
+                                        '在线',
+                                        '检测中',
+                                        '未授权',
+                                        '身份核验未通过',
+                                        '主机拒绝请求',
+                                        '能力未确认',
+                                        '离线',
+                                      ])
+                              if (Groups[Status] case final Items?)
+                                _DeviceGroup(
+                                  Status,
+                                  Items,
+                                  IsGrid,
+                                  CompactLandscape,
+                                  Accent,
+                                  Muted,
+                                ),
+                            const SliverToBoxAdapter(
+                              child: SizedBox(height: 6),
+                            ),
+                          ] else
+                            SliverToBoxAdapter(
+                              child: Padding(
+                                padding: EdgeInsets.only(
+                                  top: IsGrid ? (IsWide ? 24 : 14) : 0,
+                                  bottom: IsGrid ? 22 : 14,
+                                ),
+                                child: IsGrid
+                                    ? Center(
+                                        child: ConstrainedBox(
+                                          constraints: const BoxConstraints(
+                                            maxWidth: 540,
+                                          ),
+                                          child: EmptyHero,
+                                        ),
+                                      )
+                                    : EmptyHero,
+                              ),
+                            ),
+                          SliverToBoxAdapter(
+                            key: const ValueKey('nearby'),
+                            child: DiscoverySection,
+                          ),
+                        ],
+                      ],
                     ),
-                    const SizedBox(height: 22),
-                    DiscoverySection,
-                  ] else ...[
-                    EmptyHero,
-                    const SizedBox(height: 14),
-                    DiscoverySection,
-                  ],
+                  ),
                 ],
               ),
             ),
@@ -392,58 +367,98 @@ extension _HomeDevicesTab on _MobileHomeState {
     );
   }
 
-  /// 矮横屏沿用手机信息行，按实际安全宽度分列；平板保留壁纸卡片。
-  Widget _BuildDeviceGrid(
-    BuildContext Context,
+  Widget _DeviceGroup(
+    String Status,
     List<PairedDevice> Peers,
-    bool Compact,
-  ) => LayoutBuilder(
-    builder: (Context, Constraints) {
-      final Columns = Compact
-          ? (Constraints.maxWidth >= 560 &&
-                    MediaQuery.textScalerOf(Context).scale(16) <= 20
-                ? 2
-                : 1)
-          : (Constraints.maxWidth >= 900 ? 3 : 2);
-      final Gap = Compact ? 10.0 : 16.0;
-      final Rows = (Peers.length + Columns - 1) ~/ Columns;
-      return Column(
-        children: [
-          for (var R = 0; R < Rows; ++R) ...[
-            if (R > 0) SizedBox(height: Gap),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                for (var C = 0; C < Columns; ++C) ...[
-                  if (C > 0) SizedBox(width: Gap),
-                  Expanded(
-                    child: (R * Columns + C) < Peers.length
-                        ? KeyedSubtree(
-                            key: ValueKey<String>(
-                              Peers[R * Columns + C].Fingerprint,
-                            ),
-                            child: Compact
-                                ? _UuDeviceCard(
-                                    Context,
-                                    Peers[R * Columns + C],
-                                    Compact: Columns == 2,
-                                  )
-                                : _TabletDeviceCard(
-                                    Context,
-                                    Peers[R * Columns + C],
-                                  ),
-                          )
-                        : const SizedBox.shrink(),
+    bool Tablet,
+    bool Landscape,
+    Color Accent,
+    Color Muted,
+  ) {
+    final Open = !_CollapsedGroups.contains(Status);
+    final Offline =
+        Status == '其他' &&
+        Peers.every(
+          (Peer) => _Directory.DisplayStatus(Peer.Fingerprint) == '离线',
+        );
+    final Header = _GroupHeader(
+      Title: "${Offline ? '离线' : Status}设备 ${Peers.length}",
+      Expanded: Open,
+      Muted: Muted,
+      DotColor: switch (Status) {
+        '在线' => const Color(0xFF22C55E),
+        '离线' || '其他' => Muted,
+        '检测中' => Accent,
+        _ => const Color(0xFFF59E0B),
+      },
+      OnTap: () => _SetState(() {
+        if (!_CollapsedGroups.remove(Status)) _CollapsedGroups.add(Status);
+      }),
+    );
+    return SliverMainAxisGroup(
+      key: ValueKey(Status),
+      slivers: [
+        SliverToBoxAdapter(child: Header),
+        if (Open)
+          SliverLayoutBuilder(
+            builder: (Context, Bounds) {
+              final Width = Bounds.crossAxisExtent;
+              final Scale = MediaQuery.textScalerOf(Context).scale(16);
+              final Columns = Tablet
+                  ? (Width >= 900 ? 3 : 2)
+                  : (Landscape && Width >= 560 && Scale <= 20 ? 2 : 1);
+              final Compact = Landscape && Columns == 2;
+              final Gap = Tablet
+                  ? 16.0
+                  : Landscape
+                  ? 10.0
+                  : 12.0;
+              final Rows = (Peers.length + Columns - 1) ~/ Columns;
+              final Delegate = SliverChildBuilderDelegate((Context, Index) {
+                Widget Card(int I) {
+                  if (I >= Peers.length) return const SizedBox.shrink();
+                  final Peer = Peers[I];
+                  return KeyedSubtree(
+                    key: ValueKey(Peer.Fingerprint),
+                    child: _DeviceCard(
+                      Context,
+                      Peer,
+                      Tablet: Tablet,
+                      Compact: Compact,
+                    ),
+                  );
+                }
+
+                return Padding(
+                  padding: EdgeInsets.only(
+                    bottom: Tablet && Index + 1 == Rows ? 12 : Gap,
                   ),
-                ],
-              ],
-            ),
-          ],
-          const SizedBox(height: 12),
-        ],
-      );
-    },
-  );
+                  child: Columns == 1
+                      ? Card(Index)
+                      : Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            for (var I = 0; I < Columns; ++I) ...[
+                              if (I > 0) SizedBox(width: Gap),
+                              Expanded(child: Card(Index * Columns + I)),
+                            ],
+                          ],
+                        ),
+                );
+              }, childCount: Rows);
+              if (Tablet) return SliverList(delegate: Delegate);
+              return SliverPadding(
+                padding: EdgeInsets.only(bottom: 12 - Gap),
+                sliver: SliverFixedExtentList(
+                  itemExtent: _CardHeight(Context, Compact) + Gap,
+                  delegate: Delegate,
+                ),
+              );
+            },
+          ),
+      ],
+    );
+  }
 }
 
 class _GroupHeader extends StatelessWidget {

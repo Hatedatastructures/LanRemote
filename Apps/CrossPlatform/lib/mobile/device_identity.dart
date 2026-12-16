@@ -14,8 +14,19 @@ class MobileStore {
   Future<String?> Read(String Key) =>
       _Channel.invokeMethod<String>('read', {'key': Key});
 
+  /// 新页面重新加载缓存时，先等此前排队的同名写入完成。写入失败时读取上一次持久化值。
+  Future<String?> ReadAfterWrites(String Key) {
+    final Pending = _Changes[Key];
+    if (Pending == null) return Read(Key);
+    return Pending.catchError((Object _) {}).then((_) => Read(Key));
+  }
+
   Future<void> Write(String Key, String Value) =>
-      _Serialize(Key, () => _Write(Key, Value));
+      WriteCurrent(Key, () => Value);
+
+  /// 同名写入轮到执行时才生成正文。构建过程不能等候同一队列。
+  Future<void> WriteCurrent(String Key, String Function() Value) =>
+      _Serialize(Key, () => _Write(Key, Value()));
 
   Future<void> _Write(String Key, String Value) =>
       _Channel.invokeMethod<void>('write', {'key': Key, 'value': Value});

@@ -28,6 +28,15 @@
 
 namespace lr::windows::runtime
 {
+    /** @brief 在软件 H.264 首帧协商期间，推迟不参与当前管线的硬件编解码插件预热。 */
+    [[nodiscard]] inline auto DeferHardwarePreload(const SessionInfo& Session) noexcept
+        -> bool
+    {
+        const auto& Video = Session.Requested;
+        return Session.Phase != Phase::Disconnected && Session.Phase != Phase::Streaming &&
+            Video.Software && Video.Codec == VideoCodec::H264 && Video.Chroma == VideoChroma::Yuv420;
+    }
+
     /** @brief 被控端输入准入与多屏/安全桌面门控器。 */
     class InputPermit
     {
@@ -102,9 +111,9 @@ namespace lr::windows::runtime
     };
 
     // HostSpecs.cpp
-    /** @brief 采集本机操作系统、硬件规格、网卡速率与虚拟屏就绪状态 JSON。 */
+    /** @brief 采集系统、硬件和网卡规格。调用方提供当前虚拟屏状态，合成测试无需探测设备。 */
     [[nodiscard]] auto CollectHostSpecsJson(std::optional<IPv4> ActiveAddress,
-        bool VirtualActiveNow = false)
+        DisplayStatus VirtualStatus)
         -> Bytes;
 
     // Helpers.cpp
@@ -201,9 +210,13 @@ namespace lr::windows::runtime
     [[nodiscard]] auto LocalMonitorRefresh(void* Window)
         -> unsigned;
 
-    /** @brief 查询指定本机 IPv4 对应网卡的协商链路速率（kbps）。 */
-    [[nodiscard]] auto LocalLinkSpeedKbps(IPv4 LocalIp)
-        -> unsigned;
+    /** @brief 同机中继也可使用局域网画质。测试提供接口时不枚举实际网卡。 */
+    [[nodiscard]] auto LocalQualityPath(MediaRoute Route, bool ViaHub, bool Proxied, IPv4 Hub,
+        const std::optional<Interface>& TestNetwork) -> bool;
+
+    /** @brief 仅在策略使用本机刷新率或网卡速率时查询对应设备。 */
+    [[nodiscard]] auto ResolveWindowQuality(VideoConfig Video, QualityPolicy Policy,
+        const SourceCapabilities& Source, bool Local, void* Window, IPv4 LocalIp) -> VideoConfig;
 
     /** @brief 结合源端能力、本机刷新率与物理网卡速率决策初始视频编码与码率。 */
     [[nodiscard]] auto ResolveSourceQuality(VideoConfig Video, QualityPolicy Policy,

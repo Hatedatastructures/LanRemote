@@ -3,6 +3,7 @@
 
 #include <fstream>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace hub
@@ -58,8 +59,8 @@ namespace hub
             co_return;
         }
         Phase = Command;
-        Id = DeviceId(Tls.native_handle());
-        if (Id.empty())
+        auto PeerId = DeviceId(Tls.native_handle());
+        if (PeerId.empty())
         {
             Reject("denied");
             co_return;
@@ -70,6 +71,8 @@ namespace hub
         {
             co_return;
         }
+        // 首条命令可能是新设备登记。在收齐该帧之前，尚无已登记会话需要周期复核。
+        Id = std::move(PeerId);
         if (V2)
         {
             Address = Tls.next_layer().remote_endpoint().address().to_string();

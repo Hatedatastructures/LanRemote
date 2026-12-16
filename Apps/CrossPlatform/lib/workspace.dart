@@ -7,11 +7,13 @@ typedef Fields = Map<Object?, Object?>;
 class RemoteDevice {
   RemoteDevice(Fields Data)
     : Id = Data['id'] as String,
-      Name = Data['hasAlias'] != true &&
+      Name =
+          Data['hasAlias'] != true &&
               (Data['system'] as String).toLowerCase().startsWith('android')
           ? AndroidDisplayName(Data['name'] as String)
           : Data['name'] as String,
-      PhoneModel = Data['phoneModel'] as String? ??
+      PhoneModel =
+          Data['phoneModel'] as String? ??
           (Data['phoneHost'] == true ? Data['name'] as String : ''),
       System = Data['system'] as String,
       Address = Data['address'] as String,
@@ -45,10 +47,11 @@ class RemoteDevice {
   /// 连接和 USB 激活仍使用设备最初报告的型号，不用商品名或备注匹配设备。
   String get ActivationName => PhoneModel.isEmpty ? Name : PhoneModel;
 
+  late final String _SearchText = '$Name $Address $System $PhoneModel'
+      .toLowerCase();
+
   bool MatchesSearch(String Query) =>
-      '$Name $Address $System $PhoneModel'
-          .toLowerCase()
-          .contains(Query.toLowerCase());
+      Query.isEmpty || _SearchText.contains(Query.toLowerCase());
 
   String get Availability {
     if (PhoneHost && Nearby) {
@@ -64,11 +67,14 @@ class RemoteDevice {
     return '未在附近发现';
   }
 
+  bool get _LanAvailable =>
+      Nearby && (TrustedLanDirect || (PhoneHost && LanShare));
+
+  /// 用于选择配对或发起请求。共享手机仍可要求持有人确认本次连接。
+  bool get NeedsPairing => !Trusted && !Account && !_LanAvailable;
+
   bool get CanOpen =>
-      Trusted ||
-      AccountOnline ||
-      ((Account || TrustedLanDirect) && Nearby) ||
-      (PhoneHost && Nearby && (Account || LanShare || TrustedLanDirect));
+      Trusted || AccountOnline || (Account && Nearby) || _LanAvailable;
 
   /// 判断是否为移动端主控设备（Android / iOS 手机或平板，不当作被控电脑展示；开启被控的 PhoneHost 除外）。
   bool get IsMobile {
@@ -424,6 +430,55 @@ class WorkspaceSnapshot {
   late final List<RemoteDevice> DesktopDevices = Devices.where(
     (Device) => !Device.IsMobile,
   ).toList(growable: false);
+
+  late final int OnlineDesktops = DesktopDevices.where(
+    (Device) => Device.Nearby || Device.AccountOnline,
+  ).length;
+
+  // 旧广播可在同一 IP 上使用不同端口，快照的 Id 此时只有 IP。只为冲突的行分配额外的界面标识。
+  late final _Repeated = _RepeatedRows();
+
+  Map<RemoteDevice, Object> _RepeatedRows() {
+    final First = <String, RemoteDevice>{};
+    final Keys = <RemoteDevice, Object>{};
+    final Seen = <(String, String, String, String), int>{};
+    void Mark(RemoteDevice Item) {
+      final Fields = (Item.Id, Item.Name, Item.Address, Item.System);
+      final Index = Seen[Fields] ?? 0;
+      Keys[Item] = (Fields, Index);
+      Seen[Fields] = Index + 1;
+    }
+
+    for (final Item in DesktopDevices) {
+      final Previous = First[Item.Id];
+      if (Previous == null) {
+        First[Item.Id] = Item;
+      } else {
+        if (!Keys.containsKey(Previous)) Mark(Previous);
+        Mark(Item);
+      }
+    }
+    return Keys;
+  }
+
+  /// 只用于当前目录的选择、焦点和重排。平台命令仍使用原始设备 Id。
+  Object DirectoryKey(RemoteDevice Device) => _Repeated[Device] ?? Device.Id;
+
+  String _Query = '';
+  List<RemoteDevice> _Matches = const [];
+
+  /// 侧栏和目录观察同一个搜索框。只保留当前快照的最后一个查询，换快照时重新匹配。
+  List<RemoteDevice> SearchDesktops(String Text) {
+    final Query = Text.trim().toLowerCase();
+    if (Query.isEmpty) return DesktopDevices;
+    if (Query != _Query) {
+      _Matches = DesktopDevices.where(
+        (Device) => Device._SearchText.contains(Query),
+      ).toList(growable: false);
+      _Query = Query;
+    }
+    return _Matches;
+  }
 
   /// 已配对或同账号的移动主控设备（在「本机接收」中管理授权，不作为被控电脑展示，单快照只过滤一次）。
   late final List<RemoteDevice> MobileControllers = Devices.where(

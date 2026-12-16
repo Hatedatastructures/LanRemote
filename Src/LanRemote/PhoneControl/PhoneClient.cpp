@@ -1,5 +1,5 @@
 #include <LanRemote/PhoneControl/PhoneControl.hpp>
-#include "PhoneWire.hpp"
+#include "PhoneCommands.hpp"
 #include "PhoneMirror.hpp"
 #include "PhoneUdp.hpp"
 
@@ -10,11 +10,9 @@
 
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <deque>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -61,12 +59,6 @@ namespace lr::phone
             }
             return true;
         }
-
-        struct OutgoingCmd
-        {
-            std::uint8_t Type = 0;
-            std::vector<std::uint8_t> Body;
-        };
     } // namespace
 
     struct PhoneController::State : std::enable_shared_from_this<State>
@@ -128,69 +120,13 @@ namespace lr::phone
             return SendEncryptedOn(Sock_, WriteSeq_, detail::MsgPing, {});
         }
 
-        // 异步低延迟输入投递：永不阻塞 Win32 UI 线程，自动合并高频 ACTION_MOVE 避免拖动积压
-        auto EnqueueControl(std::uint8_t Type, std::vector<std::uint8_t> Body, bool CoalesceMove = false)
-            -> void
-        {
-            {
-                std::scoped_lock Lock(InputMtx_);
-                if (Stopping_.load(std::memory_order_acquire)) return;
-                if (CoalesceMove)
-                {
-                    PendingMove_ = std::move(Body);
-                    HasPendingMove_ = true;
-                }
-                else
-                {
-                    if (HasPendingMove_)
-                    {
-                        InputQueue_.push_back({detail::MsgTouch, std::move(PendingMove_)});
-                        HasPendingMove_ = false;
-                    }
-                    if (InputQueue_.size() >= 64)
-                    {
-                        InputQueue_.pop_front();
-                    }
-                    InputQueue_.push_back({Type, std::move(Body)});
-                }
-            }
-            InputCv_.notify_one();
-        }
-
         auto RunInputSender()
             -> void
         {
-            // 提升输入线程优先级并消除 15.6ms 默认 Windows 定时器休眠：ACTION_MOVE 零等待立刻发包，
-            // 仅在网卡发送期间自然合并最新坐标，实现真正零排队跟手拖动！
             (void)SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
-            while (!Stopping_.load(std::memory_order_acquire))
+            while (const auto Cmd = Commands_.Wait())
             {
-                OutgoingCmd Cmd{};
-                bool HaveCmd = false;
-                {
-                    std::unique_lock Lock(InputMtx_);
-                    InputCv_.wait(Lock, [&]
-                    {
-                        return Stopping_.load(std::memory_order_acquire) || !InputQueue_.empty() || HasPendingMove_;
-                    });
-                    if (Stopping_.load(std::memory_order_acquire)) break;
-                    if (!InputQueue_.empty())
-                    {
-                        Cmd = std::move(InputQueue_.front());
-                        InputQueue_.pop_front();
-                        HaveCmd = true;
-                    }
-                    else if (HasPendingMove_)
-                    {
-                        Cmd = {detail::MsgTouch, std::move(PendingMove_)};
-                        HasPendingMove_ = false;
-                        HaveCmd = true;
-                    }
-                }
-                if (HaveCmd)
-                {
-                    (void)SendEncrypted(Cmd.Type, Cmd.Body);
-                }
+                (void)SendEncrypted(Cmd->Type, Cmd->Payload());
             }
         }
 
@@ -199,7 +135,7 @@ namespace lr::phone
         {
             Stop();
             Options_ = std::move(Opts);
-            Stopping_.store(false, std::memory_order_release);
+            Commands_.Start();
             Active_.store(true, std::memory_order_release);
             MirrorSourceEdge_ = 0;
             TargetFpsSetting_ = 144; // 默认按设备最高刷新率（小米平板 144Hz / 一加 120Hz）
@@ -215,43 +151,39 @@ namespace lr::phone
                 {
                     Self->PressUntilMs_.store(GetTickCount64() + 95, std::memory_order_relaxed);
                 }
-                std::vector<std::uint8_t> Body{Action, 0,
+                Self->Commands_.Push(detail::MsgTouch, {Action, 0,
                     static_cast<std::uint8_t>(Nx >> 8), static_cast<std::uint8_t>(Nx & 0xFFu),
-                    static_cast<std::uint8_t>(Ny >> 8), static_cast<std::uint8_t>(Ny & 0xFFu)};
-                Self->EnqueueControl(detail::MsgTouch, std::move(Body), Action == 2 /* ACTION_MOVE */);
+                    static_cast<std::uint8_t>(Ny >> 8), static_cast<std::uint8_t>(Ny & 0xFFu)});
             };
             Cb.OnScroll = [Self](std::uint16_t Nx, std::uint16_t Ny, std::int16_t DeltaY)
             {
                 const auto Dy = static_cast<std::uint16_t>(DeltaY);
-                std::vector<std::uint8_t> Body{
+                Self->Commands_.Push(detail::MsgScroll, {
                     static_cast<std::uint8_t>(Nx >> 8), static_cast<std::uint8_t>(Nx & 0xFFu),
                     static_cast<std::uint8_t>(Ny >> 8), static_cast<std::uint8_t>(Ny & 0xFFu),
-                    static_cast<std::uint8_t>(Dy >> 8), static_cast<std::uint8_t>(Dy & 0xFFu)};
-                Self->EnqueueControl(detail::MsgScroll, std::move(Body));
+                    static_cast<std::uint8_t>(Dy >> 8), static_cast<std::uint8_t>(Dy & 0xFFu)});
             };
             Cb.OnKey = [Self](std::uint16_t KeyCode, std::uint8_t Action, std::uint8_t Meta)
             {
-                std::vector<std::uint8_t> Body{static_cast<std::uint8_t>(KeyCode >> 8),
-                    static_cast<std::uint8_t>(KeyCode & 0xFFu), Action, Meta};
-                Self->EnqueueControl(detail::MsgKey, std::move(Body));
+                Self->Commands_.Push(detail::MsgKey, {static_cast<std::uint8_t>(KeyCode >> 8),
+                    static_cast<std::uint8_t>(KeyCode & 0xFFu), Action, Meta});
             };
             Cb.OnPasteText = [Self](std::string Text)
             {
-                std::vector<std::uint8_t> Body(Text.begin(), Text.end());
-                Self->EnqueueControl(detail::MsgText, std::move(Body));
+                Self->Commands_.Push(detail::MsgText, std::move(Text));
             };
             Cb.OnTogglePower = [Self](bool ScreenOn)
             {
-                Self->EnqueueControl(detail::MsgSetPower, {static_cast<std::uint8_t>(ScreenOn ? 1u : 0u)});
+                Self->Commands_.Push(detail::MsgSetPower, {static_cast<std::uint8_t>(ScreenOn ? 1u : 0u)});
             };
             Cb.OnToggleDim = [Self](bool Enable)
             {
-                Self->EnqueueControl(detail::MsgTemporaryDim, {static_cast<std::uint8_t>(Enable ? 1u : 0u)});
+                Self->Commands_.Push(detail::MsgTemporaryDim, {static_cast<std::uint8_t>(Enable ? 1u : 0u)});
             };
             Cb.OnStreamConfig = [Self](std::uint16_t MaxDim, std::uint8_t Fps, std::uint32_t BitrateKbps)
             {
                 Self->TargetFpsSetting_ = Fps;
-                std::vector<std::uint8_t> Cfg{
+                Self->Commands_.Push(detail::MsgStartStream, {
                     static_cast<std::uint8_t>((MaxDim >> 8) & 0xFFu),
                     static_cast<std::uint8_t>(MaxDim & 0xFFu),
                     Fps,
@@ -260,14 +192,13 @@ namespace lr::phone
                     static_cast<std::uint8_t>(BitrateKbps & 0xFFu),
                     1u, // HEVC preferred
                     0u, // keep current screen power state
-                };
-                Self->EnqueueControl(detail::MsgStartStream, std::move(Cfg));
+                });
             };
             Cb.OnVirtualDisplay = [Self](std::uint16_t W, std::uint16_t H, std::uint16_t Dpi,
                 std::uint8_t Fps, std::uint32_t BitrateKbps)
             {
                 Self->TargetFpsSetting_ = Fps;
-                std::vector<std::uint8_t> Cfg{
+                Self->Commands_.Push(detail::MsgStartVirtualDisplay, {
                     static_cast<std::uint8_t>((W >> 8) & 0xFFu),
                     static_cast<std::uint8_t>(W & 0xFFu),
                     static_cast<std::uint8_t>((H >> 8) & 0xFFu),
@@ -279,46 +210,42 @@ namespace lr::phone
                     static_cast<std::uint8_t>((BitrateKbps >> 8) & 0xFFu),
                     static_cast<std::uint8_t>(BitrateKbps & 0xFFu),
                     1u, // HEVC preferred
-                };
-                Self->EnqueueControl(detail::MsgStartVirtualDisplay, std::move(Cfg));
+                });
             };
             Cb.OnResizeVirtualDisplay = [Self](std::uint16_t W, std::uint16_t H, std::uint16_t Dpi)
             {
-                std::vector<std::uint8_t> Payload{
+                Self->Commands_.Push(detail::MsgResizeVirtualDisplay, {
                     static_cast<std::uint8_t>((W >> 8) & 0xFFu),
                     static_cast<std::uint8_t>(W & 0xFFu),
                     static_cast<std::uint8_t>((H >> 8) & 0xFFu),
                     static_cast<std::uint8_t>(H & 0xFFu),
                     static_cast<std::uint8_t>((Dpi >> 8) & 0xFFu),
                     static_cast<std::uint8_t>(Dpi & 0xFFu),
-                };
-                Self->EnqueueControl(detail::MsgResizeVirtualDisplay, std::move(Payload));
+                });
             };
             Cb.OnToggleAudio = [Self](bool Enable)
             {
                 Self->AudioEnabled_ = Enable;
                 detail::SetPhoneAudioMuted(Self->AudioPlayer_, !Enable);
-                Self->EnqueueControl(detail::MsgSetAudio, {static_cast<std::uint8_t>(Enable ? 1u : 0u)});
+                Self->Commands_.Push(detail::MsgSetAudio, {static_cast<std::uint8_t>(Enable ? 1u : 0u)});
                 // 窗口已同步更新静音状态。网络快照只能由接收线程读取，避免和画面切换并发。
             };
             Cb.OnRequestApps = [Self]
             {
-                Self->EnqueueControl(detail::MsgListApps, {});
+                Self->Commands_.Push(detail::MsgListApps, {});
             };
             Cb.OnLaunchApp = [Self](std::string Component)
             {
-                std::vector<std::uint8_t> Payload(Component.begin(), Component.end());
-                Self->EnqueueControl(detail::MsgLaunchApp, std::move(Payload));
+                Self->Commands_.Push(detail::MsgLaunchApp, std::move(Component));
             };
             Cb.OnRequestKeyframe = [Self]
             {
-                Self->EnqueueControl(detail::MsgKeyframe, {});
+                Self->Commands_.Push(detail::MsgKeyframe, {});
             };
             Cb.OnExpose = [Self] { detail::ExposePhoneDecoder(Self->Decoder_); };
             Cb.OnClosed = [Self]
             {
-                Self->Stopping_.store(true, std::memory_order_release);
-                Self->InputCv_.notify_all();
+                Self->Commands_.Stop();
                 Self->CloseSocket();
                 if (Self->Options_.OnClosed)
                 {
@@ -438,8 +365,7 @@ namespace lr::phone
         auto Stop()
             -> void
         {
-            Stopping_.store(true, std::memory_order_release);
-            InputCv_.notify_all();
+            Commands_.Stop();
             CloseSocket();
             if (InputThread_.joinable() && InputThread_.get_id() != std::this_thread::get_id())
             {
@@ -448,11 +374,6 @@ namespace lr::phone
             if (NetThread_.joinable() && NetThread_.get_id() != std::this_thread::get_id())
             {
                 NetThread_.join();
-            }
-            {
-                std::scoped_lock Lock(InputMtx_);
-                InputQueue_.clear();
-                HasPendingMove_ = false;
             }
             detail::StopPhoneAudioPlayer(AudioPlayer_);
             AudioPlayer_.reset();
@@ -533,7 +454,7 @@ namespace lr::phone
             const bool LogStats = GetEnvironmentVariableW(L"LR_PHONE_STATS_LOG", nullptr, 0) > 0;
             bool AllowUsb = GetEnvironmentVariableW(L"LR_PHONE_NO_USB", nullptr, 0) == 0;
 
-            for (int Attempt = 0; Attempt < 2 && !Stopping_.load(std::memory_order_acquire); ++Attempt)
+            for (int Attempt = 0; Attempt < 2 && !Commands_.Stopped(); ++Attempt)
             {
             UdpActive_ = false;
             UdpRepairs_ = UdpLosses_ = 0;
@@ -681,7 +602,7 @@ namespace lr::phone
                 unsigned FramesInWindow = 0;
                 detail::PhoneUdp Udp([this](std::uint8_t Action)
                 {
-                    EnqueueControl(detail::MsgMediaPath, {Action});
+                    Commands_.Push(detail::MsgMediaPath, {Action});
                 });
                 bool RequireSync = false;
                 auto NextSync = std::chrono::steady_clock::now();
@@ -695,7 +616,7 @@ namespace lr::phone
                 Bytes PlainBuf;
                 PlainBuf.reserve(256 * 1024);
 
-                while (!Stopping_.load(std::memory_order_acquire))
+                while (!Commands_.Stopped())
                 {
                     const auto Now = std::chrono::steady_clock::now();
                     if (Now >= NextPing)
@@ -807,7 +728,7 @@ namespace lr::phone
                             {
                                 if (Now >= NextSync)
                                 {
-                                    EnqueueControl(detail::MsgKeyframe, {});
+                                    Commands_.Push(detail::MsgKeyframe, {});
                                     NextSync = Now + std::chrono::milliseconds(250);
                                 }
                                 continue;
@@ -866,7 +787,7 @@ namespace lr::phone
                             RequireSync = true;
                             if (Now >= NextSync)
                             {
-                                EnqueueControl(detail::MsgKeyframe, {});
+                                Commands_.Push(detail::MsgKeyframe, {});
                                 NextSync = Now + std::chrono::milliseconds(250);
                             }
                             if (LogStats) std::fprintf(stderr, "[PHONE-DEC] backlog, awaiting sync\n");
@@ -876,7 +797,7 @@ namespace lr::phone
                         if (RequestUdp && !IsConfig)
                         {
                             RequestUdp = false;
-                            EnqueueControl(detail::MsgMediaPath, {1});
+                            Commands_.Push(detail::MsgMediaPath, {1});
                         }
                         if (!IsConfig)
                         {
@@ -968,7 +889,7 @@ namespace lr::phone
                     }
                 }
                 Connected_ = false;
-                if (UsbFastPath_ && Attempt == 0 && !Stopping_.load(std::memory_order_acquire))
+                if (UsbFastPath_ && Attempt == 0 && !Commands_.Stopped())
                 {
                     CloseSocket();
                     detail::RemoveUsbDirectForward(UsbTunnel_);
@@ -978,7 +899,7 @@ namespace lr::phone
                     Sleep(150);
                     continue;
                 }
-                if (!Stopping_.load(std::memory_order_acquire))
+                if (!Commands_.Stopped())
                 {
                     PushUiState(L"手机远控已断开");
                 }
@@ -986,7 +907,7 @@ namespace lr::phone
             catch (const std::exception& Err)
             {
                 Connected_ = false;
-                if (!Stopping_.load(std::memory_order_acquire))
+                if (!Commands_.Stopped())
                 {
                     PushUiState(Utf8ToWide(Err.what()), Err.what());
                 }
@@ -1009,14 +930,8 @@ namespace lr::phone
         std::thread NetThread_;
         std::thread InputThread_;
         std::atomic<std::uint64_t> PressUntilMs_{0};
-        std::atomic_bool Stopping_{false};
+        detail::PhoneCommands Commands_;
         std::atomic_bool Active_{false};
-
-        std::mutex InputMtx_;
-        std::condition_variable InputCv_;
-        std::deque<OutgoingCmd> InputQueue_;
-        std::vector<std::uint8_t> PendingMove_;
-        bool HasPendingMove_ = false;
 
         std::mutex WriteMtx_;
         SOCKET Sock_ = INVALID_SOCKET;

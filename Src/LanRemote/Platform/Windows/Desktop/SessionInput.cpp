@@ -221,8 +221,8 @@ namespace lr::windows
     {
         SetGameMouseLock(false);
         const auto Epoch = ++InputEpoch;
-        const bool HadInput = std::exchange(InputTouched, false) || PendingMove.has_value();
-        PendingMove.reset();
+        const bool HadInput = std::exchange(InputTouched, false) || Moves.Pending.has_value();
+        Moves = {};
         Touch.Reset();
         Captured.reset();
         PressedKeys.reset();
@@ -240,46 +240,11 @@ namespace lr::windows
     auto SessionWindow::State::FlushMove()
         -> void
     {
-        if (MovePosted)
-        {
-            MovePosted = false;
-        }
-        auto Move = std::exchange(PendingMove, std::nullopt);
+        auto Move = std::exchange(Moves.Pending, std::nullopt);
         if (Move && VideoInputAllowed())
         {
-            LastMoveEmit = Clock::now();
+            Moves.LastEmit = Clock::now();
             Emit(*Move);
-        }
-    }
-
-    auto SessionWindow::State::ScheduleMove()
-        -> void
-    {
-        if (MovePosted || !PendingMove)
-        {
-            return;
-        }
-        // 零定时器延迟合并：严禁使用 SetTimer(..., 3)（Windows 会向上对齐到 10~15.625ms 导致拖动发黏）；
-        // 改用 PostMessageW 在当前消息循环下一拍立即冲刷，延迟 <0.5ms 且完整保留高频鼠标合并能力。
-        MovePosted = PostMessageW(Window, detail::FlushMouseMessage, InputEpoch, 0) != 0;
-        if (!MovePosted)
-        {
-            FlushMove();
-        }
-    }
-
-    auto SessionWindow::State::OnMoveMessage(UINT_PTR Epoch)
-        -> void
-    {
-        MovePosted = false;
-        if (Epoch == InputEpoch)
-        {
-            FlushMove();
-        }
-        else
-        {
-            // 仅新消息可投递新的焦点/会话周期内的移动事件。
-            ScheduleMove();
         }
     }
 

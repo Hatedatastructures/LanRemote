@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -55,7 +56,11 @@ class HostTerminalEntry {
     for (var I = 0; I < 32 && (I * 2 + 1) < TokenHex.length; ++I) {
       Bytes[I] = int.parse(TokenHex.substring(I * 2, I * 2 + 2), radix: 16);
     }
-    return TerminalBookmark(Pid, base64.encode(Bytes), ShellName.isEmpty ? '终端' : ShellName);
+    return TerminalBookmark(
+      Pid,
+      base64.encode(Bytes),
+      ShellName.isEmpty ? '终端' : ShellName,
+    );
   }
 
   static List<HostTerminalEntry> ParseInventory(List<int> Bytes) {
@@ -135,7 +140,8 @@ int? ParseOsc133ExitCode(Uint8List Chunk) {
       }
     }
     final BelTerm = Pos < Chunk.length && Chunk[Pos] == 0x07;
-    final StTerm = Pos + 1 < Chunk.length && Chunk[Pos] == 0x1b && Chunk[Pos + 1] == 0x5c;
+    final StTerm =
+        Pos + 1 < Chunk.length && Chunk[Pos] == 0x1b && Chunk[Pos + 1] == 0x5c;
     if (BelTerm || StTerm) {
       LastCode = HasDigits ? (Negative ? -Code : Code) : 0;
       I = Pos;
@@ -153,7 +159,8 @@ class TerminalClient {
   bool _Closed = false, _End = false;
   bool Ready = false;
   int Columns = 80, Rows = 24;
-  final _Input = <int>[];
+  final _Input = Queue<Uint8List>();
+  int _PendingBytes = 0;
   Completer<void>? _Wake;
 
   void _Notify() {
@@ -162,11 +169,12 @@ class TerminalClient {
   }
 
   void Input(String Value) {
-    if (!Ready || _Closed || _End) return;
+    if (!Ready || _Closed || _End || Value.isEmpty) return;
     final Bytes = utf8.encode(Value);
-    if (_Input.length + Bytes.length > 65536)
+    if (_PendingBytes + Bytes.length > 65536)
       throw const MobileIssue('待发送输入超过限额，请分段粘贴。');
-    _Input.addAll(Bytes);
+    _Input.addLast(Bytes);
+    _PendingBytes += Bytes.length;
     _Notify();
   }
 
@@ -179,6 +187,7 @@ class TerminalClient {
   void End() {
     _End = true;
     _Input.clear();
+    _PendingBytes = 0;
     _Notify();
   }
 
@@ -186,6 +195,7 @@ class TerminalClient {
     _Closed = true;
     Ready = false;
     _Input.clear();
+    _PendingBytes = 0;
     _Notify();
     _Link?.Close();
   }
@@ -211,19 +221,24 @@ class TerminalClient {
           : null;
       if (Path != null && (Path.isEmpty || Path.length > 1024))
         throw const MobileIssue('项目目录过长或为空。');
-      await Wire.Send(Path == null ? WireKind.OpenTerminal : WireKind.OpenProjectTerminal, [
-        ...Grid.buffer.asUint8List(),
-        if (Resume != null) ...base64.decode(Resume.Token),
-        if (Resume != null && (ReadOnlySpectator || TakeoverWriter))
-          ReadOnlySpectator ? 1 : 2,
-        if (Path != null) ...Path,
-      ]);
+      await Wire.Send(
+        Path == null ? WireKind.OpenTerminal : WireKind.OpenProjectTerminal,
+        [
+          ...Grid.buffer.asUint8List(),
+          if (Resume != null) ...base64.decode(Resume.Token),
+          if (Resume != null && (ReadOnlySpectator || TakeoverWriter))
+            ReadOnlySpectator ? 1 : 2,
+          if (Path != null) ...Path,
+        ],
+      );
       var Reply = await Wire.Read();
       if (Reply.Kind == WireKind.Pending && Reply.Body.isEmpty) {
         Status('请在主机上批准普通用户终端访问。');
         Reply = await Wire.Read(const Duration(seconds: 90));
       }
-      if (Reply.Kind != WireKind.TerminalReady || Reply.Body.length < 44 || Reply.Body.length > 140)
+      if (Reply.Kind != WireKind.TerminalReady ||
+          Reply.Body.length < 44 ||
+          Reply.Body.length > 140)
         throw const MobileIssue('主机未提供这个终端。');
       final ReplayUntil = ByteData.sublistView(Reply.Body).getUint64(36);
       final Bookmark = TerminalBookmark(
@@ -245,16 +260,27 @@ class TerminalClient {
             throw const MobileIssue('终端结束尚未确认。');
           return true;
         }
-        final Count = _Input.length.clamp(0, 4096);
-        final Header = ByteData(12)
+        final Count = _PendingBytes.clamp(0, 4096);
+        final Width = Columns, Height = Rows;
+        final Batch = Uint8List(12 + Count);
+        ByteData.sublistView(Batch)
           ..setUint64(0, Offset)
-          ..setUint16(8, Columns)
-          ..setUint16(10, Rows);
-        final Batch = [...Header.buffer.asUint8List(), ..._Input.take(Count)];
-        _Input.removeRange(0, Count);
+          ..setUint16(8, Width)
+          ..setUint16(10, Height);
+        for (var Pos = 12; Pos < Batch.length;) {
+          final Chunk = _Input.removeFirst();
+          final Take = Chunk.length.clamp(0, Batch.length - Pos);
+          Batch.setRange(Pos, Pos + Take, Chunk);
+          if (Take < Chunk.length)
+            _Input.addFirst(Uint8List.sublistView(Chunk, Take));
+          Pos += Take;
+        }
+        _PendingBytes -= Count;
         await Wire.Send(WireKind.TerminalPoll, Batch);
         final Frame = await Wire.Read();
-        if (Frame.Kind != WireKind.TerminalOutput || Frame.Body.length < 9 || Frame.Body[8] > 1) {
+        if (Frame.Kind != WireKind.TerminalOutput ||
+            Frame.Body.length < 9 ||
+            Frame.Body[8] > 1) {
           throw const MobileIssue('终端输出格式不兼容。');
         }
         final Start = ByteData.sublistView(Frame.Body).getUint64(0);
@@ -262,9 +288,17 @@ class TerminalClient {
         final Bytes = Uint8List.sublistView(Frame.Body, 9);
         if (!_Closed && (Bytes.isNotEmpty || Start != Offset))
           await Output(Bytes, Start != Offset);
-        Offset = Start + Bytes.length;
         if (Frame.Body[8] == 1) return true;
-        if (!_Closed && !_End && _Input.isEmpty && Bytes.length < 32768) {
+        final Progress = Start != Offset || Bytes.isNotEmpty;
+        Offset = Start + Bytes.length;
+        // 重放仍有进展时连续拉取。空轮询保持原退避，读取期间的尺寸变化立即提交。
+        if (!_Closed &&
+            !_End &&
+            _Input.isEmpty &&
+            Width == Columns &&
+            Height == Rows &&
+            (Ready || !Progress) &&
+            Bytes.length < 32768) {
           final Wake = _Wake = Completer<void>();
           await Wake.future.timeout(
             const Duration(milliseconds: 40),

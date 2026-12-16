@@ -1,4 +1,5 @@
 #include "HdrCaptureState.hpp"
+#include "CaptureTiming.hpp"
 
 #ifdef _WIN32
 #include <algorithm>
@@ -26,14 +27,11 @@ namespace lr::media
     WgcCapture::CaptureState::CaptureState(GstElement* App, GstElement* Pipeline,
         std::uintptr_t Monitor, std::optional<std::int64_t> Adapter, VideoConfig Quality,
         std::optional<float> HdrWhiteNits)
-        : Source(GST_APP_SRC(gst_object_ref(App)), detail::UnrefGstObject<GstAppSrc>),
+        : Source(GST_APP_SRC(gst_object_ref(App))),
           Config(Quality),
           SourceHdr(HdrWhiteNits.has_value()),
-          Device(Adapter
-                  ? gst_d3d11_device_new_for_adapter_luid(*Adapter, D3D11_CREATE_DEVICE_BGRA_SUPPORT)
-                  : gst_d3d11_device_new(0, D3D11_CREATE_DEVICE_BGRA_SUPPORT),
-              detail::UnrefGstObject<GstD3D11Device>),
-          Buffers(nullptr, detail::UnrefGstObject<GstBufferPool>)
+          Device(Adapter ? gst_d3d11_device_new_for_adapter_luid(*Adapter, D3D11_CREATE_DEVICE_BGRA_SUPPORT)
+                         : gst_d3d11_device_new(0, D3D11_CREATE_DEVICE_BGRA_SUPPORT))
     {
         auto* Native = gst_d3d11_device_get_device_handle(Device.get());
         Context = gst_d3d11_device_get_device_context_handle(Device.get());
@@ -97,28 +95,28 @@ namespace lr::media
     {
         StopDxgiThread();
         StopPacer();
-        detail::CloseRuntimeObject(Session);
-        detail::CloseRuntimeObject(Pool);
-        Session.Reset();
-        Pool.Reset();
-        DxgiDupl.Reset();
-        CanvasTex.Reset();
-        MoveScratch.Reset();
-        for (auto& Tex : SharedSrcRing)
+        CloseWgc();
+    }
+
+    void WgcCapture::CaptureState::CloseWgc()
+    {
+        decltype(Pool) OldPool;
+        decltype(Session) OldSession;
+        EventRegistrationToken Token;
         {
-            Tex.Reset();
+            std::scoped_lock Guard(Mutex);
+            OldPool = std::move(Pool);
+            OldSession = std::move(Session);
+            Token = Arrived;
+            ClearPendingWgc();
+            LastFrame.reset();
+            Next = {};
         }
-        for (auto& Tex : SharedDstRing)
-        {
-            Tex.Reset();
-        }
-        CapCtx4.Reset();
-        NvencCtx4.Reset();
-        CapFence.Reset();
-        NvencFence.Reset();
-        StagingSrcTex.Reset();
-        DxgiCapCtx.Reset();
-        DxgiCapDev.Reset();
+        // 旧回调可在此期间取得 Mutex，看到帧池已切换后直接退出。
+        if (OldPool)
+            OldPool->remove_FrameArrived(Token);
+        detail::CloseRuntimeObject(OldSession);
+        detail::CloseRuntimeObject(OldPool);
     }
 
     auto WgcCapture::CaptureState::InitWgcForMonitor(HMONITOR Handle)
@@ -170,109 +168,97 @@ namespace lr::media
     auto WgcCapture::CaptureState::Receive(IDirect3D11CaptureFramePool* Frames)
         -> void
     {
-        GstBuffer* ToPush = nullptr;
+        std::unique_lock Guard(Mutex);
+        if (Stopped || Frames != Pool.Get())
+            return;
+        ComPtr<IDirect3D11CaptureFrame> Frame;
+        detail::RequireHresult(Frames->TryGetNextFrame(Frame.GetAddressOf()));
+        if (!Frame)
+            return;
+        // 帧池有三个槽。丢弃被替换的旧帧，最多只留下最新的一帧等待截止时间。
+        const bool Waiting = PendingWgc != nullptr;
+        ClearPendingWgc();
+        for (;;)
         {
-            std::scoped_lock Guard(Mutex);
-            if (Stopped)
+            ComPtr<IDirect3D11CaptureFrame> Newer;
+            if (FAILED(Frames->TryGetNextFrame(Newer.GetAddressOf())) || !Newer)
+                break;
+            detail::CloseRuntimeObject(Frame);
+            Frame = std::move(Newer);
+        }
+        PendingWgc = std::move(Frame);
+        if (CanDeferWgc && Clock::now() < WgcDeadline())
+        {
+            if (!Waiting)
+                PacerWake.notify_all();
+            return;
+        }
+        auto* Output = TakeWgcFrameLocked();
+        PushBufferSerialized(Output, std::move(Guard));
+    }
+
+    void WgcCapture::CaptureState::ClearPendingWgc()
+    {
+        detail::CloseRuntimeObject(PendingWgc);
+        PendingWgc.Reset();
+    }
+
+    auto WgcCapture::CaptureState::WgcDeadline() const noexcept -> Clock::time_point
+    {
+        return detail::WgcDue(Next, Config.Fps, ThrottleFps.load());
+    }
+
+    auto WgcCapture::CaptureState::TakeWgcFrameLocked() -> GstBuffer*
+    {
+        auto Frame = std::move(PendingWgc);
+        struct FrameRelease
+        {
+            const ComPtr<IDirect3D11CaptureFrame>& Frame;
+
+            ~FrameRelease()
             {
-                return;
-            }
-            ComPtr<IDirect3D11CaptureFrame> Frame;
-            detail::RequireHresult(Frames->TryGetNextFrame(Frame.GetAddressOf()));
-            if (!Frame)
-            {
-                return;
-            }
-            // 清空 WGC 缓冲池中积压的旧帧，始终只采集合成器最新一帧，彻底消除 2~3 帧排队延迟。
-            for (;;)
-            {
-                ComPtr<IDirect3D11CaptureFrame> Newer;
-                if (FAILED(Frames->TryGetNextFrame(Newer.GetAddressOf())) || !Newer)
-                {
-                    break;
-                }
                 detail::CloseRuntimeObject(Frame);
-                Frame = std::move(Newer);
             }
+        } Release{Frame};
 
-            struct FrameRelease
-            {
-                const ComPtr<IDirect3D11CaptureFrame>& Frame;
-
-                ~FrameRelease()
-                {
-                    detail::CloseRuntimeObject(Frame);
-                }
-            } Release{Frame};
-
-            const auto Now = Clock::now();
-            const auto Period = std::chrono::nanoseconds(1000000000 / Config.Fps);
-            // 仅在目标帧率低于 120Hz 时做限帧，并留出 1/3 帧周期容差防止 DWM 正常 ±2ms 调度抖动误杀真实运动帧。
-            if (Config.Fps < 120 && Next > Now + Period / 3)
-            {
-                return;
-            }
-            ABI::Windows::Graphics::SizeInt32 Size{};
-            detail::RequireHresult(Frame->get_ContentSize(&Size));
-            if (Size.Width != Dimensions.Width || Size.Height != Dimensions.Height)
-            {
-                throw std::runtime_error("WGC display mode changed");
-            }
-            ComPtr<IDirect3DSurface> Surface;
-            detail::RequireHresult(Frame->get_Surface(Surface.GetAddressOf()));
-            ComPtr<IDirect3DDxgiInterfaceAccess> Access;
-            detail::RequireHresult(Surface.As(&Access));
-            ComPtr<ID3D11Texture2D> Texture;
-            detail::RequireHresult(Access->GetInterface(IID_PPV_ARGS(Texture.GetAddressOf())));
-            GstBufferPoolAcquireParams Params{};
-            Params.flags = GST_BUFFER_POOL_ACQUIRE_FLAG_DONTWAIT;
-            GstBuffer* Raw = nullptr;
-            if (gst_buffer_pool_acquire_buffer(Buffers.get(), &Raw, &Params) != GST_FLOW_OK)
-            {
-                return;
-            }
-            Next = SourceHdr ? std::max(Now, Next + Period)
-                             : (Next < Now - Period ? Now : Next) + Period;
-            std::unique_ptr<GstBuffer, decltype(&gst_buffer_unref)> Output(Raw, gst_buffer_unref);
-            auto* Memory = gst_buffer_peek_memory(Output.get(), 0);
-            if (SourceHdr)
-            {
-                auto* Target =
-                    gst_d3d11_memory_get_render_target_view(GST_D3D11_MEMORY_CAST(Memory), 0);
-                if (!Target)
-                {
-                    throw std::runtime_error("HDR render target unavailable");
-                }
-                Draw(Texture.Get(), Target);
-            }
-            else
-            {
-                GstMapInfo Map{};
-                if (!gst_memory_map(Memory, &Map,
-                        static_cast<GstMapFlags>(GST_MAP_WRITE | GST_MAP_D3D11)))
-                {
-                    throw std::runtime_error("WGC copy target unavailable");
-                }
-                {
-                    detail::D3d11DeviceLock Lock(Device.get());
-                    Context->CopySubresourceRegion(reinterpret_cast<ID3D11Texture2D*>(Map.data),
-                        gst_d3d11_memory_get_subresource_index(GST_D3D11_MEMORY_CAST(Memory)),
-                        0, 0, 0, Texture.Get(), 0, nullptr);
-                }
-                gst_memory_unmap(Memory, &Map);
-            }
-            GST_BUFFER_DURATION(Output.get()) = static_cast<GstClockTime>(Period.count());
-            if (!SourceHdr)
-            {
-                LastFrame.reset(gst_buffer_ref(Output.get()));
-            }
-            LastPush = Now;
-            ToPush = Output.release();
-        }
-        if (ToPush)
+        const auto Now = Clock::now();
+        const auto Period = detail::CapturePeriod(Config.Fps, ThrottleFps.load());
+        ABI::Windows::Graphics::SizeInt32 Size{};
+        detail::RequireHresult(Frame->get_ContentSize(&Size));
+        if (Size.Width != Dimensions.Width || Size.Height != Dimensions.Height)
         {
-            PushBufferSerialized(ToPush);
+            throw std::runtime_error("WGC display mode changed");
         }
+        ComPtr<IDirect3DSurface> Surface;
+        detail::RequireHresult(Frame->get_Surface(Surface.GetAddressOf()));
+        ComPtr<IDirect3DDxgiInterfaceAccess> Access;
+        detail::RequireHresult(Surface.As(&Access));
+        ComPtr<ID3D11Texture2D> Texture;
+        detail::RequireHresult(Access->GetInterface(IID_PPV_ARGS(Texture.GetAddressOf())));
+        auto Output = AcquireBuffer();
+        if (!Output)
+            return nullptr;
+        auto* Memory = gst_buffer_peek_memory(Output.get(), 0);
+        if (SourceHdr)
+        {
+            auto* Target =
+                gst_d3d11_memory_get_render_target_view(GST_D3D11_MEMORY_CAST(Memory), 0);
+            if (!Target)
+            {
+                throw std::runtime_error("HDR render target unavailable");
+            }
+            Draw(Texture.Get(), Target);
+        }
+        else if (!detail::WriteTexture(Memory, [&](ID3D11Texture2D* Target, UINT Index) noexcept
+            {
+                Context->CopySubresourceRegion(Target, Index, 0, 0, 0, Texture.Get(), 0, nullptr);
+            }))
+        {
+            throw std::runtime_error("WGC copy target unavailable");
+        }
+        Next = SourceHdr ? std::max(Now, Next + Period)
+                         : (Next < Now - Period ? Now : Next) + Period;
+        return FinishCapture(std::move(Output), Now);
     }
 
     auto WgcCapture::CaptureState::TakeReplayFrameLocked()
@@ -300,50 +286,71 @@ namespace lr::media
     auto WgcCapture::CaptureState::StartPacer()
         -> void
     {
-        if (SourceHdr)
-        {
-            return;
-        }
         Pacer = std::jthread(
             [this](std::stop_token Stop)
             {
-                // DXGI 静止桌面仅需 2Hz (500ms) 低频保活，彻底消除 50ms 重复帧与用户点击/拖动首帧的编码器队头碰撞
-                const auto BaseIdleStep = std::chrono::milliseconds(
-                    UsesDxgi ? 500u : std::max(16u, 1000u / std::clamp(Config.Fps, 30u, 120u)));
+                // WinRT 帧是 agile 对象。若本线程无法初始化运行时，保持在回调线程立即处理。
+                std::optional<Microsoft::WRL::Wrappers::RoInitializeWrapper> Apartment;
+                if (!UsesDxgi)
+                {
+                    const HRESULT Result = Apartment.emplace(RO_INIT_MULTITHREADED);
+                    std::scoped_lock Guard(Mutex);
+                    CanDeferWgc = SUCCEEDED(Result);
+                }
+                // 锁内读取动态帧率。DXGI 静止桌面每 500ms 保活一次。
+                const auto IdlePeriod = [this]
+                {
+                    const auto Base = UsesDxgi ? 500u :
+                        std::max(16u, 1000u / std::clamp(Config.Fps, 30u, 120u));
+                    const auto Throttle = ThrottleFps.load();
+                    return std::chrono::milliseconds(
+                        Throttle > 0 && Throttle < 60 ? std::max(Base, 1000u / Throttle) : Base);
+                };
                 while (!Stop.stop_requested() && !Stopped)
                 {
-                    const unsigned Throttle = ThrottleFps.load(std::memory_order_acquire);
-                    const auto IdleStep = (Throttle > 0 && Throttle < 60)
-                        ? std::max(BaseIdleStep, std::chrono::milliseconds(1000u / std::max(1u, Throttle)))
-                        : BaseIdleStep;
-                    GstBuffer* Replay = nullptr;
+                    std::unique_lock Lock(Mutex);
+                    const auto Ready = [this] { return Stopped || PendingWgc != nullptr; };
+                    if (!PendingWgc)
                     {
-                        std::unique_lock Lock(Mutex);
-                        PacerWake.wait_for(Lock, Stop, IdleStep, [this] { return Stopped.load(); });
-                        if (Stop.stop_requested() || Stopped)
+                        if (SourceHdr)
+                            PacerWake.wait(Lock, Stop, Ready);
+                        else
+                            PacerWake.wait_for(Lock, Stop, IdlePeriod(), Ready);
+                    }
+                    if (Stop.stop_requested() || Stopped)
+                        break;
+                    GstBuffer* Output = nullptr;
+                    if (PendingWgc)
+                    {
+                        const auto Due = WgcDeadline();
+                        if (Clock::now() < Due)
                         {
+                            PacerWake.wait_until(Lock, Stop, Due, [this, Due]
+                                { return Stopped || !PendingWgc || WgcDeadline() != Due; });
+                            continue;
+                        }
+                        try
+                        {
+                            Output = TakeWgcFrameLocked();
+                        }
+                        catch (...)
+                        {
+                            Lock.unlock();
+                            gst_app_src_end_of_stream(Source.get());
                             break;
                         }
-                        const unsigned CurThrottle = ThrottleFps.load(std::memory_order_acquire);
-                        const auto CurStep = (CurThrottle > 0 && CurThrottle < 60)
-                            ? std::max(BaseIdleStep,
-                                  std::chrono::milliseconds(1000u / std::max(1u, CurThrottle)))
-                            : BaseIdleStep;
-                        if (LastFrame && Clock::now() - LastPush >= CurStep &&
-                            gst_app_src_get_current_level_buffers(Source.get()) == 0)
-                        {
-                            Replay = TakeReplayFrameLocked();
-                        }
                     }
-                    if (Replay)
+                    else if (LastFrame && Clock::now() - LastPush >= IdlePeriod() &&
+                        gst_app_src_get_current_level_buffers(Source.get()) == 0)
                     {
-                        PushBufferSerialized(Replay);
+                        Output = TakeReplayFrameLocked();
                     }
+                    PushBufferSerialized(Output, std::move(Lock));
                 }
             });
     }
 
-    auto WgcCapture::CaptureState::PushBufferSerialized(GstBuffer* Buf)
+    auto WgcCapture::CaptureState::PushBufferSerialized(GstBuffer* Buf, std::unique_lock<std::mutex> CaptureLock)
         -> void
     {
         if (!Buf)
@@ -351,6 +358,9 @@ namespace lr::media
             return;
         }
         std::scoped_lock PushGuard(PushMutex);
+        // 与更新 caps 保持相同锁顺序。释放采集锁后再进入 appsrc。
+        if (CaptureLock.owns_lock())
+            CaptureLock.unlock();
         if (Stopped.load(std::memory_order_acquire))
         {
             gst_buffer_unref(Buf);
@@ -408,11 +418,14 @@ namespace lr::media
     void WgcCapture::Start()
     {
         if (State->UsesDxgi)
-        {
             State->StartDxgiThread();
-            State->StartPacer();
-            return;
-        }
+        else
+            StartWgc();
+        State->StartPacer();
+    }
+
+    void WgcCapture::StartWgc()
+    {
         auto Handler = Microsoft::WRL::Make<CaptureState::Handler>(std::weak_ptr<CaptureState>(State));
         if (!Handler)
         {
@@ -420,7 +433,6 @@ namespace lr::media
         }
         detail::RequireHresult(State->Pool->add_FrameArrived(Handler.Get(), &State->Arrived));
         detail::RequireHresult(State->Session->StartCapture());
-        State->StartPacer();
     }
 
     void WgcCapture::Stop()
@@ -441,16 +453,8 @@ namespace lr::media
         State->SwitchCv.notify_all();
         State->StopDxgiThread();
         State->StopPacer();
-        if (State->Pool)
-        {
-            State->Pool->remove_FrameArrived(State->Arrived);
-        }
-        detail::CloseRuntimeObject(State->Session);
-        detail::CloseRuntimeObject(State->Pool);
-        // Wait for any work already submitted by the frame callback before resetting the media pipeline.
-        std::scoped_lock Guard(State->Mutex);
+        State->CloseWgc();
         State->DxgiDupl.Reset();
-        State->LastFrame.reset();
     }
 
     bool WgcCapture::SwitchMonitor(std::uintptr_t Monitor, unsigned Width, unsigned Height)
@@ -466,6 +470,7 @@ namespace lr::media
             State->SwitchSucceeded = false;
             State->PendingMonitor.store(Monitor, std::memory_order_release);
             State->ReplayRequested.store(true, std::memory_order_release);
+            State->PacerWake.notify_all();
             const bool SwitchCompleted = State->SwitchCv.wait_for(Lock, std::chrono::milliseconds(250),
                 [this] { return State->SwitchDone || State->Stopped.load(); });
             return SwitchCompleted && State->SwitchSucceeded;
@@ -476,16 +481,10 @@ namespace lr::media
         }
         try
         {
+            State->CloseWgc();
             std::scoped_lock Guard(State->Mutex);
-            if (State->Pool)
-            {
-                State->Pool->remove_FrameArrived(State->Arrived);
-            }
-            detail::CloseRuntimeObject(State->Session);
-            detail::CloseRuntimeObject(State->Pool);
-            State->Session.Reset();
-            State->Pool.Reset();
-            State->LastFrame.reset();
+            if (State->Stopped)
+                return false;
             State->CurrentMonitor = reinterpret_cast<HMONITOR>(Monitor);
             if (Width >= 64 && Height >= 64)
             {
@@ -494,14 +493,7 @@ namespace lr::media
             }
             State->InitWgcForMonitor(State->CurrentMonitor);
             State->RebuildPoolAndCaps(nullptr);
-            auto Handler =
-                Microsoft::WRL::Make<CaptureState::Handler>(std::weak_ptr<CaptureState>(State));
-            if (!Handler)
-            {
-                return false;
-            }
-            detail::RequireHresult(State->Pool->add_FrameArrived(Handler.Get(), &State->Arrived));
-            detail::RequireHresult(State->Session->StartCapture());
+            StartWgc();
             return true;
         }
         catch (...)
@@ -522,34 +514,32 @@ namespace lr::media
         {
             return true;
         }
+        std::scoped_lock Guard(State->Mutex);
         ComPtr<IGraphicsCaptureSession2> Cursor;
         if (State->Stopped || !State->Session || FAILED(State->Session.As(&Cursor)) ||
             FAILED(Cursor->put_IsCursorCaptureEnabled(Visible)))
         {
             return false;
         }
-        std::scoped_lock Guard(State->Mutex);
+        State->ClearPendingWgc();
         State->LastFrame.reset();
         return true;
     }
 
     void WgcCapture::ReplayLastFrame()
     {
-        if (State->UsesDxgi)
+        std::unique_lock Guard(State->Mutex);
+        if (State->UsesDxgi || State->PendingWgc)
         {
-            // DXGI 模式下由单线程 DxgiThread 统一推帧（2ms 唤醒），杜绝跨线程乱序抢跑与切屏旧 caps 竞态
-            State->ReplayRequested.store(true, std::memory_order_release);
+            if (State->UsesDxgi)
+                State->ReplayRequested.store(true, std::memory_order_release);
+            else
+                State->Next = {};
+            State->PacerWake.notify_all();
             return;
         }
-        GstBuffer* Replay = nullptr;
-        {
-            std::scoped_lock Guard(State->Mutex);
-            Replay = State->TakeReplayFrameLocked();
-        }
-        if (Replay)
-        {
-            State->PushBufferSerialized(Replay);
-        }
+        auto* Replay = State->TakeReplayFrameLocked();
+        State->PushBufferSerialized(Replay, std::move(Guard));
     }
 
     void WgcCapture::SetThrottleFps(unsigned Fps)
@@ -558,14 +548,20 @@ namespace lr::media
         {
             return;
         }
-        const unsigned Prev = State->ThrottleFps.exchange(Fps, std::memory_order_acq_rel);
+        if (State->ThrottleFps.load(std::memory_order_acquire) == Fps)
+            return;
+        unsigned Prev;
+        {
+            std::scoped_lock Guard(State->Mutex);
+            Prev = State->ThrottleFps.exchange(Fps, std::memory_order_acq_rel);
+            if (Prev == Fps)
+                return;
+            State->Next = {};
+        }
+        State->PacerWake.notify_all();
         // 从后台低帧率切回前台满帧率（0 或 >=60）时立即唤醒并复位帧节奏，零等待首帧出画
         if ((Fps == 0 || Fps >= 60) && Prev != 0 && Prev < 60)
         {
-            {
-                std::scoped_lock Guard(State->Mutex);
-                State->Next = {};
-            }
             ReplayLastFrame();
         }
     }
@@ -589,29 +585,27 @@ namespace lr::media
 
     void WgcCapture::UpdateFormat(unsigned Fps, bool SizeChanged)
     {
-        GstBuffer* Replay = nullptr;
+        std::unique_lock Guard(State->Mutex);
+        if (Fps != State->Config.Fps)
         {
-            std::scoped_lock Guard(State->Mutex);
-            if (Fps != State->Config.Fps)
-            {
-                State->Config.Fps = Fps;
-                State->Layout.fps_n = static_cast<gint>(Fps);
-                State->Next = {};
-                auto Caps = State->CaptureCaps();
-                {
-                    std::scoped_lock PushGuard(State->PushMutex);
-                    gst_app_src_set_caps(State->Source.get(), Caps.get());
-                }
-            }
-            // Feed the new converter caps once even if a static desktop produces no capture callback.
-            if (SizeChanged)
-            {
-                Replay = State->TakeReplayFrameLocked();
-            }
+            State->Config.Fps = Fps;
+            State->Layout.fps_n = static_cast<gint>(Fps);
+            State->Next = {};
+            State->PacerWake.notify_all();
+            auto Caps = State->CaptureCaps();
+            std::scoped_lock PushGuard(State->PushMutex);
+            gst_app_src_set_caps(State->Source.get(), Caps.get());
         }
-        if (Replay)
+        if (SizeChanged)
         {
-            State->PushBufferSerialized(Replay);
+            if (State->PendingWgc)
+            {
+                State->Next = {};
+                State->PacerWake.notify_all();
+                return;
+            }
+            auto* Replay = State->TakeReplayFrameLocked();
+            State->PushBufferSerialized(Replay, std::move(Guard));
         }
     }
 } // namespace lr::media

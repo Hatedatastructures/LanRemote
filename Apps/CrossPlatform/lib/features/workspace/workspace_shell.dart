@@ -57,7 +57,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   @override
   late int _Page = widget.ReceiverOnly ? 1 : 0;
   late final Set<int> _VisitedWindowsPages = <int>{widget.ReceiverOnly ? 1 : 0};
-  String? _WindowsDeviceId;
+  Object? _WindowsDeviceId;
   bool _BrowseWindowsDevices = false;
   int _PanelRevision = 0;
   String? _LastPanel;
@@ -137,7 +137,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   void _ShowWindowsDevice(RemoteDevice Device) {
     _Search.clear();
     setState(() {
-      _WindowsDeviceId = Device.Id;
+      _WindowsDeviceId = _Model.View?.DirectoryKey(Device) ?? Device.Id;
       _BrowseWindowsDevices = false;
       _Page = 0;
     });
@@ -648,9 +648,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           if (defaultTargetPlatform == TargetPlatform.windows) {
             final View = _Model.View;
             final Desktops = View?.DesktopDevices ?? const <RemoteDevice>[];
-            final OnlineCount = Desktops.where(
-              (D) => D.Nearby || D.AccountOnline,
-            ).length;
             // 对方访问本机时，即使会话操作随页面滚出视口，也要保留提醒。
             final ActiveSessionLabel =
                 View != null && View.Ready && View.Hosting
@@ -682,17 +679,18 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                               : _OpenDisplays,
                         ),
                   Accepting: View?.Accepting == true,
-                  OnlineCount: OnlineCount,
+                  OnlineCount: View?.OnlineDesktops ?? 0,
                   ActiveSessionLabel: ActiveSessionLabel,
                   HasSelectedDeviceEntry: _Page == 0 && Desktops.isNotEmpty,
                   DeviceEntries: widget.ReceiverOnly || Desktops.isEmpty
                       ? null
                       : WindowsDeviceEntries(
-                          Devices: Desktops,
+                          View: View!,
                           Search: _Search,
                           FocusValue: _SearchFocus,
                           SelectedId: _Page == 0 && !_BrowseWindowsDevices
-                              ? _WindowsDeviceId ?? Desktops.firstOrNull?.Id
+                              ? _WindowsDeviceId ??
+                                    View.DirectoryKey(Desktops.first)
                               : null,
                           ShowAll: _Page == 0 && _BrowseWindowsDevices,
                           Select: _ShowWindowsDevice,

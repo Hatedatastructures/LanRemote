@@ -97,7 +97,7 @@ func (C *LimitedPacket) Close() error {
 
 type Allocations struct {
 	C          *Config
-	Mu         sync.Mutex
+	Mu         sync.RWMutex
 	Total      int
 	Used       map[string]int
 	LanSockets map[uint16]*LanRelayPacket
@@ -111,7 +111,7 @@ type LanRelayPacket struct {
 }
 
 // The TURN permission callback sees only an IP. Check ports on the allocated socket.
-// The caller holds Mu so a closed relay port cannot be reused during a send.
+// Readers keep a shared lock through the send. Port removal and reuse take the exclusive lock.
 func (A *Allocations) PermitRelayEndpoint(Addr net.Addr) bool {
 	Udp, Ok := Addr.(*net.UDPAddr)
 	if !Ok || Udp.Port < 1 || Udp.Port > 65535 {
@@ -131,9 +131,9 @@ func (P *LanRelayPacket) ReadFrom(B []byte) (int, net.Addr, error) {
 		if Err != nil {
 			return N, Addr, Err
 		}
-		P.Owner.Mu.Lock()
+		P.Owner.Mu.RLock()
 		Allowed := P.Owner.PermitRelayEndpoint(Addr)
-		P.Owner.Mu.Unlock()
+		P.Owner.Mu.RUnlock()
 		if Allowed {
 			return N, Addr, nil
 		}
@@ -141,8 +141,8 @@ func (P *LanRelayPacket) ReadFrom(B []byte) (int, net.Addr, error) {
 }
 
 func (P *LanRelayPacket) WriteTo(B []byte, Addr net.Addr) (int, error) {
-	P.Owner.Mu.Lock()
-	defer P.Owner.Mu.Unlock()
+	P.Owner.Mu.RLock()
+	defer P.Owner.Mu.RUnlock()
 	if !P.Owner.PermitRelayEndpoint(Addr) {
 		return len(B), nil
 	}
@@ -162,8 +162,8 @@ func (A *Allocations) Validate() error { return nil }
 
 func (A *Allocations) Quota(Name, _ string, _ net.Addr) bool {
 	Id, _, Ok := A.C.Credential(Name)
-	A.Mu.Lock()
-	defer A.Mu.Unlock()
+	A.Mu.RLock()
+	defer A.Mu.RUnlock()
 	return Ok && A.Total < A.C.Connections && A.Used[Id] < A.C.PerDevice
 }
 

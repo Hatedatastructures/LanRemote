@@ -20,7 +20,7 @@ namespace lr::windows
     {
         if (Options.ManagedReceiver)
         {
-            return UnattendedAccessEnabled_;
+            return UnattendedAccessEnabled_ && PeerInfo.Direct;
         }
         if (Options.RequireLocalConsent)
         {
@@ -269,7 +269,7 @@ namespace lr::windows
                     HostSetup.DirectLanKey = *DirectKey;
                 }
                 Endpoint = co_await StartDisplayCapture(
-                    std::move(HostSetup), Current, Screen.IsVirtual, Plan.GatherEarly);
+                    std::move(HostSetup), Current, Screen.IsVirtual, Plan.GatherEarly());
                 const auto Backend = Endpoint->ReadStats().Backend;
                 Accepted AcceptedInfo{Capture.MaxWidth, Capture.MaxHeight, Capture.Fps,
                     Capture.Kbps, runtime::RandomDigest(), Backend, Plan.EncoderLimit,
@@ -302,7 +302,7 @@ namespace lr::windows
                     Extended ? MakeAdvancedAccepted(AcceptedInfo, Capture.Codec, Workspace)
                              : MakeAccepted(AcceptedInfo, Capture.Codec),
                     runtime::WireWait);
-                if (!Plan.GatherEarly)
+                if (!Plan.GatherEarly())
                 {
                     Endpoint->Offer();
                 }

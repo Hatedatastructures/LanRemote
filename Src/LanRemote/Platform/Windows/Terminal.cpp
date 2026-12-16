@@ -313,10 +313,10 @@ namespace lr::terminal
         }
     }
 
-    auto Terminal::Read(std::uint64_t Offset) const -> TerminalOutput
+    auto Terminal::Read(std::uint64_t Offset, std::uint8_t Prefix) const -> TerminalOutput
     {
         std::lock_guard Lock(State_->Mutex);
-        return State_->History.Read(Offset, State_->Eof);
+        return State_->History.Read(Offset, State_->Eof, Prefix);
     }
 
     auto Terminal::ProcessId() const -> std::uint32_t

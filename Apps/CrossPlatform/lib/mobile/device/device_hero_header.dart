@@ -6,7 +6,6 @@ class _DeviceHeroHeader extends StatelessWidget {
     required this.HeroSubtitle,
     required this.Status,
     required this.Online,
-    required this.Dark,
     required this.Thumbnail,
     required this.OnTapPreview,
   });
@@ -15,7 +14,6 @@ class _DeviceHeroHeader extends StatelessWidget {
   final String HeroSubtitle;
   final String Status;
   final bool Online;
-  final bool Dark;
   final Uint8List? Thumbnail;
   final VoidCallback? OnTapPreview;
 

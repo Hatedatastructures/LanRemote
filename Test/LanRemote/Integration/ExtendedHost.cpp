@@ -2,13 +2,19 @@
 #include "GameLibrary.hpp"
 #include "GamepadHost.hpp"
 #include "PreviewSnapshot.hpp"
+#include "Runtime/DeviceList.hpp"
+#include "Runtime/Helpers.hpp"
 #include "WakeOnLan.hpp"
+#include <LanRemote/PhoneControl/PhoneControl.hpp>
 #include <LanRemote/Terminal/TerminalHost.hpp>
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -22,11 +28,248 @@ namespace
         if (!Condition)
             throw std::runtime_error(Label);
     }
+
+    /** @brief f3f87b9。手机广播、账户、地址、别名及共享开关在工作区的组合。 */
+    auto CheckDeviceRows() -> void
+    {
+        const Digest Self{1}, Other{2};
+        const auto Local = IPv4{0x0a000001};
+        const std::array Interfaces{Interface{Local, 24, 1, "local"}};
+        const DevicePreferences Saved{{Other, {"alias", true, 31}}};
+        DesktopState State;
+        State.Account.LanTag.emplace();
+        for (unsigned Mask = 0; Mask < 1024; ++Mask)
+        {
+            const bool Phone = Mask & 1;
+            const bool HasId = Mask & 2;
+            const bool Matching = Mask & 4;
+            const bool IsSelf = Mask & 8;
+            const bool IsLocal = Mask & 16;
+            const bool Share = Mask & 32;
+            const bool Direct = Mask & 64;
+            const bool Ready = Mask & 128;
+            const bool HasPrefs = Mask & 256;
+            const bool Android = Mask & 512;
+            DiscoveredDevice Device;
+            Device.Name = "model";
+            Device.MarketName = "phone";
+            Device.System = Android ? "Android" : "Windows";
+            Device.Address = {IsLocal ? Local : IPv4{0x0a000002}, Phone ? phone::PhoneControlPort : ControlPort};
+            if (HasId)
+                Device.Fingerprint = IsSelf ? Self : Other;
+            if (Matching)
+                Device.AccountTag = State.Account.LanTag;
+            Device.TrustedLanDirect = Direct;
+            Device.LanShare = Share;
+            Device.PhoneReady = Ready;
+            const bool Identified = HasId && (Matching || Direct || (Phone && Share));
+            const bool Visible = !IsLocal && !(HasId && IsSelf) && (!Phone || Identified);
+            const auto Rows = runtime::DeviceRows(State, Self, {&Device, 1}, Interfaces,
+                HasPrefs ? Saved : DevicePreferences{});
+            Check(Rows.size() == (Visible ? 1u : 0u), "unexpected device visibility");
+            if (!Visible)
+                continue;
+            const auto& Row = Rows[0];
+            const bool Alias = Identified && HasPrefs;
+            Check(Row.PhoneHost == Phone && Row.PhoneReady == (Phone && Ready) &&
+                Row.LanShare == (Phone && Share) && Row.TrustedLanDirect == (Identified && Direct) &&
+                Row.Account == (HasId && Matching) && Row.AccountOnline == Row.Account && !Row.Trusted &&
+                Row.HasAlias == Alias && Row.Pinned == Alias && Row.LastConnected == (Alias ? 31 : 0) &&
+                Row.Id == (Identified ? Hex(Other) : Device.Address.Ip.Str()) &&
+                Row.Name == (Alias ? "alias" : Phone && Android ? "phone" : "model"),
+                "merged device lost its identity or capability");
+        }
+        const Digest Next{3};
+        const Address A{IPv4{0x0a000004}}, B{IPv4{0x0a000005}};
+        State.Peers = {{Other, "first", A}, {Next, "second", B}};
+        const std::array More{Peer{Next, "ignored", A, true}, Peer{Next, "still ignored", A, false}};
+        runtime::MergeReceiverPeers(State.Peers, More);
+        Check(State.Peers.size() == 2 && State.Peers[1].Address == B && !State.Peers[1].Direct,
+            "receiver overwrote a paired device address");
+        const std::array Devices{DiscoveredDevice{"old", "Linux", A, {}, {}},
+            DiscoveredDevice{"second", "Windows", A, Next, {}, true},
+            DiscoveredDevice{"second", "Windows", B, Next, {}}};
+        const auto Rows = runtime::DeviceRows(State, Self, Devices, {}, {});
+        Check(Rows.size() == 2 && Rows[0].Id == Hex(Other) && Rows[0].TrustedLanDirect &&
+            Rows[0].Address == A && Rows[1].Address == B && !Rows[1].TrustedLanDirect,
+            "first matching address or fingerprint changed");
+    }
+
+    auto CheckFormatConfirmation()
+        -> void
+    {
+        using namespace std::chrono_literals;
+        const VideoFormat Prior{1920, 1080, 60, 12000};
+        for (unsigned I = 0; I < 256; ++I)
+        {
+            const VideoFormat Reply{Prior.Width + (I & 1), Prior.Height + (I & 2),
+                Prior.Fps + (I & 4), Prior.Kbps + (I & 8)};
+            const auto Ack = (I & 16) ? std::optional<VideoFormat>{} : std::optional{Reply};
+            media::FrameSample Stats{};
+            Stats.Frames = 99 + ((I >> 5) & 1);
+            Stats.Width = Prior.Width - (I & 64);
+            Stats.Height = Prior.Height - (I & 128);
+            Check((Ack == Prior) == ((I & 31) == 0), "wrong format reply accepted");
+            Check(runtime::FreshVideoFrame(Stats, Prior, 99) == ((I & 224) == 32),
+                "old or mismatched frame accepted");
+        }
+        for (int Arrival = 0; Arrival <= 2400; ++Arrival)
+        {
+            auto Elapsed = 0ms;
+            while (Elapsed.count() < Arrival)
+            {
+                Elapsed += runtime::FormatCheckDelay(Elapsed);
+            }
+            const int Interval = Arrival <= 105 ? 5 : 35;
+            Check(Elapsed.count() == ((Arrival + Interval - 1) / Interval) * Interval,
+                "missed format confirmation interval");
+        }
+    }
+
+    auto CheckSourceLimits()
+        -> void
+    {
+        for (const int Width : {3840, 7679, 7680, 7681})
+        {
+            for (const int Height : {2160, 4319, 4320, 4321})
+            {
+                for (const unsigned Hz : {15u, 29u, 30u, 60u, 120u, 240u})
+                {
+                    for (unsigned Flags = 0; Flags < 4; ++Flags)
+                    {
+                        const DisplayInfo Screen{0, {0, 0, Width, Height}, Hz, (Flags & 1) != 0};
+                        const bool Native = Width == 7680 && Height == 4320 && Hz >= 30;
+                        std::optional<Rejection> Expected;
+                        if (!Native)
+                        {
+                            Expected = Rejection::Display;
+                        }
+                        else if (Flags == 2)
+                        {
+                            Expected = Rejection::Hdr;
+                        }
+                        for (auto Request : EightK)
+                        {
+                            Request.Color = Flags & 2 ? VideoColor::Hdr10 : VideoColor::Sdr;
+                            Check(runtime::CheckVideoSource(Request, Screen) == Expected,
+                                "incorrect 8K display preflight");
+                            const auto Fitted = runtime::FitVideoConfigToSource(Request, Width, Height, Hz);
+                            Check(Fitted.Fps == std::min(Hz, Request.Fps), "source FPS cap changed");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    auto CheckMediaProgress()
+        -> void
+    {
+        using namespace std::chrono_literals;
+        SessionInfo Info;
+        for (const auto Stage : {Phase::Disconnected, Phase::Authenticating, Phase::Confirmation,
+                 Phase::Negotiating, Phase::Streaming, Phase::Reconnecting})
+        {
+            Info.Phase = Stage;
+            for (const auto Codec : {VideoCodec::H264, VideoCodec::Av1, VideoCodec::Hevc})
+            {
+                for (unsigned Flags = 0; Flags < 4; ++Flags)
+                {
+                    Info.Requested.Codec = Codec;
+                    Info.Requested.Software = Flags & 1;
+                    Info.Requested.Chroma = (Flags & 2) ? VideoChroma::Yuv444 : VideoChroma::Yuv420;
+                    const bool Busy = Stage == Phase::Authenticating || Stage == Phase::Confirmation ||
+                        Stage == Phase::Negotiating || Stage == Phase::Reconnecting;
+                    Check(runtime::DeferHardwarePreload(Info) == (Busy && Codec == VideoCodec::H264 &&
+                        Flags == 1), "wrong background preparation policy");
+                }
+            }
+        }
+        runtime::HostCapturePlan Plan;
+        for (const bool Audio : {false, true})
+        {
+            Plan.ShareAudio = Audio;
+            for (const auto Rate : {0u, 1u, 500u, 12000u, MaxNetworkKbps})
+            {
+                Plan.Capture.NetworkKbps = Rate;
+                Check(Plan.GatherEarly() == (!Audio && Rate == 0), "offer preceded media parameters");
+            }
+        }
+
+        // 两个远端计数都在增长，两个本地计数都停滞，且未进入输入恢复，才开始累计。
+        const auto Origin = Clock::time_point{} + 10s;
+        for (unsigned Mask = 0; Mask < 64; ++Mask)
+        {
+            runtime::ViewerAttemptContext Attempt;
+            if (Mask & 1)
+            {
+                Attempt.PreviousRemote.emplace();
+            }
+            const std::array<std::uint64_t, 6> Remote{Mask & 2u, Mask & 4u};
+            media::Stats Local{};
+            Local.Frames = Mask & 8;
+            Local.RtpBytes = Mask & 16;
+            Attempt.Stamp = Origin;
+            Attempt.MissingRtpSince = Origin - 4s;
+            const bool Active = !(Mask & 32) && Attempt.SenderActive(Remote);
+            Check(Attempt.MediaStalled(Active, Local, Origin + 1s) == (Mask == 7), "spurious restart");
+            Check(Attempt.MissingRtpSince.has_value() == (Mask == 7), "recovery timer did not reset");
+        }
+
+        for (int Millis = 250; Millis <= 5000; ++Millis)
+        {
+            runtime::ViewerAttemptContext Attempt;
+            Attempt.Stamp = Origin;
+            const auto First = Origin + std::chrono::milliseconds(Millis);
+            Check(!Attempt.MediaStalled(true, {}, First), "one delayed sample forced a restart");
+            Attempt.Stamp = First;
+            Check(Attempt.MediaStalled(true, {}, First + 250ms) == (Millis >= 3750),
+                "four-second recovery threshold shifted");
+            Check(!Attempt.MediaStalled(false, {}, First + 500ms) && !Attempt.MissingRtpSince,
+                "static desktop kept an old timer");
+        }
+    }
 }
 
 auto main() -> int
 try
 {
+    CheckSourceLimits();
+    CheckDeviceRows();
+    std::cout << "1024 native workspace visibility combinations and address collisions passed\n";
+    CheckFormatConfirmation();
+    CheckMediaProgress();
+    // 0.6.28/29 画质分类允许中继和主控共用地址，普通对端路由仍排除自身。
+    for (unsigned I = 1; I < 255; ++I)
+    {
+        const Interface Nic{IPv4{0xc0a80100u + I}, 24, 7, "fixture"};
+        Check(!Nic.Allows(Nic.Address), "self must not become a peer route");
+        for (const auto Path : {MediaRoute::Lan, MediaRoute::Internet, MediaRoute::TurnUdp, MediaRoute::TurnTls})
+        {
+            for (unsigned Flags = 0; Flags < 4; ++Flags)
+            {
+                const bool ViaHub = (Flags & 1) != 0;
+                const bool Proxied = (Flags & 2) != 0;
+                for (const auto Address : {Nic.Address.Value, 0xc0a80101u, 0xc0a801feu,
+                         0xc0a80100u, 0xc0a801ffu, 0xc0a80201u, 0xc0000201u})
+                {
+                    const bool SameLink = Address > 0xc0a80100u && Address < 0xc0a801ffu;
+                    const bool Local = Path == MediaRoute::Lan ||
+                        (Path == MediaRoute::TurnUdp && Flags == 1 && SameLink);
+                    Check(runtime::LocalQualityPath(Path, ViaHub, Proxied, IPv4{Address}, Nic) == Local,
+                        "wrong local quality path");
+                }
+            }
+        }
+        QualityPolicy Fixed;
+        Fixed.AdaptBitrate = false;
+        const SourceCapabilities Source{640 + 4 * I, 360 + 2 * I, I};
+        const auto A = runtime::ResolveSourceQuality(Balanced, Fixed, Source, true, 144, 1000000);
+        const auto B = runtime::ResolveWindowQuality(Balanced, Fixed, Source, true, nullptr, {});
+        Check(A.MaxWidth == B.MaxWidth && A.MaxHeight == B.MaxHeight && A.Codec == B.Codec &&
+                A.Fps == B.Fps && A.Kbps == B.Kbps && B.Kbps == Balanced.Kbps, "ignored local limits");
+    }
+
     // O06: Wake-on-LAN MAC parsing & 102-byte Magic Packet
     const auto ParsedMac = ParseMacAddress("aa:bb:cc:dd:ee:ff");
     Check(ParsedMac.has_value(), "valid colon MAC parses");

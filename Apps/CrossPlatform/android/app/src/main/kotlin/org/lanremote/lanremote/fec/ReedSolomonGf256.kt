@@ -1,5 +1,21 @@
 package org.lanremote.lanremote.fec
 
+import java.util.concurrent.atomic.AtomicReference
+
+/** 计算线程拼装后交还一组分片。取走后由一个新槽独占，只读写本次分片的有效前缀。 */
+internal class FecBuffers {
+    private val Spare = AtomicReference<Array<ByteArray?>?>()
+
+    fun Take(): Array<ByteArray?>? = Spare.getAndSet(null)
+    fun Return(Slot: FecFrameSlot) = Spare.lazySet(Slot.shards)
+}
+
+/** 仅由接收线程持有。相距小于半圈时，在 32 位环上求差，首帧不受初值限制。 */
+internal class FecSequence {
+    var Last: Int? = null
+    fun Distance(Id: Int): Int = Last?.let { Id - it } ?: 1
+}
+
 /**
  * 单个 UDP 视频帧的 RS-FEC 分片接收槽位。
  */
@@ -13,20 +29,34 @@ internal class FecFrameSlot(
     val createdNs: Long,
     val sliceIdx: Int = 0,
     val sliceCount: Int = 1,
+    Buffers: FecBuffers? = null,
 ) {
+    private val Spare = Buffers?.Take()
     val shards = arrayOfNulls<ByteArray>(dataShards + parityShards)
+    var Absent = dataShards
+        private set
     var present = 0
+        private set
     var nackSent = false
     var completed = false
 
     fun missingDataCount(): Int = (dataShards - present).coerceAtLeast(0)
 
     fun insertShard(shardIdx: Int, packet: ByteArray, headerSize: Int): Boolean {
-        if (completed || shards[shardIdx] != null) return false
-        val copy = ByteArray(shardSize)
+        if (completed || shardIdx !in shards.indices || shards[shardIdx] != null ||
+            headerSize !in 0..(packet.size - shardSize)) return false
+        val copy = Spare?.getOrNull(shardIdx)?.takeIf { it.size >= shardSize } ?: ByteArray(shardSize)
         System.arraycopy(packet, headerSize, copy, 0, shardSize)
         shards[shardIdx] = copy
         present++
+        if (shardIdx < dataShards) Absent--
+        return true
+    }
+
+    fun Recover(): Boolean {
+        if (present < dataShards || !ReedSolomonGf256.reconstruct(dataShards, parityShards, shards, shardSize, Spare))
+            return false
+        Absent = 0
         return true
     }
 
@@ -69,120 +99,79 @@ internal object ReedSolomonGf256 {
         }
     }
 
-    private fun invertMatrix(matrix: IntArray, n: Int): Boolean {
-        val id = IntArray(n * n)
-        for (i in 0 until n) id[i * n + i] = 1
-        for (col in 0 until n) {
-            var pivot = col
-            while (pivot < n && matrix[pivot * n + col] == 0) pivot++
-            if (pivot == n) return false
-            if (pivot != col) {
-                for (k in 0 until n) {
-                    val tmpM = matrix[col * n + k]
-                    matrix[col * n + k] = matrix[pivot * n + k]
-                    matrix[pivot * n + k] = tmpM
-                    val tmpI = id[col * n + k]
-                    id[col * n + k] = id[pivot * n + k]
-                    id[pivot * n + k] = tmpI
-                }
-            }
-            val scale = inv[matrix[col * n + col]]
-            if (scale != 1) {
-                val sRow = mul[scale]
-                for (k in 0 until n) {
-                    matrix[col * n + k] = sRow[matrix[col * n + k]].toInt() and 0xFF
-                    id[col * n + k] = sRow[id[col * n + k]].toInt() and 0xFF
-                }
-            }
-            for (row in 0 until n) {
-                if (row == col) continue
-                val factor = matrix[row * n + col]
-                if (factor == 0) continue
-                val fRow = mul[factor]
-                for (k in 0 until n) {
-                    matrix[row * n + k] = matrix[row * n + k] xor (fRow[matrix[col * n + k]].toInt() and 0xFF)
-                    id[row * n + k] = id[row * n + k] xor (fRow[id[col * n + k]].toInt() and 0xFF)
-                }
-            }
-        }
-        System.arraycopy(id, 0, matrix, 0, n * n)
-        return true
-    }
+    private fun Product(A: Int, B: Int): Int = mul[A][B].toInt() and 255
 
+    /** 与 C++ 恢复端采用同一柯西插值公式，仅存储选中位置和权重。见 Docs/Invariants.md。 */
     fun reconstruct(
         dataShards: Int,
         parityShards: Int,
         shards: Array<ByteArray?>,
         shardLen: Int,
+        Spare: Array<ByteArray?>? = null,
     ): Boolean {
-        val total = dataShards + parityShards
-        val chosen = IntArray(dataShards)
-        var picked = 0
-        var missingData = false
-        for (i in 0 until total) {
-            if (shards[i] != null) {
-                if (picked < dataShards) chosen[picked++] = i
-            } else if (i < dataShards) {
-                missingData = true
+        if (dataShards !in 1..256 || parityShards !in 0..(256 - dataShards) ||
+            shards.size < dataShards + parityShards || shardLen < 0) return false
+        val Chosen = IntArray(dataShards)
+        val Missing = IntArray(minOf(dataShards, parityShards))
+        var Count = 0
+        var Loss = 0
+        for (I in 0 until dataShards + parityShards) {
+            val Part = shards[I]
+            if (Part != null) {
+                if (Part.size < shardLen) return false
+                Chosen[Count++] = I
+                if (Count == dataShards) break
+            } else if (I < dataShards) {
+                if (Loss == Missing.size) return false
+                Missing[Loss++] = I
             }
         }
-        if (!missingData) return true
-        if (picked < dataShards) return false
+        if (Count != dataShards || Loss == 0) return Count == dataShards
 
-        val sub = IntArray(dataShards * dataShards)
-        for (r in 0 until dataShards) {
-            val idx = chosen[r]
-            if (idx < dataShards) {
-                sub[r * dataShards + idx] = 1
-            } else {
-                val x = idx
-                for (c in 0 until dataShards) {
-                    sub[r * dataShards + c] = inv[x xor c]
-                }
+        fun Weight(Point: Int): Int {
+            var D = 1
+            var Q = 1
+            for (I in 0 until Loss) {
+                D = Product(D, maxOf(1, Point xor Missing[I]))
+                Q = Product(Q, maxOf(1, Point xor Chosen[Count - Loss + I]))
             }
+            return Product(D, inv[Q])
         }
-        if (!invertMatrix(sub, dataShards)) return false
 
-        for (d in 0 until dataShards) {
-            if (shards[d] != null) continue
-            val out = ByteArray(shardLen)
-            for (c in 0 until dataShards) {
-                val coeff = sub[d * dataShards + c]
-                if (coeff == 0) continue
-                val src = shards[chosen[c]] ?: return false
-                if (coeff == 1) {
-                    for (k in 0 until shardLen) {
-                        out[k] = (out[k].toInt() xor src[k].toInt()).toByte()
-                    }
-                } else {
-                    val mRow = mul[coeff]
-                    for (k in 0 until shardLen) {
-                        out[k] = (out[k].toInt() xor (mRow[src[k].toInt() and 0xFF].toInt() and 0xFF)).toByte()
-                    }
+        val Weights = IntArray(Count) { Weight(Chosen[it]) }
+        for (I in 0 until Loss) {
+            val Target = Missing[I]
+            val Scale = inv[Weight(Target)]
+            val Out = Spare?.getOrNull(Target)?.takeIf { it.size >= shardLen }
+                ?.apply { fill(0, 0, shardLen) } ?: ByteArray(shardLen)
+            for (J in 0 until Count) {
+                val Source = Chosen[J]
+                val Src = shards[Source]!!
+                val Row = mul[Product(Product(Scale, inv[Target xor Source]), Weights[J])]
+                for (B in 0 until shardLen) {
+                    Out[B] = (Out[B].toInt() xor Row[Src[B].toInt() and 255].toInt()).toByte()
                 }
             }
-            shards[d] = out
+            shards[Target] = Out
         }
         return true
     }
 
     /** 恢复缺失数据分片，返回是否可继续拼帧；通过 [onMissingDataShards] 上报原始丢失分片数。 */
     fun recoverSlot(slot: FecFrameSlot, onMissingDataShards: (Int) -> Unit): Boolean {
-        var missing = 0
-        for (i in 0 until slot.dataShards) {
-            if (slot.shards[i] == null) missing++
-        }
-        if (missing == 0) return true
-        onMissingDataShards(missing)
-        return slot.parityShards > 0 && reconstruct(slot.dataShards, slot.parityShards, slot.shards, slot.shardSize)
+        if (slot.Absent == 0) return true
+        onMissingDataShards(slot.Absent)
+        return slot.Recover()
     }
 
     /** 将 [slot] 的所有数据分片连续拼装进 [dst]（从 [dstOffset] 起），返回写入字节数；缺失分片返回 -1。 */
     fun assembleDataShards(slot: FecFrameSlot, dst: ByteArray, dstOffset: Int = 0): Int {
+        if (slot.Absent != 0 || slot.frameBytes !in 0..(slot.dataShards * slot.shardSize) ||
+            dstOffset !in 0..(dst.size - slot.frameBytes)) return -1
         var written = 0
         for (i in 0 until slot.dataShards) {
             val shard = slot.shards[i] ?: return -1
-            val take = minOf(shard.size, slot.frameBytes - written)
+            val take = minOf(slot.shardSize, slot.frameBytes - written)
             if (take <= 0) break
             System.arraycopy(shard, 0, dst, dstOffset + written, take)
             written += take

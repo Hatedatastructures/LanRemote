@@ -26,10 +26,16 @@ namespace hub
         -> asio::awaitable<void>
     {
         std::array<char, BlockSize> Buf;
+        const bool Metered = Hub.Settings.MaxMbps != 0;
         while (Phase != Closed && Phase != Finishing)
         {
-            // One byte detects EOF on a pending DIAL and avoids reserving rate credit for idle sockets.
-            co_await asio::async_read(Source, asio::buffer(Buf.data(), 1), asio::use_awaitable);
+            // 等待会合或需要限速时先取一个字节。已建立的不限速流一次读取当前可用数据。
+            const auto Capacity = !Metered && Phase == Relay ? BlockSize : 1;
+            auto N = co_await Source.async_read_some(asio::buffer(Buf.data(), Capacity), asio::use_awaitable);
+            if (N == 0)
+            {
+                continue;
+            }
             if (Phase == Waiting)
             {
                 Reject("protocol");
@@ -45,26 +51,29 @@ namespace hub
                 co_return;
             }
             auto Other = Partner.lock();
-            const auto N = 1 + std::min(BlockSize - 1, Buffered(Source));
-            if (!co_await Hub.Ingress.Acquire(StreamFlow.ReadWait, N) || Phase != Relay)
+            if (Metered)
             {
-                co_return;
-            }
-            if (N > 1)
-            {
-                co_await asio::async_read(Source, asio::buffer(Buf.data() + 1, N - 1),
-                    asio::use_awaitable);
-            }
-            if (Phase != Relay)
-            {
-                co_return;
-            }
-            if (!co_await Hub.Egress.Acquire(StreamFlow.WriteWait, N) || Phase != Relay)
-            {
-                co_return;
+                N += std::min(BlockSize - N, Buffered(Source));
+                if (!co_await Hub.Ingress.Acquire(StreamFlow.ReadWait, N) || Phase != Relay)
+                {
+                    co_return;
+                }
+                if (N > 1)
+                {
+                    co_await asio::async_read(Source, asio::buffer(Buf.data() + 1, N - 1), asio::use_awaitable);
+                    if (Phase != Relay)
+                    {
+                        co_return;
+                    }
+                }
+                if (!co_await Hub.Egress.Acquire(StreamFlow.WriteWait, N) || Phase != Relay)
+                {
+                    co_return;
+                }
             }
             const auto Data = asio::buffer(Buf.data(), N);
-            WatchWrite(StreamFlow.Stall, std::chrono::seconds(15));
+            StreamFlow.Stall = SteadyClock::now() + std::chrono::seconds(15);
+            ArmDeadline();
             if constexpr (std::is_same_v<SourceStream, Tcp::socket>)
             {
                 co_await asio::async_write(Tls, Data, asio::use_awaitable);
@@ -77,7 +86,7 @@ namespace hub
             {
                 co_await asio::async_write(Turn, Data, asio::use_awaitable);
             }
-            StreamFlow.Stall.cancel();
+            StreamFlow.Stall = SteadyClock::time_point::max();
             if (Phase == Relay)
             {
                 TouchRelay(Other);
@@ -142,8 +151,7 @@ namespace hub
 
     Server::State::Peer::Peer(State& Owner, Tcp::socket Socket)
         : Hub(Owner), Tls(std::move(Socket), Hub.Tls), Turn(Hub.Io), Deadline(Hub.Io), Ping(Hub.Io),
-          ControlWrite(Hub.Io), Gate(Hub.Io, SteadyClock::time_point::max()), FromClient(Hub.Io),
-          FromTurn(Hub.Io)
+          Gate(Hub.Io, SteadyClock::time_point::max())
     {
     }
 
@@ -160,12 +168,23 @@ namespace hub
             });
     }
 
+    auto Server::State::Peer::WriteLimit() const noexcept
+        -> SteadyClock::time_point
+    {
+        return std::min({ControlWrite, FromClient.Stall, FromTurn.Stall});
+    }
+
     auto Server::State::Peer::ArmDeadline()
         -> void
     {
+        const auto Next = std::min(Cutoff, WriteLimit());
+        if (Phase == Closed || (TimerArmed && Deadline.expiry() <= Next))
+        {
+            return;
+        }
         TimerArmed = true;
         const auto Version = ++TimerVersion;
-        Deadline.expires_at(Cutoff);
+        Deadline.expires_at(Next);
         Deadline.async_wait(
             [Self = shared_from_this(), Version](Error Ec)
             {
@@ -174,7 +193,12 @@ namespace hub
                     return;
                 }
                 Self->TimerArmed = false;
-                if (SteadyClock::now() < Self->Cutoff)
+                const auto Now = SteadyClock::now();
+                if (Now >= Self->WriteLimit())
+                {
+                    Self->Close();
+                }
+                else if (Now < Self->Cutoff)
                 {
                     Self->ArmDeadline();
                 }
@@ -197,10 +221,7 @@ namespace hub
         -> void
     {
         Cutoff = std::min(At, Lifetime);
-        if (!TimerArmed || Cutoff < Deadline.expiry())
-        {
-            ArmDeadline();
-        }
+        ArmDeadline();
     }
 
     auto Server::State::Peer::Timeout(SteadyClock::duration Duration)
@@ -253,7 +274,7 @@ namespace hub
         auto Keep = shared_from_this();
         Phase = Closed;
         Unlist();
-        for (auto* Timer : {&Deadline, &Ping, &ControlWrite, &Gate, &FromClient.Stall, &FromTurn.Stall})
+        for (auto* Timer : {&Deadline, &Ping, &Gate})
         {
             Timer->cancel();
         }
@@ -272,24 +293,6 @@ namespace hub
         Hub.Active.erase(this);
     }
 
-    auto Server::State::Peer::WatchWrite(asio::steady_timer& Timer, SteadyClock::duration Limit)
-        -> void
-    {
-        Timer.expires_after(Limit);
-        const auto At = Timer.expiry();
-        Timer.async_wait(
-            [Weak = weak_from_this(), &Timer, At](Error Ec)
-            {
-                if (!Ec)
-                {
-                    if (auto Self = Weak.lock(); Self && Timer.expiry() == At)
-                    {
-                        Self->Close();
-                    }
-                }
-            });
-    }
-
     auto Server::State::Peer::Drain()
         -> asio::awaitable<void>
     {
@@ -297,9 +300,10 @@ namespace hub
         {
             auto Next = std::move(Output.front());
             Output.pop_front();
-            WatchWrite(ControlWrite, ControlWriteTimeout);
+            ControlWrite = SteadyClock::now() + ControlWriteTimeout;
+            ArmDeadline();
             co_await WriteFrame(Tls, std::move(Next));
-            ControlWrite.cancel();
+            ControlWrite = SteadyClock::time_point::max();
         }
         Writing = false;
         if (Phase == Finishing)

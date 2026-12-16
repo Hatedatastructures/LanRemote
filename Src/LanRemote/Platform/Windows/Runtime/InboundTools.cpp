@@ -2,6 +2,7 @@
 
 #include <LanRemote/Core/Capabilities.hpp>
 #include <LanRemote/Platform/Windows/Desktop.hpp>
+#include <LanRemote/Platform/Windows/Display.hpp>
 #include <LanRemote/Terminal/Terminal.hpp>
 
 #include <algorithm>
@@ -104,8 +105,10 @@ namespace lr::windows
                 const std::optional<IPv4> ActiveIp = ListenInterface
                     ? std::optional<IPv4>(ListenInterface->Address)
                     : std::nullopt;
-                co_await Wire->Write(Kind::HostInfoReply,
-                    runtime::CollectHostSpecsJson(ActiveIp, Active && Active->Display.IsVirtual),
+                const auto VirtualStatus = Active && Active->Display.IsVirtual
+                    ? DisplayStatus::Available
+                    : Options.TestPattern ? DisplayStatus::Denied : ProbeVirtualDisplay();
+                co_await Wire->Write(Kind::HostInfoReply, runtime::CollectHostSpecsJson(ActiveIp, VirtualStatus),
                     runtime::WireWait);
             }
             co_return true;

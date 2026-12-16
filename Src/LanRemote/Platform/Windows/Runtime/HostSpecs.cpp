@@ -1,6 +1,5 @@
 #include "Runtime/Helpers.hpp"
 
-#include <LanRemote/Platform/Windows/Display.hpp>
 #include <LanRemote/Platform/Windows/System.hpp>
 
 #include <windows.h>
@@ -486,7 +485,7 @@ namespace lr::windows::runtime
         }
     } // namespace
 
-    auto CollectHostSpecsJson(std::optional<IPv4> ActiveAddress, bool VirtualActiveNow)
+    auto CollectHostSpecsJson(std::optional<IPv4> ActiveAddress, DisplayStatus VirtualStatus)
         -> Bytes
     {
         const std::pair<const char*, std::string> Fields[] = {
@@ -517,15 +516,14 @@ namespace lr::windows::runtime
             Json += EscapeJsonString(Value);
             Json.push_back('"');
         }
-        const auto VdStatus = VirtualActiveNow ? DisplayStatus::Available : ProbeVirtualDisplay();
         if (!First)
         {
             Json.push_back(',');
         }
         Json += "\"virtualDisplayStatus\":";
-        Json += std::to_string(static_cast<int>(VdStatus));
+        Json += std::to_string(static_cast<int>(VirtualStatus));
         Json += ",\"virtualDisplayReady\":";
-        Json += (VdStatus == DisplayStatus::Available ? "true" : "false");
+        Json += (VirtualStatus == DisplayStatus::Available ? "true" : "false");
         Json.push_back('}');
         return ToBytes(Json);
     }

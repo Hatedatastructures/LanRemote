@@ -80,6 +80,28 @@ void main() {
     expect(OpenHost.CanDirectConnect(''), isTrue);
   });
 
+  test('f3f87b9 phone beacons stay out of the desktop device list', () {
+    final Fingerprint = 'a' * 64;
+    for (final Port in [1, 45861, 45865, 65535]) {
+      for (final System in ['Windows', 'Linux', 'Android 15', 'aNdRoId']) {
+        for (final Separator in ['\n', '\r\n', '\t']) {
+          final Legacy = Separator == '\t';
+          final Fields = Legacy
+              ? ['LRDISC2', Fingerprint, '$Port', 'Demo', '192.0.2.1']
+              : ['LRDISC2', '$Port', Fingerprint, '-', System, 'Demo'];
+          final Parsed = UdpLanDiscovery.ParseBeacon(
+            utf8.encode(Fields.join(Separator)),
+            '192.0.2.1',
+          );
+          expect(
+            Parsed != null,
+            Port != 45865 && (Legacy || !System.toLowerCase().contains('android')),
+          );
+        }
+      }
+    }
+  });
+
   test('Wake-on-LAN MAC parse & 102-byte Magic Packet (O06)', () {
     final Mac = WakeOnLanSender.ParseMac('AA-BB-CC-DD-EE-FF');
     expect(Mac, isNotNull);

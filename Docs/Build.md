@@ -1,5 +1,43 @@
 # Windows 构建和发布
 
+核心回归、数学模型和移动端跨语言测试见[不变量与验证入口](Invariants.md)。用于测试的 JVM 替身保持在测试类路径内。
+
+## 回环输入计时
+
+Windows 原生 Release 构建后，在已经配置 OpenSSL 和 GStreamer 的普通用户终端运行下面的命令。
+
+~~~powershell
+& .\out\windows-x64-nmake\lr_remote_tests.exe --feature motion
+~~~
+
+| `--feature` 参数 | 请求的画面和输入方式 |
+| --- | --- |
+| `motion` | 720p30 软件 H.264，常规 WebRTC 输入 |
+| `motion-switch` | 完成上一项后，在同一对进程中断开再请求硬件 H.264 |
+| `motion-hardware`、`motion-av1`、`motion-hevc` | 分别请求硬件 H.264、AV1、HEVC，常规 WebRTC 输入 |
+| `motion-fast`、`motion-fast-hardware` | 软件或硬件 H.264，主控等待快速 UDP 输入就绪 |
+
+读首帧行确认实际后端。`fast_input` 依次记录开始和结束快照上的快速通道状态、两个时刻的输入 RTT，单位毫秒，负数表示未知。两个快照均为活动仍不能推出每个包都走了快速通道。`reconnect` 给出第二次首帧、被控端就绪耗时和实际后端。被控端把输入时间戳留在内存中，统计结束后一次写出。
+
+两个进程使用临时配置和合成画面。主控每隔约 6 至 10 毫秒提交一次绝对位置，共 384 次。每行 `motion_core` 依次给出横坐标、提交和接收回调的计数器值、每秒计数。两次读数之差乘 1000 再除以每秒计数得到毫秒。仅统计能配对的事件，需同时检查 `session` 行末两列的收到数与发送数。其余列为首帧毫秒、采样秒数、帧率、两进程合计 CPU 核数、丢帧数。
+
+此模式不创建会话窗口，不移动系统鼠标。测量不含用户操作、显示刷新和物理设备响应。比较时保持两组画面、编解码器和负载一致，先用相同二进制重复采样，再交替新旧版本，分别报告中位数和尾延迟。
+
+`ctest --test-dir out/windows-x64-nmake -R '^dxgi_surface$' -V` 使用隐藏窗口和测试图重放两种呈现模式、NV12 和 BGRA 格式、重新调整窗口尺寸以及重复释放。没有 D3D11 设备时报告跳过。它检查提交结果，不测物理屏幕显示时间。
+
+Windows CTest 的 `direct_lan_engine` 以 `--synthetic` 运行，跳过桌面光标复制、活动桌面查询和 DirectFlip 探测。在支持 NVENC H.264 的环境，发送端先用测试图编码，故意让接收端错过开头 3、11、25 帧。每轮都要在收到新的关键帧后独立解码 1280×720 画面。缺少相应编解码器时，日志会单独标明 `late join unavailable`。无参数的原生基准还会访问实际桌面，日常回归使用 CTest 入口。
+
+Windows CTest 的 `isolated` 标签包含四项。下列模拟结果不覆盖实际驱动和系统剪贴板。
+
+- `display_extension_loopback` 与 `offline_account_clipboard` 共用生产代码和原回环场景，单独链接 [LocalDesktop.cpp](../Test/LanRemote/Integration/LocalDesktop.cpp)。它将剪贴板保存在进程内，请求修改显示或调用设备控制接口时以错误码 78 退出。普通探针 `lr_remote_tests` 没有链接这个替身，直接运行它的剪贴板参数会写入系统剪贴板。
+- `phone_window_properties` 创建隐藏的手机会话窗口和合成渲染子控件，检查标题、输入传递与关闭通知，不需要 USB 设备。
+
+- `fast_input_loopback` 在回环地址和系统分配的临时端口运行，定向丢弃输入包与确认。只检查内存回调。
+
+独立运行帧率切换时，用 `out/windows-x64-nmake/lr_isolated_tests.exe --feature quality-rates-offscreen`。它需要 AV1 编解码能力，使用合成显示信息、固定时钟与无窗口接收端。可见窗口和真实显示器测试仍使用各自独立的验收环境。
+
+用 `powershell.exe -NoProfile -File Test/LanRemote/Unit/WorkspaceProperties.ps1` 和 `pwsh.exe -NoProfile -File Test/LanRemote/Unit/WorkspaceProperties.ps1` 回放日志并发读取与分组统计。脚本只创建一份临时日志。不同版本的兼容性要分别验证。
+
 ## Flutter 客户端
 
 Windows 客户端从 `Apps/CrossPlatform` 构建，使用 Flutter 3.50.1 和 Dart 3.14.0。依赖路径与下文的 C++ 构建相同。使用 Visual Studio x64 Developer PowerShell，必要时传入 `-VCRedistDirectory` 指向 x64 VC++ 运行时。
@@ -30,11 +68,15 @@ Windows 客户端交付一个 x64 MSI，包含主界面、LanRemoteReceiverServi
 
 ## Linux 主控预览构建
 
+在启用 `LR_LINUX_VIEWER` 和 `BUILD_TESTING`、可找到 Python 3 的构建中，`linux_viewer_loopback` 使用临时配置和系统分配的回环端口。它调用原生查看端与合成主机，验证配对、H.264 解码、输入回传和断开。运行时需安装 GStreamer 的 WebRTC、nice、SCTP、RTP 和 OpenH264 插件。测试不需要真实桌面、显示器或局域网内的第二台设备。
+
 在 Ubuntu 24.04 amd64 准备 Flutter 3.50.1、Clang、GTK 3、GStreamer、libsecret 和 Avahi 的开发包。按 QUICKSTART 配好 Boost 1.91 头文件后，从仓库根目录运行脚本。生成的 `.deb` 和 SHA-256 位于 `dist/linux`。 [Linux 依赖与安装步骤](../Apps/CrossPlatform/linux/QuickStart.md)
 
 ~~~sh
 bash Scripts/Build-LinuxWorkspace.sh --package
 ~~~
+
+构建脚本通过 GNU binutils 的 `readelf` 检查可执行文件中的直接依赖顺序。`libgcc_s.so.1` 必须排在 Flutter 引擎之前，以便 C++ 异常展开使用相同实现。
 
 ## 工具链
 

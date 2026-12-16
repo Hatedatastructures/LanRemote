@@ -7,6 +7,8 @@ import Network
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate, UIDocumentPickerDelegate {
   private var ExportResult: FlutterResult?
   private var PathMonitor: NWPathMonitor?
+  private let NetworkEvents = NativeEventStream()
+  private var CurrentNetwork: String?
   private var SnapshotCovers: [ObjectIdentifier: UIView] = [:]
   private let NativeBridges = LanRemoteNativeBridges()
   private var Inbox: URL {
@@ -41,6 +43,20 @@ import Network
     for Window in Scene.windows { SnapshotCovers.removeValue(forKey: ObjectIdentifier(Window))?.removeFromSuperview() }
   }
 
+  private func TrackNetwork() {
+    guard PathMonitor == nil else { return }
+    let Monitor = NWPathMonitor()
+    Monitor.pathUpdateHandler = { [weak self] Path in
+      let Kind = Path.status != .satisfied ? "offline" : Path.usesInterfaceType(.cellular) ? "cellular" :
+        Path.usesInterfaceType(.wifi) ? "wifi" : Path.usesInterfaceType(.wiredEthernet) ? "ethernet" : "other"
+      guard let self = self, Kind != self.CurrentNetwork else { return }
+      self.CurrentNetwork = Kind
+      self.NetworkEvents.Send(["network": Kind])
+    }
+    Monitor.start(queue: .main)
+    PathMonitor = Monitor
+  }
+
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     guard let Registrar = engineBridge.pluginRegistry.registrar(forPlugin: "LanRemoteMobileStore") else { return }
@@ -49,18 +65,19 @@ import Network
       .setMethodCallHandler(HandleStore)
     FlutterMethodChannel(name: "lanremote/documents", binaryMessenger: Registrar.messenger())
       .setMethodCallHandler(HandleDocuments)
+    NetworkEvents.Initial = { [weak self] in
+      self?.TrackNetwork()
+      guard let Kind = self?.CurrentNetwork else { return nil }
+      return ["network": Kind]
+    }
+    FlutterEventChannel(name: "lanremote/network_events", binaryMessenger: Registrar.messenger())
+      .setStreamHandler(NetworkEvents)
     FlutterMethodChannel(name: "lanremote/conditions", binaryMessenger: Registrar.messenger())
       .setMethodCallHandler { [weak self] Call, Reply in
         guard let self = self, Call.method == "read" else { Reply(FlutterMethodNotImplemented); return }
-        if self.PathMonitor == nil {
-          let Monitor = NWPathMonitor()
-          Monitor.start(queue: DispatchQueue(label: "org.lanremote.network"))
-          self.PathMonitor = Monitor
-          UIDevice.current.isBatteryMonitoringEnabled = true
-        }
-        let Path = self.PathMonitor!.currentPath
-        let Net = Path.status != .satisfied ? "unknown" : Path.usesInterfaceType(.cellular) ? "cellular" :
-          Path.usesInterfaceType(.wifi) ? "wifi" : Path.usesInterfaceType(.wiredEthernet) ? "ethernet" : "other"
+        self.TrackNetwork()
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        let Net = self.CurrentNetwork == "offline" ? "unknown" : (self.CurrentNetwork ?? "unknown")
         let Power = ProcessInfo.processInfo
         let Battery = UIDevice.current.batteryLevel
         var Value: [String: Any] = ["network": Net, "hot": Power.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue,

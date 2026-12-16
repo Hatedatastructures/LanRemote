@@ -128,7 +128,7 @@ namespace lr::windows
         }
         const VideoFormat Wanted{Next.MaxWidth & ~1u, Next.MaxHeight & ~1u, Next.Fps,
             std::min(VideoForWire(Next).Kbps, Attempt.Accepted.EncoderLimitKbps)};
-        const auto Before = Attempt.Endpoint->ReadStats().Frames;
+        const auto Before = Attempt.Endpoint->ReceivedFrame().Frames;
         const auto Reply = co_await ExchangeViewerVideoFormat(Attempt, Wanted);
         if (!Reply)
         {
@@ -138,17 +138,16 @@ namespace lr::windows
         const auto ConfirmFrame = [&](const VideoFormat& Format,
                                       std::uint64_t Frames) -> asio::awaitable<bool>
         {
-            const auto Deadline = Clock::now() + std::chrono::milliseconds(2400);
+            const auto Started = Clock::now();
+            const auto Deadline = Started + std::chrono::milliseconds(2400);
             while (Attempt.Wire->Open() && !Current->Stopped && Clock::now() < Deadline)
             {
                 Attempt.Endpoint->Poll();
-                const auto Stats = Attempt.Endpoint->ReadStats();
-                if (Stats.Frames > Frames && Stats.Width == Format.Width &&
-                    Stats.Height == Format.Height)
+                if (runtime::FreshVideoFrame(Attempt.Endpoint->ReceivedFrame(), Format, Frames))
                 {
                     co_return true;
                 }
-                co_await runtime::Pause(std::chrono::milliseconds(35));
+                co_await runtime::Pause(runtime::FormatCheckDelay(Clock::now() - Started));
             }
             co_return false;
         };
@@ -163,11 +162,9 @@ namespace lr::windows
             const VideoFormat Prior{Attempt.Selected.MaxWidth, Attempt.Selected.MaxHeight,
                 Attempt.Selected.Fps, Attempt.Selected.Kbps};
             // A frame left over from the previous format cannot prove that the sender resumed it.
-            const auto BeforeRestore = Attempt.Endpoint->ReadStats().Frames;
+            const auto BeforeRestore = Attempt.Endpoint->ReceivedFrame().Frames;
             const auto Returned = co_await ExchangeViewerVideoFormat(Attempt, Prior);
-            if (!Returned || Returned->Width != Prior.Width || Returned->Height != Prior.Height ||
-                Returned->Fps != Prior.Fps || Returned->Kbps != Prior.Kbps ||
-                !(co_await ConfirmFrame(Prior, BeforeRestore)))
+            if (Returned != Prior || !(co_await ConfirmFrame(Prior, BeforeRestore)))
             {
                 throw std::runtime_error(runtime::FormatRestoreFailure);
             }
@@ -328,9 +325,8 @@ namespace lr::windows
         {
             co_return Fitted;
         }
-        co_return runtime::ResolveSourceQuality(Proposed, Policy, Source,
-            Current->Info.LocalQualityPath, runtime::LocalMonitorRefresh(Loop.Window),
-            runtime::LocalLinkSpeedKbps(Attempt.Local));
+        co_return runtime::ResolveWindowQuality(Proposed, Policy, Source,
+            Current->Info.LocalQualityPath, Loop.Window, Attempt.Local);
     }
 
     auto DesktopService::State::HandleViewerQualityChange(runtime::ViewerLoopState& Loop,
@@ -510,8 +506,7 @@ namespace lr::windows
                 Stats.Dropped >= Attempt.Previous.Dropped
                     ? Stats.Dropped - Attempt.Previous.Dropped
                     : 0,
-                Attempt.PreviousRemote && Remote[0] > (*Attempt.PreviousRemote)[0] &&
-                    Remote[1] > (*Attempt.PreviousRemote)[1],
+                Attempt.SenderActive(Remote),
                 LossPressure || LatencyPressure,
             };
             if (const auto Change = Loop.Adaptation->Sample(Sample, Now))

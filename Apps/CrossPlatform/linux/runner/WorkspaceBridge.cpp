@@ -157,7 +157,7 @@ namespace lanremote
                 this);
         }
 
-        FlValue* Value() const
+        FlValue* Value()
         {
             return WorkspaceValue(Local, Current, Video ? Video->Window() : Workspace);
         }
@@ -167,7 +167,7 @@ namespace lanremote
             if (!Listening || Closing || !Client)
                 return;
             g_autoptr(FlValue) Next = Value();
-            if (LastValue && fl_value_equal(Next, LastValue))
+            if (LastValue && SameWorkspace(LastValue, Next))
                 return;
             if (fl_event_channel_send(Events, Next, nullptr, nullptr))
             {
@@ -202,7 +202,7 @@ namespace lanremote
                 {
                     if (Next.Phase == lr::Phase::Streaming && Target && Next.Generation != LastStreaming)
                     {
-                        Local.LastConnected[*Target] = g_get_real_time() / G_USEC_PER_SEC;
+                        Local.Connected(*Target, g_get_real_time() / G_USEC_PER_SEC);
                         LastStreaming = Next.Generation;
                     }
                     Video->Update(Next.Phase, Next.Generation);
@@ -274,6 +274,8 @@ namespace lanremote
                 Options.Peers = std::move(Loaded->Peers);
                 Options.Persist = std::move(Loaded->Persist);
                 Options.LocalAddress = LocalAddress;
+                // 工作区和视频标题不显示逐次心跳的媒体计数。阶段、代次和设备变更仍逐条交付。
+                Options.NotifyVideoStats = false;
                 Options.Changed = [Weak = std::weak_ptr(Dispatch)]
                 {
                     if (auto D = Weak.lock())
@@ -290,7 +292,7 @@ namespace lanremote
                     {
                         if (!Discovery || Closing)
                             return;
-                        Local.Nearby = Discovery->Devices();
+                        Local.Discover(Discovery->Devices());
                         Publish();
                     });
                 gtk_window_set_title(Workspace,
@@ -452,7 +454,7 @@ namespace lanremote
                 if (Discovery)
                 {
                     Discovery->Refresh();
-                    Local.Nearby = Discovery->Devices();
+                    Local.Discover(Discovery->Devices());
                 }
             }
             else if (Name == "accept" || Name == "makeCode" || Name == "cancelCode" || Name == "confirm" ||

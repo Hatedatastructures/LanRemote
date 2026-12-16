@@ -31,10 +31,11 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Isolated ForegroundService hosting Android-as-Controlled-Device LAN remote control:
- *  - Accepts the shell-privileged PhoneDaemonMain over local abstract Unix socket.
+ *  - Accepts the shell-privileged PhoneDaemonMain over IPv4 loopback TCP.
  *  - Broadcasts LRDISC2 beacon (respecting Account-only vs LAN Share vs TrustedLanDirect).
  *  - Listens on TCP 45865 with ECDH P-256 + AES-256-GCM + Same-Account HMAC / Approval Dialog gate.
  *  - Enforces single active PC controller + one-tap disconnect notification.
@@ -55,15 +56,11 @@ class PhoneHostService : Service() {
         @Volatile
         private var activeInstance: PhoneHostService? = null
 
-        @Volatile
-        var stateSnapshot: Map<String, Any?> = emptyMap()
-            private set
+        private val SnapshotRevision = AtomicLong()
 
         fun addStateListener(listener: (Map<String, Any?>) -> Unit) {
-            listeners.add(listener)
-            if (stateSnapshot.isNotEmpty()) {
-                listener(stateSnapshot)
-            }
+            // onListen 直接读取当前快照，不能再排队回放上一次订阅的旧值。
+            listeners.addIfAbsent(listener)
         }
 
         fun removeStateListener(listener: (Map<String, Any?>) -> Unit) {
@@ -104,13 +101,16 @@ class PhoneHostService : Service() {
         fun currentInstance(): PhoneHostService? = activeInstance
 
         fun buildStaticSnapshot(context: Context): Map<String, Any?> {
+            val Revision = SnapshotRevision.incrementAndGet()
             val prefs = context.getSharedPreferences("lanremote_phone_host", Context.MODE_PRIVATE)
             val inst = activeInstance
+            val Engine = inst?.daemon?.Active
             return mapOf(
+                "revision" to Revision,
                 "running" to (inst != null && inst.running.get()),
-                "daemonReady" to (inst?.daemonReady?.get() == true),
-                "screenOffSupported" to (inst?.screenOffSupported == true),
-                "screenOffActive" to (inst?.screenOffActive == true),
+                "daemonReady" to (Engine?.Info != null),
+                "screenOffSupported" to (Engine?.Info?.CanDim == true),
+                "screenOffActive" to (Engine?.Dimmed == true),
                 "lanShareEnabled" to prefs.getBoolean("lan_share", false),
                 "trustedLanDirect" to prefs.getBoolean("trusted_lan_direct", false),
                 "autoScreenOff" to prefs.getBoolean("auto_screen_off", true),
@@ -146,36 +146,20 @@ class PhoneHostService : Service() {
     }
 
     private val running = AtomicBoolean(false)
-    private val daemonReady = AtomicBoolean(false)
+    private val daemon = DaemonIpc()
     private val controllerBusy = AtomicBoolean(false)
 
-    @Volatile private var screenOffSupported = false
-    @Volatile private var screenOffActive = false
-    @Volatile private var daemonWidth = 1080
-    @Volatile private var daemonHeight = 2400
     @Volatile private var connectedPcName = ""
     @Volatile private var connectedPcIp = ""
     @Volatile private var lastError = ""
 
     private var beacon: PhoneHostBeacon? = null
-    private var daemonServer: ServerSocket? = null
-    private var tcpServer: ServerSocket? = null
-
-    private val daemonWriteLock = Any()
-    @Volatile private var daemonSocket: Socket? = null
-    @Volatile private var daemonOut: DataOutputStream? = null
+    @Volatile private var daemonServer: ServerSocket? = null
+    @Volatile private var tcpServer: ServerSocket? = null
     @Volatile private var activeClientSocket: Socket? = null
-    @Volatile private var activeClientChannel: EncryptedFrameChannel? = null
+    @Volatile private var fallback: FrameRelay? = null
     private var wifiLowLatencyLock: WifiManager.WifiLock? = null
     private var cpuWakeLock: PowerManager.WakeLock? = null
-
-    // Zero-allocation 2-slot ring buffer between daemon IPC RX and LAN encrypted TX
-    private class TxSlot(var buf: ByteArray = ByteArray(512 * 1024), var type: Int = 0, var len: Int = 0, var ready: Boolean = false)
-    private val txRingLock = Object()
-    private val txSlots = arrayOf(TxSlot(), TxSlot())
-    private var txReadIdx = 0
-    private var txWriteIdx = 0
-    @Volatile private var txThread: Thread? = null
 
     private var daemonAcceptThread: Thread? = null
     private var tcpAcceptThread: Thread? = null
@@ -277,35 +261,24 @@ class PhoneHostService : Service() {
         beacon = null
         runCatching { tcpServer?.close() }
         runCatching { daemonServer?.close() }
-        runCatching { daemonSocket?.close() }
+        daemon.Close()
         tcpServer = null
         daemonServer = null
-        daemonSocket = null
-        daemonOut = null
-        daemonReady.set(false)
-        screenOffActive = false
         tcpAcceptThread?.interrupt()
         daemonAcceptThread?.interrupt()
         stopForeground(STOP_FOREGROUND_REMOVE)
         publishState()
     }
 
-    // Zero-artifact GOP guard on fallback path: if a frame is ever skipped, wait cleanly for IDR!
-    @Volatile private var fallbackWaitingIdr = false
-
     fun disconnectActiveController() {
         sendDaemonCommand(PhoneHostCrypto.MSG_UNBIND_DIRECT, ByteArray(0))
         sendDaemonCommand(PhoneHostCrypto.MSG_STOP_STREAM, ByteArray(0))
         runCatching { activeClientSocket?.close() }
-        activeClientSocket = null
-        activeClientChannel = null
-        txThread?.interrupt()
-        txThread = null
-        clearTxRing()
+        fallback?.Close()
         connectedPcName = ""
         connectedPcIp = ""
-        screenOffActive = false
-        controllerBusy.set(false)
+        daemon.Active?.Dimmed = false
+        // 旧控制线程完成清理后才归还名额，避免它结束下一次连接的发送队列。
         updateNotification()
         publishState()
     }
@@ -322,7 +295,7 @@ class PhoneHostService : Service() {
             accountTagHex = prefs.getString("account_tag_hex", "") ?: "",
             lanShareEnabled = prefs.getBoolean("lan_share", false),
             trustedLanDirect = prefs.getBoolean("trusted_lan_direct", false),
-            daemonReady = daemonReady.get()
+            daemonReady = daemon.Active?.Info != null
         )
     }
 
@@ -333,18 +306,24 @@ class PhoneHostService : Service() {
             var delayMs = 250L
             while (running.get() && !Thread.currentThread().isInterrupted) {
                 try {
-                    ServerSocket().use { server ->
-                        server.reuseAddress = true
-                        server.bind(InetSocketAddress("127.0.0.1", DAEMON_IPC_PORT), 4)
+                    daemon.Listen(DAEMON_IPC_PORT).use { server ->
                         daemonServer = server
                         delayMs = 250L
                         while (running.get() && !Thread.currentThread().isInterrupted) {
-                            val sock = server.accept()
-                            sock.tcpNoDelay = true
-                            runCatching { sock.receiveBufferSize = 256 * 1024 }
-                            Thread({ handleDaemonSocket(sock) }, "LanRemotePhoneDaemonConn").apply {
-                                isDaemon = true
-                                start()
+                            val Link = daemon.Attach(server.accept())
+                            if (!running.get() || Thread.currentThread().isInterrupted) {
+                                daemon.Detach(Link)
+                                break
+                            }
+                            fallback?.Reset()
+                            try {
+                                Thread({ handleDaemonSocket(Link) }, "LanRemotePhoneDaemonConn").apply {
+                                    isDaemon = true
+                                    start()
+                                }
+                            } catch (Failure: Throwable) {
+                                daemon.Detach(Link)
+                                throw Failure
                             }
                         }
                     }
@@ -394,141 +373,60 @@ class PhoneHostService : Service() {
         runCatching { if (cpuWakeLock?.isHeld == true) cpuWakeLock?.release() }
     }
 
-    private fun clearTxRing() {
-        synchronized(txRingLock) {
-            txSlots[0].ready = false
-            txSlots[1].ready = false
-            txReadIdx = 0
-            txWriteIdx = 0
-            txRingLock.notifyAll()
-        }
+    private fun daemonChanged() {
+        refreshBeaconConfig()
+        updateNotification()
+        publishState()
     }
 
-    private fun handleDaemonSocket(sock: Socket) {
+    private fun handleDaemonSocket(Link: DaemonIpc.Connection) {
         runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY) }
-        runCatching { daemonSocket?.close() }
-        daemonSocket = sock
-        val input = DataInputStream(BufferedInputStream(sock.inputStream, 262144))
-        val output = DataOutputStream(BufferedOutputStream(sock.outputStream, 32768))
-        daemonOut = output
-        var rxScratch = ByteArray(512 * 1024)
+        val Frame = DaemonFrame()
+        val Current = { running.get() && daemon.Active === Link }
         try {
-            while (running.get()) {
-                val type = input.readUnsignedByte()
-                val len = input.readInt()
-                if (len < 0 || len > 8 * 1024 * 1024) break
-                if (rxScratch.size < len) {
-                    rxScratch = ByteArray(maxOf(len, rxScratch.size * 2))
-                }
-                if (len > 0) {
-                    input.readFully(rxScratch, 0, len)
-                }
-                when (type) {
+            if (Current()) daemonChanged()
+            while (Current() && Link.Read(Frame)) {
+                val Queue = fallback
+                if (!Current()) break
+                when (Frame.Type) {
                     PhoneHostCrypto.MSG_HELLO_DAEMON -> {
-                        if (len >= 5) {
-                            daemonWidth = ((rxScratch[0].toInt() and 0xFF) shl 8) or (rxScratch[1].toInt() and 0xFF)
-                            daemonHeight = ((rxScratch[2].toInt() and 0xFF) shl 8) or (rxScratch[3].toInt() and 0xFF)
-                            screenOffSupported = rxScratch[4].toInt() != 0
-                            daemonReady.set(true)
+                        if (Link.Hello(Frame)) {
                             lastError = ""
-                            refreshBeaconConfig()
-                            updateNotification()
-                            publishState()
+                            daemonChanged()
                         }
+                        continue
                     }
                     PhoneHostCrypto.MSG_VIDEO_FRAME -> {
-                        if (len > 0) {
-                            screenOffActive = (rxScratch[0].toInt() and 8) != 0
-                        }
-                        enqueueClientFrameSlice(type, rxScratch, len)
+                        if (Frame.Length > 0) Link.Dimmed = (Frame.Bytes[0].toInt() and 8) != 0
                     }
                     PhoneHostCrypto.MSG_PONG -> {
-                        if (len > 0) {
-                            screenOffActive = rxScratch[0].toInt() != 0
+                        if (Frame.Length > 0) {
+                            Link.Dimmed = Frame.Bytes[0].toInt() != 0
                             publishState()
                         }
-                        enqueueClientFrameSlice(type, rxScratch, len)
                     }
                     PhoneHostCrypto.MSG_ERROR -> {
-                        lastError = String(rxScratch, 0, len, Charsets.UTF_8)
-                        enqueueClientFrameSlice(type, rxScratch, len)
+                        lastError = String(Frame.Bytes, 0, Frame.Length, Charsets.UTF_8)
                         publishState()
                     }
-                    PhoneHostCrypto.MSG_DIRECT_ENDPOINT -> {
-                        // Daemon bound direct port 45867; handled inline during session setup
-                    }
-                    PhoneHostCrypto.MSG_APP_LIST,
-                    PhoneHostCrypto.MSG_AUDIO_FRAME -> {
-                        enqueueClientFrameSlice(type, rxScratch, len)
-                    }
+                    PhoneHostCrypto.MSG_APP_LIST, PhoneHostCrypto.MSG_AUDIO_FRAME -> Unit
+                    else -> continue
+                }
+                if (Queue?.Offer(Frame, Current) == FrameRelay.Result.RequestKey) {
+                    Link.Send(PhoneHostCrypto.MSG_KEYFRAME, ByteArray(0))
                 }
             }
-        } catch (_: Throwable) {
+        } catch (_: IOException) {
+            // 对端退出或被下一条连接替换。
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
         } finally {
-            runCatching { sock.close() }
-            if (daemonSocket === sock) {
-                daemonReady.set(false)
-                daemonOut = null
-                daemonSocket = null
-                refreshBeaconConfig()
-                updateNotification()
-                publishState()
-            }
+            if (daemon.Detach(Link) && running.get()) daemonChanged()
         }
     }
 
-    private fun enqueueClientFrameSlice(type: Int, src: ByteArray, len: Int) {
-        if (activeClientChannel == null) return
-        val isVideo = type == PhoneHostCrypto.MSG_VIDEO_FRAME
-        val flags = if (isVideo && len > 0) src[0].toInt() else 0
-        val isConfig = isVideo && (flags and 1) != 0
-        val isKey = isVideo && (flags and 2) != 0
-        val critical = !isVideo || isConfig || isKey
-        if (isVideo && fallbackWaitingIdr && !isConfig && !isKey) {
-            return
-        }
-        if (isKey) {
-            fallbackWaitingIdr = false
-        }
-        synchronized(txRingLock) {
-            val slot = txSlots[txWriteIdx]
-            if (slot.ready) {
-                if (!critical) {
-                    // Never drop an isolated P-frame: enter clean IDR wait and immediately trigger keyframe!
-                    fallbackWaitingIdr = true
-                    sendDaemonCommand(PhoneHostCrypto.MSG_KEYFRAME, ByteArray(0))
-                    return
-                }
-                txReadIdx = txWriteIdx
-            }
-            if (slot.buf.size < len) {
-                slot.buf = ByteArray(maxOf(len, slot.buf.size * 2))
-            }
-            if (len > 0) {
-                System.arraycopy(src, 0, slot.buf, 0, len)
-            }
-            slot.type = type
-            slot.len = len
-            slot.ready = true
-            txWriteIdx = (txWriteIdx + 1) and 1
-            txRingLock.notify()
-        }
-    }
-
-    private fun sendDaemonCommand(type: Int, payload: ByteArray): Boolean {
-        val out = daemonOut ?: return false
-        return try {
-            synchronized(daemonWriteLock) {
-                out.writeByte(type)
-                out.writeInt(payload.size)
-                if (payload.isNotEmpty()) out.write(payload)
-                out.flush()
-            }
-            true
-        } catch (_: Throwable) {
-            false
-        }
-    }
+    private fun sendDaemonCommand(type: Int, payload: ByteArray): Boolean =
+        daemon.Active?.Send(type, payload) == true
 
     private fun startTcpServer() {
         tcpAcceptThread = Thread({
@@ -609,6 +507,8 @@ class PhoneHostService : Service() {
                 return
             }
             acquiredSlot = true
+            activeClientSocket = socket
+            if (!running.get()) return
 
             // 4) Authorization Gate (Same-Account HMAC -> TrustedLanDirect -> Real-IP Approval Dialog)
             val prefs = getSharedPreferences("lanremote_phone_host", Context.MODE_PRIVATE)
@@ -639,7 +539,9 @@ class PhoneHostService : Service() {
                 return
             }
 
-            if (!daemonReady.get()) {
+            if (!running.get() || socket.isClosed) return
+            val Display = daemon.Active?.Info
+            if (Display == null) {
                 sendAuthReply(output, PhoneHostCrypto.STATUS_DAEMON_MISSING, 0, 0, false)
                 return
             }
@@ -648,47 +550,30 @@ class PhoneHostService : Service() {
             val shared = PhoneHostCrypto.deriveSharedSecret(ecdhPair, clientPub)
             val (keyC2S, keyS2C) = PhoneHostCrypto.deriveDirectionalKeys(shared, serverNonce, clientNonce)
 
-            sendAuthReply(output, PhoneHostCrypto.STATUS_OK, daemonWidth, daemonHeight, screenOffSupported)
+            sendAuthReply(output, PhoneHostCrypto.STATUS_OK, Display.Width, Display.Height, Display.CanDim)
 
             val channel = EncryptedFrameChannel(input, socket.outputStream, readKey = keyC2S, writeKey = keyS2C)
-            clearTxRing()
             acquirePerformanceLocks()
-            activeClientSocket = socket
-            activeClientChannel = channel
-            val sender = Thread({
+            val Queue = FrameRelay(PhoneHostCrypto.MSG_VIDEO_FRAME)
+            fallback = Queue
+            if (!running.get() || socket.isClosed) return
+            Thread({
                 runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY) }
-                var sendScratch = ByteArray(512 * 1024)
+                val Frame = DaemonFrame()
                 try {
-                    while (running.get() && !socket.isClosed && activeClientChannel === channel) {
-                        var type = 0
-                        var len = 0
-                        synchronized(txRingLock) {
-                            while (!txSlots[txReadIdx].ready) {
-                                if (!running.get() || socket.isClosed || activeClientChannel !== channel) return@Thread
-                                txRingLock.wait(250)
-                            }
-                            val slot = txSlots[txReadIdx]
-                            type = slot.type
-                            len = slot.len
-                            if (sendScratch.size < len) {
-                                sendScratch = ByteArray(maxOf(len, sendScratch.size * 2))
-                            }
-                            if (len > 0) {
-                                System.arraycopy(slot.buf, 0, sendScratch, 0, len)
-                            }
-                            slot.ready = false
-                            txReadIdx = (txReadIdx + 1) and 1
-                        }
-                        channel.writeFrameSlice(type, sendScratch, len)
+                    while (Queue.Take(Frame)) {
+                        channel.writeFrameSlice(Frame.Type, Frame.Bytes, Frame.Length)
                     }
-                } catch (_: Throwable) {
+                } catch (_: Exception) {
+                    // 写端失效时同时唤醒等待空位的读线程。
+                } finally {
+                    Queue.Close()
                 }
             }, "LanRemotePhoneTx").apply {
                 isDaemon = true
                 priority = Thread.MAX_PRIORITY
                 start()
             }
-            txThread = sender
             connectedPcName = pcName
             connectedPcIp = realRemoteIp
             lastError = ""
@@ -699,7 +584,7 @@ class PhoneHostService : Service() {
 
             val autoScreenOff = prefs.getBoolean("auto_screen_off", true) && ((clientFlags and 1) != 0)
             // New clients request a bounded first stream, avoiding an immediate native encoder restart.
-            val limit = if ((clientFlags and 2) == 0) 0 else if (daemonWidth > daemonHeight) 2160 else 1920
+            val limit = if ((clientFlags and 2) == 0) 0 else if (Display.Width > Display.Height) 2160 else 1920
             val bitrate = if (limit == 1920) 28000 else 36000
             val startCfg = byteArrayOf(
                 (limit shr 8).toByte(), limit.toByte(),
@@ -753,16 +638,12 @@ class PhoneHostService : Service() {
             if (acquiredSlot) {
                 sendDaemonCommand(PhoneHostCrypto.MSG_UNBIND_DIRECT, ByteArray(0))
                 sendDaemonCommand(PhoneHostCrypto.MSG_STOP_STREAM, ByteArray(0))
-                if (activeClientSocket === socket) {
-                    activeClientSocket = null
-                    activeClientChannel = null
-                    txThread?.interrupt()
-                    txThread = null
-                    clearTxRing()
-                }
+                activeClientSocket = null
+                fallback?.Close()
+                fallback = null
                 connectedPcName = ""
                 connectedPcIp = ""
-                screenOffActive = false
+                daemon.Active?.Dimmed = false
                 controllerBusy.set(false)
                 updateNotification()
                 publishState()
@@ -804,7 +685,7 @@ class PhoneHostService : Service() {
         val active = connectedPcIp.isNotEmpty()
         val title = if (active) {
             "正在被 $connectedPcName ($connectedPcIp) 远控"
-        } else if (daemonReady.get()) {
+        } else if (daemon.Active?.Info != null) {
             "真息屏被控已就绪 · 等待局域网电脑连接"
         } else {
             "局域网被控等待首次激活（插线 3 秒一键授权）"
@@ -836,13 +717,15 @@ class PhoneHostService : Service() {
     }
 
     private fun updateNotification() {
+        if (!running.get()) return
         val nm = getSystemService(NotificationManager::class.java)
         nm?.notify(NOTIF_ID, buildNotification())
     }
 
     private fun publishState() {
+        // 无界面订阅时，不为状态通知枚举网卡和查询系统设置。
+        if (listeners.isEmpty()) return
         val snap = buildStaticSnapshot(this)
-        stateSnapshot = snap
         for (l in listeners) {
             runCatching { l(snap) }
         }

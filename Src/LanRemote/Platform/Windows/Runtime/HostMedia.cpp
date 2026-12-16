@@ -150,12 +150,15 @@ namespace lr::windows
                 {
                     Endpoint->Offer();
                 }
-                const auto Until = std::min(Deadline, Clock::now() + runtime::CaptureFrameWait);
+                const auto Started = Clock::now();
+                const auto Until = std::min(Deadline, Started + runtime::CaptureFrameWait);
                 while (!Endpoint->HasVideoFrame() && Clock::now() < Until &&
                     Current->Wire->Open() && !Current->Stopped)
                 {
                     Endpoint->Poll();
-                    co_await runtime::Pause(std::chrono::milliseconds(20));
+                    // 启动时及时推进 SDP，若一百毫秒仍未出帧则退回低频检查。
+                    const bool Starting = Clock::now() - Started < std::chrono::milliseconds(100);
+                    co_await runtime::Pause(std::chrono::milliseconds(Starting ? 2 : 20));
                 }
                 Endpoint->Poll();
                 if (!Endpoint->HasVideoFrame() || Current->Stopped)
@@ -522,9 +525,18 @@ namespace lr::windows
                 }
             }
         }
+        // 测试图只使用夹具的屏幕，主屏接管和副屏创建均不得走真实驱动。
+        if (Options.TestPattern && Capture.VirtualDisplay)
+        {
+            if (!AllowPhysicalFallback || ExtendSecondScreen)
+            {
+                throw runtime::Denied(Rejection::VirtualDisplay);
+            }
+            Capture.VirtualDisplay = false;
+        }
         Plan.PhysicalHostHdr = Options.TestHdr || Screen.Hdr ||
-            std::ranges::any_of(ActiveDisplays(),
-                [](const DisplayInfo& D) { return !D.IsVirtual && D.Hdr; });
+            (!Options.TestPattern && std::ranges::any_of(ActiveDisplays(),
+                [](const DisplayInfo& D) { return !D.IsVirtual && D.Hdr; }));
         if (Capture.VirtualDisplay)
         {
             // 物理显示器未启用 HDR 时，禁止移动端通过虚拟屏强开 HDR，避免污染系统显示器 HDR 配置导致过曝
@@ -664,7 +676,6 @@ namespace lr::windows
         Plan.ShareAudio =
             Workspace && Request.Audio && Options.ShareAudio && media::SupportsSystemAudio(true);
         Plan.DirectAudio = Options.ShareAudio;
-        Plan.GatherEarly = !Plan.ShareAudio && !Capture.NetworkKbps;
         Current->Info.AudioShared = NativeDirect ? Plan.DirectAudio : Plan.ShareAudio;
         if (Options.TestPattern && Options.TestRejectVideoStart &&
             Options.TestRejectVideoStart(Capture))

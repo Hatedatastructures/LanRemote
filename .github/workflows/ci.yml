@@ -34,7 +34,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build g++ pkg-config python3 openssl \
+            cmake ninja-build g++ pkg-config python3 python3-z3 python3-yaml openssl \
             libboost-dev libssl-dev libsqlite3-dev libargon2-dev
 
       - name: Build and test Core & Signaling
@@ -42,6 +42,9 @@ jobs:
           cmake --preset signaling -G Ninja -DLR_BOOST_INCLUDE=/usr/include
           cmake --build --preset signaling
           ctest --preset signaling --output-on-failure
+          /usr/bin/python3 Test/LanRemote/Unit/Invariants.py
+          /usr/bin/python3 Test/LanRemote/Unit/ReleaseAssets.py
+          node --test Test/LanRemote/Unit/Web{Input,Terminal}.js
 
       - name: Build and test Services/Hub
         run: |
@@ -86,10 +89,7 @@ jobs:
         run: |
           flutter pub get
           flutter analyze --no-pub
-          flutter test --no-pub --concurrency=2 \
-            test/mobile_features_test.dart \
-            test/coloros_motion_test.dart \
-            test/mobile_workspace_test.dart
+          flutter test --no-pub --concurrency=2
 
   android-apk:
     name: Android APK (arm64)
@@ -114,6 +114,33 @@ jobs:
         run: |
           flutter pub get
           flutter build apk --release --target-platform android-arm64 --no-pub
+
+      - name: Check phone video queues and mirror parameters on the JVM
+        run: |
+          sdk="$ANDROID_HOME/platforms/android-36/android.jar"
+          classes="$RUNNER_TEMP/phone-classes"
+          fixtures="$RUNNER_TEMP/phone-fixtures"
+          javac -encoding UTF-8 -cp "$sdk" -d "$classes" \
+            Apps/CrossPlatform/android/phone-daemon/src/org/lanremote/phonehost/daemon/*.java \
+            Test/LanRemote/Unit/PhoneTransportTest.java
+          java -cp "$classes:$sdk" org.lanremote.phonehost.daemon.PhoneTransportTest
+          javac -encoding UTF-8 -cp "$classes:$sdk" -d "$fixtures" Test/LanRemote/Unit/DisplayFixture/*.java
+          java -cp "$fixtures:$classes:$sdk" org.lanremote.phonehost.daemon.DisplayProperties
+
+      - name: Replay Android input and packet loss properties
+        run: |
+          sdk="$ANDROID_HOME/platforms/android-36/android.jar"
+          src=Apps/CrossPlatform/android/app/src/main/kotlin/org/lanremote/lanremote
+          jar="$RUNNER_TEMP/properties.jar"
+          kotlinc -cp "$sdk" -include-runtime -d "$jar" \
+            "$src/GamepadState.kt" \
+            "$src/phonehost/DaemonIpc.kt" "$src/phonehost/FrameRelay.kt" \
+            "$src/desktop/DesktopInputDispatcher.kt" "$src/desktop/DesktopWireProtocol.kt" \
+            "$src/fec/ReedSolomonGf256.kt" "$src/fec/FecDecodeQueue.kt" \
+            Test/LanRemote/Unit/{Input,Fec,FecQueue,PhoneRelay}Properties.kt
+          java -cp "$jar:$sdk" org.lanremote.lanremote.phonehost.PhoneRelayPropertiesKt
+          java -cp "$jar:$sdk" org.lanremote.lanremote.desktop.InputPropertiesKt
+          java -cp "$jar:$sdk" org.lanremote.lanremote.fec.FecPropertiesKt
 
       - name: Stage APK and SHA-256
         run: |
@@ -155,6 +182,9 @@ jobs:
           LR_BOOST_INCLUDE: /usr/include
         run: bash Scripts/Build-LinuxWorkspace.sh --package --skip-tests
 
+      - name: Check Linux workspace updates without a display
+        run: cmake --build Apps/CrossPlatform/build/linux/x64/release --target lr_check_workspace
+
       - uses: actions/upload-artifact@v4
         with:
           name: lanremote-linux-deb
@@ -169,6 +199,12 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v4
+      - name: Check launcher logs and benchmark aggregation
+        run: |
+          powershell.exe -NoProfile -NonInteractive -File Test/LanRemote/Unit/WorkspaceProperties.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          pwsh.exe -NoProfile -NonInteractive -File Test/LanRemote/Unit/WorkspaceProperties.ps1
+
 
       - uses: ilammy/msvc-dev-cmd@v1
         with:
@@ -262,10 +298,10 @@ jobs:
           $ErrorActionPreference = 'Stop'
           cmake --preset windows-x64-shell -DCMAKE_BUILD_TYPE=Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build out/windows-x64-nmake --target lr_core lr_signaling lr_media lr_windows lr_desktop lr_runtime lr_core_tests lr_property_tests lr_tls_tests lr_win_input_tests lr_direct_lan_tests lr_receiver_view_tests LanRemoteReceiverService LanRemoteReceiverAgent
+          cmake --build out/windows-x64-nmake --target lr_core lr_signaling lr_media lr_windows lr_desktop lr_runtime lr_core_tests lr_property_tests lr_regression_tests lr_tls_tests lr_win_input_tests lr_fast_input_tests lr_direct_lan_tests lr_receiver_view_tests LanRemoteReceiverService LanRemoteReceiverAgent
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:PATH = "C:\deps\openssl-msvc\bin;C:\deps\gst-msvc\bin;$env:PATH"
-          foreach ($test in @('lr_core_tests.exe', 'lr_property_tests.exe', 'lr_tls_tests.exe', 'lr_receiver_view_tests.exe')) {
+          foreach ($test in @('lr_core_tests.exe', 'lr_property_tests.exe', 'lr_regression_tests.exe', 'lr_win_input_tests.exe', 'lr_fast_input_tests.exe', 'lr_tls_tests.exe', 'lr_receiver_view_tests.exe')) {
             Write-Host "=== Running $test ==="
             & "out\windows-x64-nmake\$test"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -12,18 +12,10 @@ extension _TerminalSessionList on _TerminalsPageState {
     return ColorOsBackdrop(
       Child: Scaffold(
         backgroundColor: Colors.transparent,
-        appBar: AppBar(
-          leading: Padding(
-            padding: const EdgeInsets.all(8),
-            child: GlassCircleAction(
-              Glyph: ColorOsGlyph.Back,
-              TooltipText: '返回',
-              OnPressed: () => Navigator.maybePop(Context),
-            ),
-          ),
-          centerTitle: true,
-          title: Text('${widget.Peer.Name} · 终端'),
-          actions: [
+        appBar: MobilePageBar(
+          Context,
+          Text('${widget.Peer.Name} · 终端'),
+          Actions: [
             Padding(
               padding: const EdgeInsets.only(right: 10),
               child: IconButton(
@@ -226,7 +218,6 @@ extension _TerminalSessionList on _TerminalsPageState {
                               Ink: Ink,
                               Muted: Muted,
                               Accent: Accent,
-                              Dark: Dark,
                               OnSpectate: () => _OpenInTab(
                                 Resume: _HostDirectory[I].ToBookmark(),
                                 ReadOnlySpectator: true,
@@ -448,7 +439,6 @@ class _HostSessionRow extends StatelessWidget {
     required this.Ink,
     required this.Muted,
     required this.Accent,
-    required this.Dark,
     required this.OnSpectate,
     required this.OnTakeover,
   });
@@ -457,7 +447,6 @@ class _HostSessionRow extends StatelessWidget {
   final Color Ink;
   final Color Muted;
   final Color Accent;
-  final bool Dark;
   final VoidCallback OnSpectate;
   final VoidCallback OnTakeover;
 

@@ -1,14 +1,14 @@
 #include <LanRemote/Media/FastInputChannel.hpp>
 #include "FastInputCodec.hpp"
+#include "FastInputWorker.hpp"
+#include "InputRetries.hpp"
 
 #include <boost/asio/as_tuple.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
-#include <boost/asio/executor_work_guard.hpp>
 #include <boost/asio/ip/udp.hpp>
 #include <boost/asio/post.hpp>
 #include <boost/asio/steady_timer.hpp>
-#include <boost/asio/strand.hpp>
 #include <boost/asio/use_awaitable.hpp>
 
 #include <algorithm>
@@ -16,7 +16,6 @@
 #include <chrono>
 #include <mutex>
 #include <stdexcept>
-#include <thread>
 #include <vector>
 
 namespace lr::media
@@ -27,23 +26,14 @@ namespace lr::media
         using asio::ip::udp;
     } // namespace
 
-    struct FastInputSender::Impl : std::enable_shared_from_this<Impl>
+    struct FastInputSender::Impl : detail::FastInputWorker, std::enable_shared_from_this<Impl>
     {
-        struct PendingReliableEntry
-        {
-            std::uint32_t Seq = 0;
-            std::array<std::uint8_t, detail::FastPacketSize> Packet{};
-            std::chrono::steady_clock::time_point NextRetry{};
-            unsigned Retries = 0;
-        };
+        using Retries = detail::InputRetries<detail::FastPacketSize>;
 
         Impl(asio::io_context& /*ExternalIo*/, const FastInputOfferInfo& Offer,
             std::vector<Address> HostCandidates)
-            : WorkGuard_(asio::make_work_guard(PrivateIo_)),
-              Strand_(asio::make_strand(PrivateIo_)),
-              Socket_(Strand_),
-              ProbeTimer_(Strand_),
-              RetransmitTimer_(Strand_),
+            : ProbeTimer_(Io_),
+              RetransmitTimer_(Io_),
               Key0_(Offer.Key0),
               Key1_(Offer.Key1),
               Origin_(std::chrono::steady_clock::now())
@@ -60,6 +50,7 @@ namespace lr::media
                 throw std::runtime_error("fast input sender socket bind failed");
             }
             detail::ApplyLowLatencyUdpOptions(Socket_);
+            NonBlocking_ = Socket_.non_blocking();
             LocalPort_ = Socket_.local_endpoint().port();
             NativeSock_.store(static_cast<std::uintptr_t>(Socket_.native_handle()),
                 std::memory_order_release);
@@ -82,71 +73,40 @@ namespace lr::media
             }
         }
 
-        ~Impl()
-        {
-            Close();
-        }
-
         void Start()
         {
-            auto Self = shared_from_this();
-            asio::co_spawn(Strand_, [Self]() -> asio::awaitable<void> { co_await Self->RecvLoop(); },
-                asio::detached);
-            asio::co_spawn(Strand_, [Self]() -> asio::awaitable<void> { co_await Self->ProbeLoop(); },
-                asio::detached);
-            asio::co_spawn(Strand_,
-                [Self]() -> asio::awaitable<void> { co_await Self->RetransmitLoop(); }, asio::detached);
-            Worker_ = std::thread(
-                [this]()
-                {
-#ifdef _WIN32
-                    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
-#endif
-                    PrivateIo_.run();
-                });
+            asio::co_spawn(Io_, RecvLoop(), asio::detached);
+            asio::co_spawn(Io_, ProbeLoop(), asio::detached);
+            asio::co_spawn(Io_, RetransmitLoop(), asio::detached);
+            Launch(shared_from_this(), false);
         }
 
         auto ProbeLoop() -> asio::awaitable<void>
         {
             unsigned FastProbes = 0;
-            while (!Stopped_.load(std::memory_order_acquire))
+            std::uint32_t Sequence = 0;
+            while (!Stopped() && Socket_.is_open())
             {
-                if (Ready_.load(std::memory_order_acquire))
+                bool Ready = Ready_.load(std::memory_order_acquire);
+                if (Ready && Clock::now() - LastPong_ > std::chrono::milliseconds(750))
                 {
-                    const auto LastMs = LastPongMs_.load(std::memory_order_acquire);
-                    const auto NowMs = static_cast<std::uint64_t>(
-                        std::chrono::duration_cast<std::chrono::milliseconds>(
-                            std::chrono::steady_clock::now() - Origin_)
-                            .count());
-                    if (LastMs > 0 && NowMs > LastMs + 750u)
-                    {
-                        Ready_.store(false, std::memory_order_release);
-                        FastProbes = 0;
-                    }
+                    Ready = false;
+                    Ready_.store(false, std::memory_order_release);
+                    FastProbes = 0;
                 }
                 std::array<std::uint8_t, 10> Zero{};
                 const std::uint32_t NowUs = detail::NowLow32Us(Origin_);
-                const std::uint32_t Seq = PingSeq_.fetch_add(1, std::memory_order_relaxed) + 1;
-                const auto Ping = detail::BuildFastPacket(detail::FastKindPing, Seq, NowUs, 0, Zero,
+                const auto Ping = detail::BuildFastPacket(detail::FastKindPing, ++Sequence, NowUs, 0, Zero,
                     Key0_, Key1_);
 
-                if (Ready_.load(std::memory_order_acquire))
+                boost::system::error_code SendEc;
+                if (Ready)
                 {
-                    if (!Socket_.is_open())
-                    {
-                        break;
-                    }
-                    boost::system::error_code SendEc;
                     Socket_.send_to(asio::buffer(Ping), ActivePeer_, 0, SendEc);
                     ProbeTimer_.expires_after(std::chrono::milliseconds(200));
                 }
                 else
                 {
-                    if (!Socket_.is_open())
-                    {
-                        break;
-                    }
-                    boost::system::error_code SendEc;
                     for (const auto& Target : Candidates_)
                     {
                         Socket_.send_to(asio::buffer(Ping), Target, 0, SendEc);
@@ -212,45 +172,18 @@ namespace lr::media
 
         auto RetransmitLoop() -> asio::awaitable<void>
         {
-            while (!Stopped_.load(std::memory_order_acquire))
+            Retries::Batch Due;
+            while (!Stopped())
             {
-                std::vector<std::array<std::uint8_t, detail::FastPacketSize>> Due;
-                bool HasPending = false;
-                const auto Now = std::chrono::steady_clock::now();
+                PendingReliable_.Collect(Clock::now(), Ready_.load(std::memory_order_acquire), Due);
+                for (std::size_t I = 0; I < Due.Count; ++I)
                 {
-                    std::scoped_lock Guard(ReliableMutex_);
-                    if (!Ready_.load(std::memory_order_acquire))
-                    {
-                        PendingReliable_.clear();
-                    }
-                    else
-                    {
-                        for (auto It = PendingReliable_.begin(); It != PendingReliable_.end();)
-                        {
-                            if (Now >= It->NextRetry)
-                            {
-                                if (It->Retries >= 12)
-                                {
-                                    It = PendingReliable_.erase(It);
-                                    continue;
-                                }
-                                Due.push_back(It->Packet);
-                                ++It->Retries;
-                                It->NextRetry =
-                                    Now + std::chrono::milliseconds(It->Retries <= 4 ? 15 : 25);
-                            }
-                            ++It;
-                        }
-                        HasPending = !PendingReliable_.empty();
-                    }
+                    (void)SendRawPacket(Due.Packets[I]);
                 }
-                for (const auto& Pkt : Due)
-                {
-                    (void)SendRawPacket(Pkt);
-                }
-                RetransmitTimer_.expires_after(std::chrono::milliseconds(HasPending ? 15 : 120));
+                // 空队列一直等待首个包或关停。只有更早的截止时刻才需要唤醒。
+                RetransmitTimer_.expires_at(Due.Next);
                 auto [Ec] = co_await RetransmitTimer_.async_wait(asio::as_tuple(asio::use_awaitable));
-                if (Ec && Stopped_.load(std::memory_order_acquire))
+                if (Ec && Stopped())
                 {
                     break;
                 }
@@ -261,13 +194,15 @@ namespace lr::media
         {
             std::array<std::uint8_t, 128> Buf{};
             udp::endpoint Sender;
-            while (!Stopped_.load(std::memory_order_acquire))
+            while (!Stopped())
             {
                 auto [Ec, Bytes] = co_await Socket_.async_receive_from(asio::buffer(Buf), Sender,
                     asio::as_tuple(asio::use_awaitable));
+                if (Stopped())
+                    break;
                 if (Ec)
                 {
-                    if (Stopped_.load(std::memory_order_acquire) || Ec == asio::error::operation_aborted)
+                    if (Ec == asio::error::operation_aborted)
                     {
                         break;
                     }
@@ -287,17 +222,8 @@ namespace lr::media
                 if (Kind == detail::FastKindReliableAck)
                 {
                     const std::uint32_t AckSeq = lr::detail::ReadBe32(Buf.data() + 4);
-                    {
-                        std::scoped_lock Guard(ReliableMutex_);
-                        std::erase_if(PendingReliable_,
-                            [AckSeq](const PendingReliableEntry& Entry) { return Entry.Seq == AckSeq; });
-                    }
-                    LastPongMs_.store(
-                        static_cast<std::uint64_t>(
-                            std::chrono::duration_cast<std::chrono::milliseconds>(
-                                std::chrono::steady_clock::now() - Origin_)
-                                .count()),
-                        std::memory_order_release);
+                    PendingReliable_.Acknowledge(AckSeq);
+                    LastPong_ = Clock::now();
                     HandleCursorByte(Buf[14], Buf[15]);
                     continue;
                 }
@@ -317,12 +243,7 @@ namespace lr::media
                 }
                 ActivePeer_ = Sender;
                 ActivePeerPacked_.store(detail::PackEndpoint(Sender), std::memory_order_release);
-                LastPongMs_.store(
-                    static_cast<std::uint64_t>(
-                        std::chrono::duration_cast<std::chrono::milliseconds>(
-                            std::chrono::steady_clock::now() - Origin_)
-                            .count()),
-                    std::memory_order_release);
+                LastPong_ = Clock::now();
                 Ready_.store(true, std::memory_order_release);
                 HandleCursorByte(Buf[14], Buf[15]);
             }
@@ -330,7 +251,8 @@ namespace lr::media
 
         auto TrySend(const Input& Event, std::uint16_t DisplayId) noexcept -> bool
         {
-            if (Stopped_.load(std::memory_order_acquire) || !Ready_.load(std::memory_order_acquire))
+            if (!NonBlocking_ || Stopped() ||
+                !Ready_.load(std::memory_order_acquire))
             {
                 return false;
             }
@@ -349,7 +271,8 @@ namespace lr::media
         auto TrySendReliable(const Input& Event, std::uint16_t DisplayId,
             std::optional<Input> PrecedingMove) noexcept -> bool
         {
-            if (Stopped_.load(std::memory_order_acquire) || !Ready_.load(std::memory_order_acquire))
+            if (!NonBlocking_ || Stopped() ||
+                !Ready_.load(std::memory_order_acquire))
             {
                 return false;
             }
@@ -364,29 +287,22 @@ namespace lr::media
             const std::uint32_t Seq = ReliableSeq_.fetch_add(1, std::memory_order_relaxed) + 1;
             const auto Packet = detail::BuildFastPacket(detail::FastKindReliableInput, Seq,
                 detail::NowLow32Us(Origin_), DisplayId, Payload, Key0_, Key1_);
-            if (!SendRawPacket(Packet))
+            const auto Result = PendingReliable_.Send(Seq, Packet, [this](const auto& Bytes)
+                { return !Stopped() && SendRawPacket(Bytes); });
+            if (!Result.Sent)
             {
                 return false;
             }
-            bool WakeRetransmit = false;
-            try
+            if (Result.Wake)
             {
-                std::scoped_lock Guard(ReliableMutex_);
-                WakeRetransmit = PendingReliable_.empty();
-                if (PendingReliable_.size() >= 64)
-                {
-                    PendingReliable_.erase(PendingReliable_.begin());
-                }
-                PendingReliable_.push_back(
-                    {Seq, Packet, std::chrono::steady_clock::now() + std::chrono::milliseconds(15), 0});
-            }
-            catch (...)
-            {
-            }
-            if (WakeRetransmit)
-            {
-                auto Self = shared_from_this();
-                asio::post(Strand_, [Self]() { Self->RetransmitTimer_.cancel(); });
+                asio::post(Io_,
+                    [Weak = weak_from_this()]
+                    {
+                        if (const auto Self = Weak.lock())
+                        {
+                            Self->RetransmitTimer_.cancel();
+                        }
+                    });
             }
             PacketsSent_.fetch_add(1, std::memory_order_relaxed);
             return true;
@@ -394,58 +310,32 @@ namespace lr::media
 
         void Close()
         {
-            {
-                std::scoped_lock Guard(CursorMutex_);
-                CursorCallback_ = {};
-            }
-            {
-                std::scoped_lock Guard(ReliableMutex_);
-                PendingReliable_.clear();
-            }
             if (!Stopped_.exchange(true, std::memory_order_acq_rel))
             {
                 Ready_.store(false, std::memory_order_release);
                 NativeSock_.store(0, std::memory_order_release);
-                asio::post(Strand_,
-                    [this]()
-                    {
-                        ProbeTimer_.cancel();
-                        RetransmitTimer_.cancel();
-                        boost::system::error_code Ec;
-                        Socket_.close(Ec);
-                        WorkGuard_.reset();
-                    });
-            }
-            std::thread ToJoin;
-            {
-                std::scoped_lock Guard(WorkerMutex_);
-                if (Worker_.joinable() && Worker_.get_id() != std::this_thread::get_id())
+                PendingReliable_.Clear();
+                CursorCallback Old;
                 {
-                    ToJoin = std::move(Worker_);
+                    std::scoped_lock Guard(CursorMutex_);
+                    Old.swap(CursorCallback_);
                 }
+                Stop(ProbeTimer_, RetransmitTimer_);
             }
-            if (ToJoin.joinable())
-            {
-                ToJoin.join();
-            }
+            Join();
         }
 
-        asio::io_context PrivateIo_;
-        asio::executor_work_guard<asio::io_context::executor_type> WorkGuard_;
-        asio::strand<asio::io_context::executor_type> Strand_;
-        udp::socket Socket_;
         asio::steady_timer ProbeTimer_;
         asio::steady_timer RetransmitTimer_;
-        std::mutex WorkerMutex_;
-        std::thread Worker_;
-        std::mutex ReliableMutex_;
-        std::vector<PendingReliableEntry> PendingReliable_;
+        Retries PendingReliable_;
+        bool NonBlocking_ = false;
         std::mutex CursorMutex_;
         CursorCallback CursorCallback_;
         std::atomic<std::uint8_t> RemoteCursorShape_{static_cast<std::uint8_t>(CursorShapeId::Arrow)};
         std::atomic<std::uintptr_t> NativeSock_{0};
         std::atomic<std::uint64_t> ActivePeerPacked_{0};
-        std::atomic<std::uint64_t> LastPongMs_{0};
+        // 收包和探针在同一 Strand 上运行。Ready_ 区分首个响应，起始毫秒也是有效时刻。
+        Clock::time_point LastPong_{};
         std::uint64_t Key0_ = 0;
         std::uint64_t Key1_ = 0;
         std::uint16_t LocalPort_ = 0;
@@ -453,10 +343,8 @@ namespace lr::media
         std::vector<udp::endpoint> Candidates_;
         udp::endpoint ActivePeer_;
         std::atomic_bool Ready_{false};
-        std::atomic_bool Stopped_{false};
         std::atomic<std::uint32_t> InputSeq_{0};
         std::atomic<std::uint32_t> ReliableSeq_{0};
-        std::atomic<std::uint32_t> PingSeq_{0};
         std::atomic<std::uint32_t> InputRttUs_{0xFFFFFFFFu};
         std::atomic<std::uint64_t> PacketsSent_{0};
     };
@@ -480,7 +368,8 @@ namespace lr::media
 
     auto FastInputSender::Ready() const noexcept -> bool
     {
-        return State_ && State_->Ready_.load(std::memory_order_acquire);
+        return State_ && !State_->Stopped() &&
+            State_->Ready_.load(std::memory_order_acquire);
     }
 
     auto FastInputSender::InputRttMs() const noexcept -> double
@@ -512,7 +401,8 @@ namespace lr::media
             return;
         }
         std::scoped_lock Guard(State_->CursorMutex_);
-        State_->CursorCallback_ = std::move(OnCursor);
+        if (!State_->Stopped())
+            State_->CursorCallback_.swap(OnCursor);
     }
 
     auto FastInputSender::TrySend(const Input& Event, std::uint16_t DisplayId) noexcept -> bool

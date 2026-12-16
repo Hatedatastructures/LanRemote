@@ -2,9 +2,10 @@
 
 #include <glib/gstdio.h>
 
-#include <algorithm>
 #include <limits>
+#include <map>
 #include <string_view>
+#include <utility>
 
 namespace lanremote
 {
@@ -118,40 +119,63 @@ namespace lanremote
 
     } // namespace
 
-    FlValue* WorkspaceValue(const WorkspaceData& Local, const lr::viewer::Snapshot& State, GtkWindow* Window)
+    auto WorkspaceData::Discover(std::vector<DiscoveredDevice> Found)
+        -> void
     {
-        g_autoptr(FlValue) Map = fl_value_new_map();
-        Text(Map, "machine", Local.Machine);
-        auto* Devices = fl_value_new_list();
-        fl_value_set_string_take(Map, "devices", Devices);
-        std::vector<lr::Address> Shown;
+        Nearby_ = std::move(Found);
+        Rows_.reset();
+    }
+
+    auto WorkspaceData::Connected(const lr::Digest& Peer, std::int64_t At)
+        -> void
+    {
+        LastConnected_[Peer] = At;
+        Rows_.reset();
+    }
+
+    auto WorkspaceData::Devices(const lr::viewer::Snapshot& State)
+        -> FlValue*
+    {
+        if (Rows_ && PeerRevision_ == State.PeerRevision)
+        {
+            return fl_value_ref(Rows_.get());
+        }
+        g_autoptr(FlValue) List = fl_value_new_list();
+        struct Entry
+        {
+            const DiscoveredDevice* First = nullptr;
+            bool Shown = false;
+        };
+        std::map<lr::Address, Entry> ByAddress;
+        for (const auto& Advertised : Nearby_)
+            ByAddress.try_emplace(Advertised.Address, Entry{&Advertised});
         for (const auto& Peer : State.Peers)
         {
             auto* Row = fl_value_new_map();
-            fl_value_append_take(Devices, Row);
+            fl_value_append_take(List, Row);
             Text(Row, "id", lr::Hex(Peer.Fingerprint));
             Text(Row, "name", Peer.Name);
             Text(Row, "address", Peer.Address.Ip.Str());
-            const auto Advertised = std::ranges::find(Local.Nearby, Peer.Address, &DiscoveredDevice::Address);
-            Text(Row, "system", Advertised == Local.Nearby.end() ? "Windows" : Advertised->System);
+            auto& Device = ByAddress[Peer.Address];
+            Device.Shown = true;
+            Text(Row, "system", Device.First ? Device.First->System : "Windows");
             Flag(Row, "trusted", true);
-            Flag(Row, "nearby", Advertised != Local.Nearby.end());
+            Flag(Row, "nearby", Device.First != nullptr);
             Flag(Row, "hub", false);
             Flag(Row, "pinned", false);
             Flag(Row, "direct", false);
-            const auto It = Local.LastConnected.find(Peer.Fingerprint);
-            Number(Row, "lastConnected", It == Local.LastConnected.end() ? 0 : It->second);
-            Shown.push_back(Peer.Address);
+            const auto It = LastConnected_.find(Peer.Fingerprint);
+            Number(Row, "lastConnected", It == LastConnected_.end() ? 0 : It->second);
         }
-        for (const auto& Advertised : Local.Nearby)
+        for (const auto& Advertised : Nearby_)
         {
-            if (std::ranges::find(Shown, Advertised.Address) != Shown.end())
+            if (std::exchange(ByAddress.at(Advertised.Address).Shown, true))
                 continue;
-            Shown.push_back(Advertised.Address);
+            const auto Address = Advertised.Address.Ip.Str();
             auto* Row = fl_value_new_map();
-            fl_value_append_take(Devices, Row);
-            Text(Row, "id", Advertised.Address.Ip.Str());
-            Text(Row, "address", Advertised.Address.Ip.Str());
+            fl_value_append_take(List, Row);
+            Text(Row, "id", Address);
+            Text(Row, "address", Address);
             Text(Row, "name", Advertised.Name);
             Text(Row, "system", Advertised.System);
             Flag(Row, "nearby", true);
@@ -161,6 +185,16 @@ namespace lanremote
             Flag(Row, "direct", false);
             Number(Row, "lastConnected", 0);
         }
+        Rows_.reset(g_steal_pointer(&List));
+        PeerRevision_ = State.PeerRevision;
+        return fl_value_ref(Rows_.get());
+    }
+
+    FlValue* WorkspaceValue(WorkspaceData& Local, const lr::viewer::Snapshot& State, GtkWindow* Window)
+    {
+        g_autoptr(FlValue) Map = fl_value_new_map();
+        Text(Map, "machine", Local.Machine);
+        fl_value_set_string_take(Map, "devices", Local.Devices(State));
         auto* Interfaces = fl_value_new_list();
         fl_value_set_string_take(Map, "interfaces", Interfaces);
         for (auto Address : Local.Interfaces)
@@ -224,7 +258,7 @@ namespace lanremote
 
         GdkRectangle Size{};
         int Scale = 1;
-        if (auto* Gdk = gtk_widget_get_window(GTK_WIDGET(Window)))
+        if (auto* Gdk = Window ? gtk_widget_get_window(GTK_WIDGET(Window)) : nullptr)
         {
             if (auto* Monitor = gdk_display_get_monitor_at_window(gdk_window_get_display(Gdk), Gdk))
             {
@@ -235,6 +269,31 @@ namespace lanremote
         Number(Map, "viewerWidth", Size.width * Scale);
         Number(Map, "viewerHeight", Size.height * Scale);
         return g_steal_pointer(&Map);
+    }
+
+    auto SameWorkspace(FlValue* Previous, FlValue* Next)
+        -> bool
+    {
+        const auto Count = fl_value_get_length(Next);
+        if (Count != fl_value_get_length(Previous))
+        {
+            return false;
+        }
+        for (std::size_t I = 0; I < Count; ++I)
+        {
+            if (!fl_value_equal(fl_value_get_map_key(Previous, I), fl_value_get_map_key(Next, I)))
+            {
+                return fl_value_equal(Previous, Next);
+            }
+            auto* Before = fl_value_get_map_value(Previous, I);
+            auto* After = fl_value_get_map_value(Next, I);
+            // 重复发布时设备列表由两份消息共同持有，不需要递归遍历每台设备。
+            if (Before != After && !fl_value_equal(Before, After))
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     std::string TextArg(FlValue* Args, const char* Key)

@@ -172,35 +172,7 @@ namespace lr::media
                 const std::uint32_t Seq = lr::detail::ReadBe32(Payload.data());
                 // 立即回送 4B Seq ACK，即便重复到达也要确认以终止客户端重传。
                 SendUdpControlOrAudio(detail::UdpKindInputAck, Payload.first(4));
-                bool IsFresh = false;
-                if (!UdpReliableInit_)
-                {
-                    UdpReliableInit_ = true;
-                    UdpReliableHighestSeq_ = Seq;
-                    UdpReliableMask_ = 1ull;
-                    IsFresh = true;
-                }
-                else
-                {
-                    const std::uint32_t Forward = Seq - UdpReliableHighestSeq_;
-                    if (Forward != 0 && Forward < 0x80000000u)
-                    {
-                        UdpReliableMask_ =
-                            Forward >= 64u ? 1ull : ((UdpReliableMask_ << Forward) | 1ull);
-                        UdpReliableHighestSeq_ = Seq;
-                        IsFresh = true;
-                    }
-                    else if (Forward != 0)
-                    {
-                        const std::uint32_t Back = UdpReliableHighestSeq_ - Seq;
-                        if (Back < 64u && (UdpReliableMask_ & (1ull << Back)) == 0)
-                        {
-                            UdpReliableMask_ |= (1ull << Back);
-                            IsFresh = true;
-                        }
-                    }
-                }
-                if (IsFresh)
+                if (UdpReliable_.Accept(Seq))
                 {
                     if (const auto Event = DecodeInput(Payload.subspan(4, InputPacket{}.size())))
                     {
@@ -279,38 +251,38 @@ namespace lr::media
             std::scoped_lock Guard(UdpPeerMutex_);
             Peer = UdpPeerEndpoint_;
         }
-        std::shared_ptr<const std::vector<std::vector<std::uint8_t>>> CachedShards;
+        UdpFrameCacheEntry Cached;
         {
             std::scoped_lock Guard(UdpNackMutex_);
             for (const auto& Entry : UdpNackRing_)
             {
-                if (Entry.FrameId == FrameId && Entry.SliceIdx == SliceIdx)
+                if (Entry.Packets && Entry.FrameId == FrameId && Entry.SliceIdx == SliceIdx)
                 {
-                    CachedShards = Entry.Shards;
+                    Cached = Entry;
                     break;
                 }
             }
         }
-        if (!CachedShards || CachedShards->empty())
+        if (!Cached.Packets)
         {
             return;
         }
         auto Sock = UdpSocket_;
         auto Alive = UdpAliveToken_;
         boost::asio::post(*UdpStrand_,
-            [Sock, Alive, Peer, CachedShards, MissingMask]()
+            [Sock, Alive, Peer, Cached, MissingMask]()
             {
                 if (!Alive->load(std::memory_order_acquire) || !Sock->is_open())
                 {
                     return;
                 }
                 boost::system::error_code Ec;
-                const std::size_t Count = std::min<std::size_t>(CachedShards->size(), 64u);
+                const auto Count = std::min<std::size_t>(Cached.Count, 64u);
                 for (std::size_t I = 0; I < Count; ++I)
                 {
                     if ((MissingMask & (1ull << I)) != 0)
                     {
-                        Sock->send_to(boost::asio::buffer((*CachedShards)[I]), Peer, 0, Ec);
+                        Sock->send_to(Cached.Packet(I), Peer, 0, Ec);
                     }
                 }
             });
@@ -441,17 +413,26 @@ namespace lr::media
                         : 0u;
 
                     const std::size_t TotalShards = DataShards + ParityShards;
-                    auto Shards = std::make_shared<std::vector<std::vector<std::uint8_t>>>();
-                    Shards->resize(TotalShards);
-                    std::vector<std::span<const std::uint8_t>> DataViews;
-                    std::vector<std::span<std::uint8_t>> ParityViews;
-                    DataViews.reserve(DataShards);
-                    ParityViews.reserve(ParityShards);
+                    const std::size_t PacketSize = detail::UdpShardHeaderSize + ShardSize;
+                    // 只对齐正文。分片头和正文在投递前全部写入，首部偏移和包间空隙均不发送。
+                    constexpr std::size_t Mask = 31;
+                    const auto Stride = (PacketSize + Mask) & ~Mask;
+                    const auto Capacity = TotalShards * Stride;
+                    auto Storage = std::make_shared_for_overwrite<std::uint8_t[]>(Capacity + Mask);
+                    const auto First = reinterpret_cast<std::uintptr_t>(Storage.get() + detail::UdpShardHeaderSize);
+                    const auto Padding = (0u - First) & Mask;
+                    const auto Packets = std::span(Storage.get() + Padding, Capacity);
+                    const auto& Fec = lr::ReedSolomonFec::Cached(DataShards, ParityShards);
+                    const auto Slice = std::span(*CipherFrame).subspan(SliceBegin, SliceLen);
+                    auto Bodies = Packets.subspan(detail::UdpShardHeaderSize);
+                    if (!Fec.EncodeInterleaved(Slice, Bodies, Stride))
+                    {
+                        return;
+                    }
 
                     for (std::size_t I = 0; I < TotalShards; ++I)
                     {
-                        auto& Pkt = (*Shards)[I];
-                        Pkt.assign(detail::UdpShardHeaderSize + ShardSize, 0);
+                        auto Pkt = Packets.subspan(I * Stride, PacketSize);
                         Pkt[0] = 'L';
                         Pkt[1] = 'U';
                         Pkt[2] = detail::UdpKindVideoShard;
@@ -464,32 +445,6 @@ namespace lr::media
                         Pkt[11] = SliceInfo;
                         lr::detail::WriteBe32(Pkt.data() + 12, static_cast<std::uint32_t>(SliceLen));
                         lr::detail::WriteBe32(Pkt.data() + 16, TsUs32);
-                        if (I < DataShards)
-                        {
-                            const std::size_t Offset = I * ShardSize;
-                            if (Offset < SliceLen)
-                            {
-                                const std::size_t CopyLen = std::min(ShardSize, SliceLen - Offset);
-                                std::memcpy(Pkt.data() + detail::UdpShardHeaderSize,
-                                    CipherFrame->data() + SliceBegin + Offset, CopyLen);
-                            }
-                            DataViews.emplace_back(
-                                Pkt.data() + detail::UdpShardHeaderSize, ShardSize);
-                        }
-                        else
-                        {
-                            ParityViews.emplace_back(
-                                Pkt.data() + detail::UdpShardHeaderSize, ShardSize);
-                        }
-                    }
-
-                    const auto& Fec = lr::ReedSolomonFec::Cached(DataShards, ParityShards);
-                    (void)Fec.Encode(DataViews, ParityViews);
-
-                    // 为每个分片写入 64 位 SipHash-1-3 认证标签（覆盖头部前 20B + 分片载荷）
-                    for (std::size_t I = 0; I < TotalShards; ++I)
-                    {
-                        auto& Pkt = (*Shards)[I];
                         std::uint64_t Mac =
                             lr::SipHash13(K0, K1, std::span<const std::uint8_t>(Pkt.data(), 20));
                         Mac ^= lr::SipHash13(K0 ^ 0x9E3779B97F4A7C15ull, K1,
@@ -498,30 +453,25 @@ namespace lr::media
                         lr::detail::WriteBe64(Pkt.data() + 20, Mac);
                     }
 
-                    // 零拷贝共享存入 NACK 环形缓存供丢包选择性补发
-                    std::shared_ptr<const std::vector<std::vector<std::uint8_t>>> ConstShards = Shards;
+                    // 计算线程只发布已填满的只读批次。补发与首次发送各持有一份共享引用。
+                    const UdpFrameCacheEntry Batch{FrameId, static_cast<std::uint8_t>(SliceIdx),
+                        PacketSize, Stride, TotalShards, {std::move(Storage), Packets.data()}};
                     {
                         std::scoped_lock Guard(Self->UdpNackMutex_);
-                        if (Self->UdpNackRing_.size() >= detail::UdpNackHistoryFrames)
-                        {
-                            Self->UdpNackRing_.erase(Self->UdpNackRing_.begin());
-                        }
-                        Self->UdpNackRing_.push_back(UdpFrameCacheEntry{
-                            FrameId, static_cast<std::uint8_t>(SliceIdx), ConstShards});
+                        Self->UdpNackRing_[Self->NextNackSlot_] = Batch;
+                        Self->NextNackSlot_ = (Self->NextNackSlot_ + 1) % Self->UdpNackRing_.size();
                     }
-
-                    // 3) 投递回 Boost.Asio 网络 strand 零等待有序非阻塞发送（严禁在共享 I/O strand 忙等阻塞 Pong/输入 ACK）
                     boost::asio::post(Strand,
-                        [Sock, Alive, Peer, ConstShards]()
+                        [Sock, Alive, Peer, Batch]()
                         {
                             if (!Alive->load(std::memory_order_acquire) || !Sock->is_open())
                             {
                                 return;
                             }
                             boost::system::error_code Ec;
-                            for (const auto& Pkt : *ConstShards)
+                            for (std::size_t I = 0; I < Batch.Count; ++I)
                             {
-                                Sock->send_to(boost::asio::buffer(Pkt), Peer, 0, Ec);
+                                Sock->send_to(Batch.Packet(I), Peer, 0, Ec);
                             }
                         });
                 }

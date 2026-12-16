@@ -1,8 +1,14 @@
 #include <LanRemote/Platform/Windows/Desktop.hpp>
+#include <LanRemote/Platform/Windows/Detail/Desktop/Pointer.hpp>
+#include <LanRemote/Platform/Windows/Detail/Display/CcdTopology.hpp>
+#include <LanRemote/Platform/Windows/Detail/SessionStyle.hpp>
 
 #include <windows.h>
 
+#include <algorithm>
+#include <cstdint>
 #include <iostream>
+#include <random>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -168,9 +174,215 @@ namespace lr::windows
     }
 } // namespace lr::windows
 
+/** @brief db196cb 仅构造内存快照，验证已有屏幕可重排、移动，但不可消失或改变尺寸。 */
+static auto CheckDisplaySnapshots(std::mt19937& Random) -> void
+{
+    namespace Ccd = lr::windows::detail;
+    Ccd::DisplayConfiguration Before;
+    const UINT Count = 1 + Random() % 10;
+    for (UINT I = 0; I < Count; ++I)
+    {
+        auto& Path = Before.Paths.emplace_back();
+        Path.flags = DISPLAYCONFIG_PATH_ACTIVE;
+        Path.targetInfo.id = I / 2;
+        Path.targetInfo.adapterId.LowPart = I % 2;
+        Path.sourceInfo.id = I;
+        Path.sourceInfo.modeInfoIdx = I;
+        auto& Mode = Before.Modes.emplace_back();
+        Mode.infoType = DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE;
+        Mode.id = I;
+        Mode.sourceMode.width = 800 + Random() % 3840;
+        Mode.sourceMode.height = 600 + Random() % 2160;
+    }
+    auto Current = Before;
+    const Ccd::Target Owned{{}, Count};
+    auto& Added = Current.Paths.emplace_back();
+    Added.flags = DISPLAYCONFIG_PATH_ACTIVE;
+    Added.targetInfo.id = Owned.Id;
+    for (auto& Mode : Current.Modes)
+    {
+        Mode.sourceMode.position.x = static_cast<LONG>(Random() % 20000) - 10000;
+    }
+    std::shuffle(Current.Paths.begin(), Current.Paths.end(), Random);
+    Check(Ccd::KeepsExistingDisplays(Before, Current, Owned), "reordering lost a display");
+    auto& Width = Current.Modes[Random() % Count].sourceMode.width;
+    ++Width;
+    Check(!Ccd::KeepsExistingDisplays(Before, Current, Owned), "changed resolution was ignored");
+    --Width;
+    for (auto& Path : Current.Paths)
+    {
+        if (Path.targetInfo.id != Owned.Id)
+        {
+            Path.flags = 0;
+            Check(!Ccd::KeepsExistingDisplays(Before, Current, Owned), "missing display was ignored");
+            Path.flags = DISPLAYCONFIG_PATH_ACTIVE;
+        }
+    }
+}
+
+/** @brief 最后一条有效坐标后可能只有黑边、离开、失焦或旧代次的冲刷消息。 */
+static auto CheckPointerMoves() -> void
+{
+    namespace Desktop = lr::windows::detail;
+    const auto Start = Clock::time_point{} + std::chrono::seconds(1);
+    for (unsigned Gap = 1; Gap <= 1500; ++Gap)
+    {
+        for (const bool CanPost : {false, true})
+        {
+            Desktop::PointerMoves Moves;
+            unsigned Posts = 0;
+            const auto Post = [&]
+            {
+                ++Posts;
+                return CanPost;
+            };
+            Moves.LastEmit = Start;
+            const auto At = Start + std::chrono::microseconds(Gap);
+            const bool Immediate = Moves.Queue({InputKind::Move, 1, 1}, At, Post);
+            Check(Immediate == (Gap >= 1000 || !CanPost), "incorrect synchronous move fallback");
+            if (Immediate)
+            {
+                Check(Moves.Pending && Moves.Pending->A == 1, "immediate move dropped");
+                continue;
+            }
+            for (std::uint16_t X = 2; X <= 16; ++X)
+            {
+                Check(!Moves.Queue({InputKind::Move, X, 1}, At, Post), "burst flushed early");
+            }
+            Check(Posts == 1 && !Moves.OnMessage(false) && Moves.Posted, "stale flush consumed current move");
+            Check(Moves.OnMessage(true) && Moves.Pending && Moves.Pending->A == 16,
+                "last valid move dropped");
+            Moves.Pending.reset();
+            Check(!Moves.OnMessage(true), "duplicate move after delivery");
+            Check(!Moves.Queue({InputKind::Move, 17, 1}, At, Post), "move not queued");
+            Moves.Pending.reset(); // 按键同步取走坐标，但队列中仍有通知。
+            Check(!Moves.Queue({InputKind::Move, 18, 1}, At, Post) && Posts == 2,
+                "ordered click duplicated the flush message");
+            Moves = {};
+            Check(!Moves.OnMessage(false) && !Moves.Pending, "move survived focus loss");
+        }
+    }
+}
+
+/** @brief 0.6.39 前的触控序列中断可能导致后续实体鼠标一直被过滤。 */
+static auto CheckInterruptedTouch(std::mt19937& Random) -> void
+{
+    TouchGesture Touch;
+    const bool Trackpad = Random() % 2 != 0;
+    const unsigned Id = Random() % 65534 + 1;
+    const auto Sample = [&](unsigned Finger, TouchPhase Phase)
+    {
+        return Touch.Update({Finger, Phase, static_cast<int>(Random() % 800),
+                                static_cast<int>(Random() % 600), Clock::time_point{}},
+            {0, 0, 800, 600}, 144, Trackpad);
+    };
+    Sample(Id, TouchPhase::Down);
+    if (Random() % 2)
+    {
+        Sample(Id + 1, TouchPhase::Down);
+    }
+    for (unsigned I = Random() % 10; I; --I)
+    {
+        Sample(Id, TouchPhase::Move);
+    }
+    unsigned Released = 0;
+    const auto Release = [&]
+    {
+        ++Released;
+        Touch.Reset();
+    };
+    namespace Desktop = lr::windows::detail;
+    Check(Desktop::IgnoreMouse(true, 0, Touch, Release) &&
+            Desktop::IgnoreMouse(false, 0xff515780u | (Random() & 127u), Touch, Release) && !Released &&
+            Touch.Active(),
+        "promoted mouse interrupted touch");
+    Check(!Desktop::IgnoreMouse(false, 0, Touch, Release) && Released == 1 && !Touch.Active(),
+        "physical mouse was suppressed after lost touch");
+    Check(!Sample(Id, TouchPhase::Up).Count && !Sample(Id + 1, TouchPhase::Up).Count &&
+            !Desktop::IgnoreMouse(false, 0, Touch, Release) && Released == 1,
+        "late contact generated a second release or click");
+}
+
+/** @brief 随机裁剪和非对齐跨度与逐通道四舍五入对照，连同行尾和邻行一起检查。 */
+static auto CheckBlendSpans(std::mt19937& Random) -> void
+{
+    using lr::windows::detail::GlassSurface;
+    GlassSurface Canvas(nullptr, 67, 3, true, 0);
+    Check(Canvas.Pixels != nullptr, "blend surface");
+    const auto Size = Canvas.Stride * Canvas.Height;
+    std::vector<std::uint32_t> Expected(Size);
+    for (unsigned Trial = 0; Trial < 4096; ++Trial)
+    {
+        std::generate(Expected.begin(), Expected.end(), [&] { return Random(); });
+        std::copy(Expected.begin(), Expected.end(), Canvas.Pixels);
+        const auto X0 = static_cast<int>(Random() % 95) - 14;
+        const auto X1 = static_cast<int>(Random() % 95) - 14;
+        const auto Y = static_cast<int>(Random() % 5) - 1;
+        const auto Color = Random() & 0x00ffffffu;
+        const auto A = static_cast<std::uint8_t>(Trial);
+        Canvas.BlendSpan(X0, X1, Y, Color, A);
+        if (Y >= 0 && Y < Canvas.Height)
+        {
+            for (int X = std::max(X0, 0); X < std::min(X1, Canvas.Width); ++X)
+            {
+                auto& Pixel = Expected[Y * Canvas.Stride + X];
+                const auto Blend = [&](unsigned C, unsigned Shift)
+                {
+                    const auto Background = (Pixel >> Shift) & 255u;
+                    return ((C * A + 127u) / 255u + (Background * (255u - A) + 127u) / 255u) << Shift;
+                };
+                Pixel = Blend(255, 24) | Blend(GetRValue(Color), 16) | Blend(GetGValue(Color), 8) |
+                    Blend(GetBValue(Color), 0);
+            }
+        }
+        Check(std::equal(Expected.begin(), Expected.end(), Canvas.Pixels), "clipped blend changed pixels");
+    }
+}
+
+/** @brief 0.6.9。内存画布上核对浅色和深色顶栏的可见文字，覆盖池化和嵌套绘制。 */
+static auto CheckCaptionPixels() -> void
+{
+    using lr::windows::detail::GlassSurface;
+    for (const bool Glass : {false, true})
+        for (const bool Dark : {false, true})
+            for (const auto Dpi : {96, 120, 144, 168, 192, 240, 288, 384})
+            {
+                const auto Px = [Dpi](int Value) { return MulDiv(Value, Dpi, 96); };
+                const auto Colors = lr::windows::detail::SelectSessionPalette(Dark, false);
+                GlassSurface Canvas(nullptr, Px(500), Px(34), Glass, Colors.Chrome);
+                GlassSurface Nested(nullptr, 37, 19, false, Colors.Field);
+                Check(Canvas.Pixels && Nested.Pixels && Canvas.Pixels != Nested.Pixels, "overlapping DIBs");
+                const auto Font = CreateFontW(-Px(14), 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE,
+                    DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+                    DEFAULT_PITCH, L"Segoe UI");
+                Check(Font != nullptr, "caption font");
+                Canvas.RenderText(nullptr, Font, L"LanRemote   01:54:23   120 fps",
+                    {Px(10), 0, Canvas.Width - 3 * Px(42), Canvas.Height}, Colors.Text,
+                    DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+                GdiFlush();
+                DeleteObject(Font);
+                const auto Background = Glass ? 0u : GlassSurface::Premul(Colors.Chrome, 255);
+                unsigned Ink = 0;
+                for (int Y = 0; Y < Canvas.Height; ++Y)
+                {
+                    const auto* Row = Canvas.Pixels + Y * Canvas.Stride;
+                    for (int X = 0; X < Canvas.Width; ++X)
+                    {
+                        const auto Alpha = Row[X] >> 24;
+                        Check(Glass || Alpha == 255, "opaque title has alpha holes");
+                        Ink += Alpha > 160 && Row[X] != Background;
+                    }
+                }
+                Check(Ink >= 16, "title text is not visible after compositing");
+            }
+    std::cout << "32 caption layouts with visible text passed\n";
+}
+
 int main()
 try
 {
+    CheckCaptionPixels();
+    CheckPointerMoves();
     InputInjector Injector;
     Check(!Injector.Apply(Down, SecondScreen) && Calls.empty(),
         "the primary desktop received a tap for the second screen");
@@ -252,6 +464,22 @@ try
             Calls.back()[0].mi.dwFlags == MOUSEEVENTF_MOVE && Calls.back()[0].mi.dx == -120 &&
             Calls.back()[0].mi.dy == 45,
         "RawRelativeMove did not inject native relative MOUSEEVENTF_MOVE");
+    std::mt19937 Random(0x4c523532u);
+    CheckBlendSpans(Random);
+    for (int Trial = 0; Trial < 512; ++Trial)
+    {
+        CheckDisplaySnapshots(Random);
+        CheckInterruptedTouch(Random);
+        const auto X = static_cast<std::uint16_t>(Random());
+        const auto Y = static_cast<std::uint16_t>(Random());
+        Check(Injector.Apply({InputKind::Move, X, Y}, SecondScreen), "move failed");
+        Check(Injector.Apply(Down, SecondScreen), "button press failed");
+        InsertOnlyMove = true;
+        const auto Start = Calls.size();
+        Check(Injector.Apply(Up, SecondScreen) && Calls.size() == Start + 2 && Calls.back().size() == 1 &&
+                Calls.back()[0].mi.dwFlags == MOUSEEVENTF_LEFTUP,
+            "partial drag release lost button-up");
+    }
     std::cout << "Win32 input replay passed for click, drag, wheel, clipping, raw relative mouse and "
                  "recovery on a secondary display.\n";
     return 0;

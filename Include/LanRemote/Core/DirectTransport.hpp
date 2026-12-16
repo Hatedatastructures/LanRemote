@@ -46,7 +46,7 @@ namespace lr
         std::uint64_t MissingMask = 0;
     };
 
-    /** @brief 16 字节固定头部的直连视频分片元信息。 */
+    /** @brief 18 字节固定头部的直连视频分片元信息。 */
     struct DirectShardHeader
     {
         /** @brief 数据包类型。 */
@@ -155,7 +155,8 @@ namespace lr
          * @param Keyframe 是否为关键帧。
          * @param TimestampUs 发送时间戳（微秒）。
          * @param FecPercent 冗余百分比。
-         * @param MaxShardPayload 单片最大载荷字节数。
+         * @param MaxShardPayload 单片目标上限。超过 64 个数据片时改为均分成 64 片。
+         * @param ExtraFlags 附加的切片标志。
          * @return 成功生成的总分片数（数据 + 冗余）；输入无效时返回 0。
          */
         [[nodiscard]] auto Fragment(std::uint32_t FrameId, std::span<const std::uint8_t> Payload,
@@ -217,7 +218,7 @@ namespace lr
         std::size_t MaxShardPayload = DirectMaxShardPayload)
         -> std::vector<std::vector<std::uint8_t>>;
 
-    /** @brief 零固定抖动缓冲、零稳态堆分配的视频分片重组器：凑齐任意 DataShards 立即纠错交付并丢弃过期旧帧。 */
+    /** @brief 视频分片重组器。凑齐任意 DataShards 立即纠错交付并丢弃过期旧帧。 */
     class DirectVideoReassembler
     {
     public:
@@ -230,9 +231,10 @@ namespace lr
             -> std::optional<AssembledVideoFrame>;
 
         /**
-         * @brief 零分配投递分片：集齐时将完整载荷写入调用方复用的 Output 缓冲，稳态 0 次堆分配。
+         * @brief 投递分片。集齐时优先交换数据缓冲，未集齐时保持 Output 不变。
          * @param Packet 含 18 字节头部与分片载荷的完整数据包。
-         * @param Output 复用的帧输出对象（复用其 Payload 容量）。
+         * @param Output 可复用的帧输出对象，成功后其旧存储可能移交给重组槽位。
+         * @param ArrivalUs 单调时钟微秒数，首片为零时不生成补发请求。
          * @return 本次恰好集齐完整帧时返回真。
          */
         [[nodiscard]] auto PushShardInto(std::span<const std::uint8_t> Packet, AssembledVideoFrame& Output,
@@ -282,15 +284,16 @@ namespace lr
             std::uint8_t Flags = 0;
             bool Keyframe = false;
             std::size_t ShardSize = 0;
-            std::size_t Stride = 0;
             std::size_t ReceivedCount = 0;
+            std::size_t ReceivedData = 0;
             std::uint64_t FirstSeenUs = 0;
             bool NackSent = false;
             std::vector<std::uint8_t> Slab;
+            std::vector<std::uint8_t> Parity;
             std::array<bool, ReedSolomonFec::MaxDataShards + ReedSolomonFec::MaxParityShards> Present{};
         };
 
-        /** @brief 固定 12 个可复用连续 Arena 槽位，容纳 4K 多分块帧微乱序且稳态零堆分配。 */
+        /** @brief 固定 12 个可复用的重组槽位，容纳多分块帧的乱序到达。 */
         std::array<FrameSlot, 12> Slots_{};
         /** @brief 淘汰水位线，用于直接丢弃严格落后于乱序容忍窗的旧分片。 */
         std::optional<std::uint32_t> LastDelivered_;

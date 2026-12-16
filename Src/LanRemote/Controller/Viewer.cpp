@@ -1,6 +1,7 @@
 #include <LanRemote/Controller/Viewer.hpp>
 
 #include <LanRemote/Core/Authorization.hpp>
+#include <LanRemote/Core/Detail/WireCodec.hpp>
 #include <LanRemote/Signaling/Control.hpp>
 
 #include <openssl/sha.h>
@@ -85,21 +86,21 @@ namespace lr::viewer
             bool Cancelled = false;
             bool GracefulClose = false;
 
-            void Check() const
+            ControlChannel::Duration Timeout(ControlChannel::Duration Requested) const
             {
                 if (Cancelled)
                     throw ProtocolError("operation cancelled");
-                if (RecoverUntil && Clock::now() >= *RecoverUntil)
-                    throw ProtocolError("timed out reconnecting to the paired device");
-            }
-
-            ControlChannel::Duration Timeout(ControlChannel::Duration Requested) const
-            {
-                Check();
                 if (!RecoverUntil)
                     return Requested;
-                return std::min(Requested,
-                    std::chrono::ceil<ControlChannel::Duration>(*RecoverUntil - Clock::now()));
+                const auto Remaining = *RecoverUntil - Clock::now();
+                if (Remaining <= Clock::duration::zero())
+                    throw ProtocolError("timed out reconnecting to the paired device");
+                return std::min(Requested, std::chrono::ceil<ControlChannel::Duration>(Remaining));
+            }
+
+            void Check() const
+            {
+                (void)Timeout(0ms);
             }
 
             asio::awaitable<void> Authenticate(IPv4 Local, Address Remote)
@@ -145,13 +146,8 @@ namespace lr::viewer
             if (Reply.Kind != Kind::Pong || Reply.Body.size() != (Advanced ? 32u : 16u))
                 throw ProtocolError("invalid heartbeat statistics");
             std::array<std::uint64_t, 4> Totals{};
-            auto Body = std::span(Reply.Body);
-            for (auto& Total : std::span(Totals).first(Body.size() / 8))
-            {
-                for (auto Byte : Body.first(8))
-                    Total = Total << 8 | Byte;
-                Body = Body.subspan(8);
-            }
+            for (std::size_t I = 0; I < Reply.Body.size() / 8; ++I)
+                Totals[I] = detail::ReadBe64(Reply.Body.data() + 8 * I);
             if (Advanced && (Totals[2] < 500 || Totals[2] > EncoderLimit || Totals[3] > NetworkLimit))
                 throw ProtocolError("invalid rate feedback");
             return Totals;
@@ -170,8 +166,7 @@ namespace lr::viewer
             : Options(std::move(Config)), Trust(std::move(Options.Peers)), Tls(Options.Identity, false)
         {
             Options.Name = CleanName(Options.Name);
-            Live.Peers = Trust.Peers();
-            Published = Live;
+            Published.Peers = Trust.Peers();
         }
 
         lr::viewer::Options Options;
@@ -194,17 +189,28 @@ namespace lr::viewer
         std::optional<Digest> InputPeer;
         bool InputScheduled = false, InputOverflow = false;
 
-        void Publish()
+        void Publish(bool Notify = true)
         {
             Live.Phase = Machine.CurrentPhase();
             Live.Generation = Live.Phase == Phase::Disconnected ? 0 : Machine.Generation();
             if (!Live.Adding && Live.Status != "paired")
                 Live.PairedDevice.clear();
+            // Live 只保存会话字段。单个服务线程发布，读取者始终得到含有完整配对列表的快照。
+            auto Next = Live;
+            const bool Changed = Next.PeerRevision != Published.PeerRevision;
+            if (Changed)
+            {
+                Next.Peers = Trust.Peers();
+            }
             {
                 std::scoped_lock Lock(SnapshotMutex);
-                Published = Live;
+                if (!Changed)
+                {
+                    Next.Peers.swap(Published.Peers);
+                }
+                Published = std::move(Next);
             }
-            if (Options.Changed && !Closing)
+            if (Notify && Options.Changed && !Closing)
             {
                 try
                 {
@@ -277,7 +283,7 @@ namespace lr::viewer
             Next.Add(std::move(Peer));
             Save(Next);
             Trust = std::move(Next);
-            Live.Peers = Trust.Peers();
+            ++Live.PeerRevision;
         }
 
         // Also called by the submitting thread so events cannot join a previously posted
@@ -463,27 +469,29 @@ namespace lr::viewer
             if (Offer.Kind != Kind::Offer)
                 throw ProtocolError("expected WebRTC offer");
             Op.Endpoint->SetRemote(String(Offer.Body));
-            auto Until = Clock::now() + SetupWait;
+            auto Started = Clock::now();
+            bool Answered = false;
             for (;;)
             {
-                if (auto Answer = Op.Endpoint->LocalDescription())
+                if (Answered)
+                {
+                    Op.Endpoint->Poll();
+                    if (Op.Endpoint->Connected() && Op.Endpoint->DataReady() && Op.Endpoint->HasVideoFrame())
+                        co_return;
+                }
+                else if (auto Answer = Op.Endpoint->LocalDescription())
                 {
                     co_await Op.Write(Kind::Answer, ToBytes(*Answer));
-                    break;
+                    Started = Clock::now();
+                    Answered = true;
+                    continue;
                 }
-                if (Clock::now() >= Until)
-                    throw std::runtime_error("WebRTC ICE gathering timed out");
-                co_await Op.Wait(20ms);
-            }
-            Until = Clock::now() + SetupWait;
-            for (;;)
-            {
-                Op.Endpoint->Poll();
-                if (Op.Endpoint->Connected() && Op.Endpoint->DataReady() && Op.Endpoint->HasVideoFrame())
-                    co_return;
-                if (Clock::now() >= Until)
-                    throw std::runtime_error("timed out waiting for video or input channel");
-                co_await Op.Wait(20ms);
+                const auto Elapsed = Clock::now() - Started;
+                if (Elapsed >= SetupWait)
+                    throw std::runtime_error(Answered ? "timed out waiting for video or input channel"
+                                                      : "WebRTC ICE gathering timed out");
+                // 仅在两阶段各自的启动窗口内缩短等待，慢连接保留原来的检查频率。
+                co_await Op.Wait(Elapsed < 100ms ? 2ms : 20ms);
             }
         }
 
@@ -599,7 +607,7 @@ namespace lr::viewer
                     else if (Clock::now() - *MissingRtpSince >= 4s)
                         throw MediaDisconnected("media packets stopped while the sender was active");
                     Live.Video = std::move(Stats);
-                    Publish();
+                    Publish(Options.NotifyVideoStats);
                 }
                 PreviousRemote = Remote;
                 co_await Op.Wait(750ms);
@@ -683,7 +691,7 @@ namespace lr::viewer
             const bool Removed = Trust.Revoke(Id);
             if (Removed)
             {
-                Live.Peers = Trust.Peers();
+                ++Live.PeerRevision;
                 TrustSavePending = true;
             }
             if (!Active)
@@ -712,7 +720,7 @@ namespace lr::viewer
 
         void EnqueueInput(Input Event, std::uint64_t Generation)
         {
-            if (!Generation || !DecodeInput(EncodeInput(Event)))
+            if (!Generation || !IsValidInput(Event))
                 return;
             std::scoped_lock Lock(InputMutex);
             if (Generation != InputGeneration || InputOverflow)

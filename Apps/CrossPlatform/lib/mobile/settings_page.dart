@@ -85,21 +85,8 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
     }
   }
 
-  /// 使用悬浮底部的 SnackBar 提示，绝不往列表顶部插入/移除卡片，杜绝页面抖动抽搐。
   void _ShowToast(String Message) {
-    if (!mounted) return;
-    final Messenger = ScaffoldMessenger.maybeOf(context);
-    if (Messenger == null) return;
-    Messenger.clearSnackBars();
-    Messenger.showSnackBar(
-      SnackBar(
-        content: Text(Message),
-        behavior: SnackBarBehavior.floating,
-        duration: const Duration(milliseconds: 2200),
-        margin: const EdgeInsets.fromLTRB(18, 0, 18, 18),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      ),
-    );
+    if (mounted) ShowMobileNotice(context, Message, 2200);
   }
 
   Future<void> _HandleLock(bool _) async {
@@ -182,28 +169,12 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
               ? '已开启系统实况卡片与后台前台保活（Android 16+ 自动升级胶囊）'
               : '开启后可展示锁屏实况与传输进度，防后台断连');
 
-    final ListContent = ListView(
-      padding: EdgeInsets.fromLTRB(
-        widget.Embedded ? 0 : 16,
-        widget.Embedded ? 18 : 10,
-        widget.Embedded ? 0 : 16,
-        32,
-      ),
-      children: [
-        if (widget.Embedded) ...[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(4, 0, 4, 18),
-            child: Text(
-              '设置',
-              style: TextStyle(
-                fontSize: 28,
-                fontWeight: FontWeight.w700,
-                color: ColorOsPalette.Ink(Dark),
-                letterSpacing: -0.4,
-              ),
-            ),
-          ),
-        ],
+    return MobileSettingsList(
+      Context,
+      Title: '设置',
+      Embedded: widget.Embedded,
+      Top: 10,
+      Children: [
         const ColorOsSectionTitle('外观显示'),
         LuminousGlassCard(
           Radius: 22,
@@ -338,42 +309,6 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
           ),
         ),
       ],
-    );
-
-    if (widget.Embedded) {
-      return Align(
-        alignment: Alignment.topCenter,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 540),
-          child: ListContent,
-        ),
-      );
-    }
-
-    return ColorOsBackdrop(
-      Child: Scaffold(
-        backgroundColor: Colors.transparent,
-        appBar: AppBar(
-          leading: Padding(
-            padding: const EdgeInsets.all(8),
-            child: GlassCircleAction(
-              Glyph: ColorOsGlyph.Back,
-              TooltipText: '返回',
-              OnPressed: () => Navigator.maybePop(Context),
-            ),
-          ),
-          centerTitle: true,
-          title: const Text('设置'),
-        ),
-        body: MobileContent(
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 640),
-              child: ListContent,
-            ),
-          ),
-        ),
-      ),
     );
   }
 }

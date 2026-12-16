@@ -83,9 +83,16 @@ namespace lr::windows
             Latest.PairedDevice = PairedDevice;
         }
         LogState(Latest);
+        bool ResumePreload = false;
         {
             std::scoped_lock Guard(ViewMutex);
+            ResumePreload = runtime::DeferHardwarePreload(View.Session) &&
+                !runtime::DeferHardwarePreload(Latest.Session);
             View = std::move(Latest);
+        }
+        if (ResumePreload)
+        {
+            VideoReady.notify_all();
         }
         if (Options.StateChanged)
         {
@@ -200,11 +207,16 @@ namespace lr::windows
         try
         {
             Task = std::jthread(
-                [Sending](std::stop_token Stop)
+                [this, Sending](std::stop_token Stop)
                 {
                     try
                     {
-                        media::PreloadVideoPlugins(Sending, Stop);
+                        media::PreloadVideoPlugins(Sending, Stop, [this, Stop]
+                        {
+                            std::unique_lock Guard(ViewMutex);
+                            VideoReady.wait(Guard, Stop,
+                                [this] { return !runtime::DeferHardwarePreload(View.Session); });
+                        });
                     }
                     catch (const std::exception&)
                     {

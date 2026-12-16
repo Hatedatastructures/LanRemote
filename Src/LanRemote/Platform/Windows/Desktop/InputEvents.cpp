@@ -46,31 +46,13 @@ namespace lr::windows
             return {Scan, Extended};
         }
     } // namespace
-    auto SessionWindow::State::TouchMouseMessage()
-        -> bool
+
+    auto SessionWindow::State::IgnoreMouseMessage() -> bool
     {
         INPUT_MESSAGE_SOURCE Source{};
-        if (GetCurrentInputMessageSource(&Source) && Source.deviceType == IMDT_TOUCH)
-        {
-            return true;
-        }
-        constexpr DWORD TabletMouseMask = 0xffffff80u;
-        constexpr DWORD TouchMouseSignature = 0xff515780u;
-        return (static_cast<DWORD>(GetMessageExtraInfo()) & TabletMouseMask) == TouchMouseSignature;
-    }
-
-    auto SessionWindow::State::IgnoreMouseMessage()
-        -> bool
-    {
-        if (TouchMouseMessage())
-        {
-            return true;
-        }
-        if (Touch.Active())
-        {
-            Release();
-        }
-        return false;
+        const bool FromTouch = GetCurrentInputMessageSource(&Source) && Source.deviceType == IMDT_TOUCH;
+        return detail::IgnoreMouse(FromTouch, FromTouch ? 0u : static_cast<DWORD>(GetMessageExtraInfo()),
+            Touch, [this] { Release(); });
     }
 
     auto SessionWindow::State::Position(int X, int Y, bool ClampToVideo) const
@@ -184,7 +166,7 @@ namespace lr::windows
             return false;
         }
         SetPointerMode(false);
-        PendingMove = Move;
+        Moves.Pending = Move;
         SendOrdered({InputKind::Wheel, static_cast<std::uint16_t>(GET_WHEEL_DELTA_WPARAM(WParam)),
             static_cast<std::uint16_t>(Message == WM_MOUSEHWHEEL)});
         return true;
@@ -369,21 +351,10 @@ namespace lr::windows
         SetPointerMode(false);
         if (auto Point = Position(GET_X_LPARAM(LParam), GET_Y_LPARAM(LParam), Captured.any()))
         {
-            // 悬停与窗口拖拽统一保持 1000Hz (1ms) 瞬时直发（被控端连续 Move 允许系统自然合并，无额外重绘卡顿），
-            // 彻底移除旧的 3~4ms 拖拽节流延迟，对队列中连续 WM_MOUSEMOVE 合并并在抬起前原子冲刷末点。
-            PendingMove = Point;
-            constexpr auto Interval = std::chrono::microseconds(1000);
-            if (Clock::now() - LastMoveEmit >= Interval)
+            if (Moves.Queue(*Point, Clock::now(),
+                    [this] { return PostMessageW(Window, detail::FlushMouseMessage, InputEpoch, 0) != 0; }))
             {
                 FlushMove();
-            }
-            else
-            {
-                MSG QueuedMove{};
-                if (!PeekMessageW(&QueuedMove, Surface, WM_MOUSEMOVE, WM_MOUSEMOVE, PM_NOREMOVE))
-                {
-                    ScheduleMove();
-                }
             }
         }
     }
@@ -455,7 +426,7 @@ namespace lr::windows
                 {
                     return 0;
                 }
-                PendingMove = Point;
+                Moves.Pending = Point;
                 Captured.set(Button);
                 SendOrdered({InputKind::Button, static_cast<std::uint16_t>(Button), 1});
             }
@@ -463,7 +434,7 @@ namespace lr::windows
             {
                 if (Point)
                 {
-                    PendingMove = Point;
+                    Moves.Pending = Point;
                 }
                 Captured.reset(Button);
                 SendOrdered({InputKind::Button, static_cast<std::uint16_t>(Button), 0});

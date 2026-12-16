@@ -4,6 +4,14 @@
 
 ## 架构选择
 
+### 当前可执行入口
+
+[Windows 工作区](../Apps/CrossPlatform/windows/runner/Workspace/Bridge.cpp) 和 [Linux 查看端](../Apps/CrossPlatform/linux/runner/VideoWindow.cpp) 使用 Flutter 加原生窗口。Linux 按需安排 GLib 主循环回调合并移动，避免固定的 8 ms 等待。Android 原生输入和浏览器事件分别由 [Flutter 触控层](../Apps/CrossPlatform/lib/mobile/desktop/desktop_input_layer.dart) 与 [浏览器脚本](../Apps/CrossPlatform/assets/desktop/input.js) 处理。iOS 的 [AppDelegate](../Apps/CrossPlatform/ios/Runner/AppDelegate.swift) 负责网络状态和文件接口，[LanRemoteActivity](../Apps/CrossPlatform/ios/Runner/LanRemoteActivity.swift) 对接音频和手柄事件。
+
+下面的平台能力表包含规划目标。共享 Dart 内核和资源可以独立验证。iOS 仍需 Xcode 编译、签名及设备验收，Linux 还需桌面会话、发现及实际网络验证。
+
+### 平台规划
+
 公共核心使用 C++20。设备证书、授权、信令、协议编解码、输入顺序和会话代次由核心维护。保留现有 WebRTC 互通和自建服务协议。按照端的实现顺序，把生命周期逐步从 Windows 的 DesktopService 提出。核心接收系统权限变化、网卡变化、音视频能力和窗口输入事件，界面接收会话快照及可操作的失败原因。设备信任和重连状态随会话入口统一检查。[现有架构](Architecture.md)
 
 设备、接收、配对和设置迁移到 Flutter，Qt 依赖为零。Windows 的验证版已用平台通道调用 C++。各端根据屏幕宽度和输入方式调整通用页面，视频表面、系统菜单、焦点、手势、权限及文件选择继续通过平台实现。Intel Mac 单独跟踪 Flutter SDK 支持和真机签名发布。[Flutter 迁移说明](FlutterUi.md)
@@ -54,9 +62,11 @@ UU 当前下载中心列 Windows、macOS、Android、iOS 与 Android TV。电脑
 
 ## 0.4.0 的跨平台开发记录
 
-- **公共信令。** 证书生成、读取与指纹计算可独立于 Windows 构建。DPAPI 存储使用原来的设备身份与信任格式。Ubuntu 26.04 WSL、GCC 15.2、Boost 1.91、OpenSSL 3.5.5 的协议与双向 TLS 测试为 2/2，重复十轮通过。覆盖正确证书、指纹不匹配、未知对端和未完成消息。[Linux 构建](../out/cross-platform-signaling-wsl.log) · [重复测试](../out/cross-platform-signaling-repeat.log) · [构建入口](Build.md#公共信令构建)
+以下 `out/` 路径记录当时的本地文件名，历史构建输出不随当前源码分发。
+
+- **公共信令。** 证书生成、读取与指纹计算可独立于 Windows 构建。DPAPI 存储使用原来的设备身份与信任格式。Ubuntu 26.04 WSL、GCC 15.2、Boost 1.91、OpenSSL 3.5.5 的协议与双向 TLS 测试为 2/2，重复十轮通过。覆盖正确证书、指纹不匹配、未知对端和未完成消息。Linux 构建（`out/cross-platform-signaling-wsl.log`） · 重复测试（`out/cross-platform-signaling-repeat.log`） · [构建入口](Build.md#公共信令构建)
 - **Windows 界面。** 原生应用改为「设备」「本机接收」切换。去掉套卡和重复大标题，常用连接留在设备行，接收选项可展开。解包程序在 150% DPI 下通过宽窄窗与深浅色检查，500 DIP 窄窗的接收开关及生成码入口在首屏。验证搜索、备注、置顶、重启、重试以及保留已由 0.3.0 写入的设备身份、信任和画质。[设备页实拍](Evidence/cross-platform/paired-narrow-light.png) · [接收页实拍](Evidence/cross-platform/receiving-narrow-light.png) · [自动化记录](Evidence/cross-platform/workspace.json)
-- **Windows 验证包。** CTest 5/5，412 个包内文件哈希通过，15 项解包媒体探针通过。两个真实应用进程在一台 Windows 上通过自建服务配对、播放桌面、重启回连及撤销。在隔离测试中切断正在使用的 UDP 中继，11.705 秒后得到 TURN TLS 路径上的新帧率统计。该值包含统计等待时间。[构建日志](../out/cross-platform-windows-build-r2.log) · [包级回归](../out/cross-platform-windows-package-test-r2.log) · [双应用记录](Evidence/cross-platform/paired-apps.json) · [Windows 验证包](../out/cross-platform-preview/LanRemote-0.4.0-win11-x64.zip)
+- **Windows 验证包。** CTest 5/5，412 个包内文件哈希通过，15 项解包媒体探针通过。两个真实应用进程在一台 Windows 上通过自建服务配对、播放桌面、重启回连及撤销。在隔离测试中切断正在使用的 UDP 中继，11.705 秒后得到 TURN TLS 路径上的新帧率统计。该值包含统计等待时间。构建日志（`out/cross-platform-windows-build-r2.log`） · 包级回归（`out/cross-platform-windows-package-test-r2.log`） · [双应用记录](Evidence/cross-platform/paired-apps.json) · Windows 验证包（`out/cross-platform-preview/LanRemote-0.4.0-win11-x64.zip`）
 
 该阶段的 Linux 证据覆盖核心与信令。图形主控在随后 0.5.0 开始交付。
 

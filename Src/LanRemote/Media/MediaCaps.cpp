@@ -73,12 +73,16 @@ namespace lr::media
     }
 
 #ifdef _WIN32
-    void PreloadVideoPlugins(bool Sending, std::stop_token Stop)
+    void PreloadVideoPlugins(bool Sending, std::stop_token Stop, const std::function<void()>& BeforeHardware)
     {
         Initialize({});
-        // 后台预热 D3D11、NVENC/NVDEC 与 WebRTC 传输插件，大幅削减首次连接首帧长尾延迟。
-        for (const auto* Name : {"d3d11", "nvcodec", "webrtc", "nice", "dtls", "srtp", "sctp"})
+        // D3D11 同时用于软件编码的画面采集。其余硬件插件与前台管线争用加载锁。
+        for (const auto* Name : {"d3d11", "webrtc", "nice", "dtls", "srtp", "sctp", "nvcodec"})
         {
+            if (BeforeHardware && std::string_view(Name) == "nvcodec")
+            {
+                BeforeHardware();
+            }
             if (Stop.stop_requested())
             {
                 return;
@@ -168,7 +172,7 @@ namespace lr::media
             {
                 continue;
             }
-            const auto Supported = detail::Caps(gst_static_pad_template_get_caps(Pad));
+            const auto Supported = detail::CapsPtr(gst_static_pad_template_get_caps(Pad));
             if (Supported && gst_caps_can_intersect(Requested.get(), Supported.get()))
             {
                 return true;
@@ -216,7 +220,7 @@ namespace lr::media
                        detail::HasFactory("rtpopusdepay"));
     }
 #else
-    void PreloadVideoPlugins(bool, std::stop_token)
+    void PreloadVideoPlugins(bool, std::stop_token, const std::function<void()>&)
     {
         Initialize({});
     }

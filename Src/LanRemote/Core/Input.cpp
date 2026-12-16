@@ -48,11 +48,11 @@ namespace lr
         auto Height = Viewport.Height;
         if (std::int64_t{Width} * VideoHeight > std::int64_t{Height} * VideoWidth)
         {
-            Width = static_cast<int>(std::int64_t{Height} * VideoWidth / VideoHeight);
+            Width = std::max(1, static_cast<int>(std::int64_t{Height} * VideoWidth / VideoHeight));
         }
         else
         {
-            Height = static_cast<int>(std::int64_t{Width} * VideoHeight / VideoWidth);
+            Height = std::max(1, static_cast<int>(std::int64_t{Width} * VideoHeight / VideoWidth));
         }
         return {Viewport.X + (Viewport.Width - Width) / 2, Viewport.Y + (Viewport.Height - Height) / 2, Width,
             Height};
@@ -75,88 +75,50 @@ namespace lr
         }
         Input Event{static_cast<InputKind>(Packet[0]), static_cast<std::uint16_t>(Packet[1] << 8 | Packet[2]),
             static_cast<std::uint16_t>(Packet[3] << 8 | Packet[4])};
+        if (!IsValidInput(Event))
+        {
+            return {};
+        }
+        return Event;
+    }
+
+    auto IsValidInput(Input Event) noexcept
+        -> bool
+    {
+        const auto A = Event.A;
+        const auto B = Event.B;
         switch (Event.Kind)
         {
         case InputKind::Move:
-            return Event;
+            return true;
         case InputKind::RelativeMove:
         case InputKind::RawRelativeMove:
-            if ((Event.A || Event.B) && std::abs(static_cast<std::int16_t>(Event.A)) <= 4096 &&
-                std::abs(static_cast<std::int16_t>(Event.B)) <= 4096)
-            {
-                return Event;
-            }
-            break;
+            return (A || B) && std::abs(static_cast<std::int16_t>(A)) <= 4096 &&
+                   std::abs(static_cast<std::int16_t>(B)) <= 4096;
         case InputKind::Button:
-            if (Event.A >= 1 && Event.A <= 5 && Event.B <= 1)
-            {
-                return Event;
-            }
-            break;
+            return A >= 1 && A <= 5 && B <= 1;
         case InputKind::Wheel:
-            if (Event.A && Event.B <= 1)
-            {
-                return Event;
-            }
-            break;
+            return A && B <= 1;
         case InputKind::Key:
-            if (Event.A >= 1 && Event.A < 128 && Event.B <= 3)
-            {
-                return Event;
-            }
-            break;
+            return A >= 1 && A < 128 && B <= 3;
         case InputKind::Text:
-            if (Event.A >= 32 && Event.A != 127 && !Event.B)
-            {
-                return Event;
-            }
-            break;
+            return A >= 32 && A != 127 && !B;
         case InputKind::Release:
-            if (!Event.A && !Event.B)
-            {
-                return Event;
-            }
-            break;
+            return !A && !B;
         case InputKind::Gamepad:
-            // A 高字节为控制器槽位（0..3），低字节为通道（0=按键掩码, 1..6=左右摇杆与扳机）。
-            if ((Event.A >> 8) <= 3 && (Event.A & 0xFFu) <= 6)
-            {
-                return Event;
-            }
-            break;
+            return (A >> 8) <= 3 && (A & 0xffu) <= 6;
         case InputKind::Touch:
-            // A 高 4 位阶段 (1..4)，低 12 位 X (0..4095)；B 高 4 位触点槽位 (0..9)，低 12 位 Y (0..4095)。
-            if ((Event.A >> 12) >= 1 && (Event.A >> 12) <= 4 && (Event.B >> 12) <= 9)
-            {
-                return Event;
-            }
-            break;
+            return (A >> 12) >= 1 && (A >> 12) <= 4 && (B >> 12) <= 9;
         case InputKind::Pen:
-            if ((Event.A >> 12) >= 1 && (Event.A >> 12) <= 4 && (Event.B >> 12) <= 3)
-            {
-                return Event;
-            }
-            break;
+            return (A >> 12) >= 1 && (A >> 12) <= 4 && (B >> 12) <= 3;
         case InputKind::PenPressure:
-            if (Event.A <= 1024 && (Event.B >> 8) <= 180 && (Event.B & 0xFFu) <= 180)
-            {
-                return Event;
-            }
-            break;
+            return A <= 1024 && (B >> 8) <= 180 && (B & 0xffu) <= 180;
         case InputKind::CaptureCursor:
-            if (Event.A <= 1 && !Event.B)
-            {
-                return Event;
-            }
-            break;
+            return A <= 1 && !B;
         case InputKind::DisplayTarget:
-            if (!Event.B)
-            {
-                return Event;
-            }
-            break;
+            return !B;
         }
-        return {};
+        return false;
     }
 
     auto MergePointerMove(Input& Previous, Input Next)
@@ -181,22 +143,9 @@ namespace lr
         const auto NextY = static_cast<int>(static_cast<std::int16_t>(Next.B));
         const int SumX = X + NextX;
         const int SumY = Y + NextY;
-        const bool ExceedsMoveLimit = std::abs(SumX) > 4096 || std::abs(SumY) > 4096;
-        if (Next.Kind == InputKind::RawRelativeMove)
-        {
-            // 原始相对位移不受屏幕边缘夹紧限制，允许反向合并，但避免合并成无效的零位移包。
-            if (ExceedsMoveLimit || (SumX == 0 && SumY == 0))
-            {
-                return false;
-            }
-            Previous.A = static_cast<std::uint16_t>(static_cast<std::int16_t>(SumX));
-            Previous.B = static_cast<std::uint16_t>(static_cast<std::int16_t>(SumY));
-            return true;
-        }
-        // 接收端逐条限制位移到屏幕边缘，合并反向移动会改变结果。
-        const bool ReversesDirection =
-            std::int64_t{X} * NextX < 0 || std::int64_t{Y} * NextY < 0;
-        if (ReversesDirection || ExceedsMoveLimit)
+        // 普通相对移动按每步夹紧到屏幕边缘，合并方向相反的分量会改变终点。
+        const bool Reverses = Next.Kind == InputKind::RelativeMove && (X * NextX < 0 || Y * NextY < 0);
+        if (Reverses || (SumX == 0 && SumY == 0) || std::abs(SumX) > 4096 || std::abs(SumY) > 4096)
         {
             return false;
         }

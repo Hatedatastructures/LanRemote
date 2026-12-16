@@ -136,7 +136,7 @@ namespace lr::media
         {
             return {};
         }
-        const auto Sample = detail::Sample(gst_base_sink_get_last_sample(GST_BASE_SINK(S.Sink)));
+        const auto Sample = detail::SamplePtr(gst_base_sink_get_last_sample(GST_BASE_SINK(S.Sink)));
         GstVideoInfo Input{};
         GstVideoInfo Output{};
         if (!Sample || !gst_sample_get_caps(Sample.get()) ||
@@ -193,7 +193,7 @@ namespace lr::media
         Still->Width = static_cast<unsigned>(Size.Width);
         Still->Height = static_cast<unsigned>(Size.Height);
         Still->Pixels.resize(Output.size);
-        const auto OutputBuffer = detail::Buffer(gst_buffer_new_wrapped_full(
+        const auto OutputBuffer = detail::BufferPtr(gst_buffer_new_wrapped_full(
             static_cast<GstMemoryFlags>(0), Still->Pixels.data(), Output.size, 0, Output.size,
             nullptr, nullptr));
         if (!OutputBuffer || Output.stride[0] != Size.Width * 4 || Output.offset[0] != 0)
@@ -228,19 +228,19 @@ namespace lr::media
         detail::CapsPtr LiveCaps;
         if (const auto DecSink = detail::StaticPad(S.MediaElement, "sink"))
         {
-            LiveCaps = detail::Caps(gst_pad_get_current_caps(DecSink.get()));
+            LiveCaps = detail::CapsPtr(gst_pad_get_current_caps(DecSink.get()));
         }
         if (!LiveCaps)
         {
             return false;
         }
 
-        auto Pipe = detail::Element(gst_pipeline_new("lanremote-record"));
-        auto Src = detail::Element(gst_element_factory_make("appsrc", "recsrc"));
-        auto Parse = detail::Element(gst_element_factory_make(detail::CodecParserName(Codec), "recparse"));
-        auto CapsFilter = detail::Element(gst_element_factory_make("capsfilter", "reccaps"));
-        auto Mux = detail::Element(gst_element_factory_make("mp4mux", "recmux"));
-        auto FileSink = detail::Element(gst_element_factory_make("filesink", "recsink"));
+        auto Pipe = detail::ElementPtr(gst_pipeline_new("lanremote-record"));
+        auto Src = detail::ElementPtr(gst_element_factory_make("appsrc", "recsrc"));
+        auto Parse = detail::ElementPtr(gst_element_factory_make(detail::CodecParserName(Codec), "recparse"));
+        auto CapsFilter = detail::ElementPtr(gst_element_factory_make("capsfilter", "reccaps"));
+        auto Mux = detail::ElementPtr(gst_element_factory_make("mp4mux", "recmux"));
+        auto FileSink = detail::ElementPtr(gst_element_factory_make("filesink", "recsink"));
         if (!Pipe || !Src || !Parse || !CapsFilter || !Mux || !FileSink)
         {
             return false;

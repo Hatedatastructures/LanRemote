@@ -138,18 +138,7 @@ class _AddMobileDeviceState extends State<AddMobileDevice>
     return ColorOsBackdrop(
       Child: Scaffold(
         backgroundColor: Colors.transparent,
-        appBar: AppBar(
-          leading: Padding(
-            padding: const EdgeInsets.all(8),
-            child: GlassCircleAction(
-              Glyph: ColorOsGlyph.Back,
-              TooltipText: '返回',
-              OnPressed: () => Navigator.maybePop(Context),
-            ),
-          ),
-          centerTitle: true,
-          title: const Text('添加电脑'),
-        ),
+        appBar: MobilePageBar(Context, const Text('添加电脑')),
         body: MobileContent(
           child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),

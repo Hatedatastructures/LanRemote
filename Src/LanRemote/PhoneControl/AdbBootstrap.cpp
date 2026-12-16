@@ -1,4 +1,5 @@
 #include <LanRemote/PhoneControl/PhoneControl.hpp>
+#include "PhoneTarget.hpp"
 #include "PhoneWire.hpp"
 
 #include <windows.h>
@@ -17,33 +18,12 @@ namespace lr::phone
 {
     namespace
     {
-        auto Trim(std::string Text)
-            -> std::string
-        {
-            while (!Text.empty() && (Text.back() == '\r' || Text.back() == '\n' || Text.back() == ' ' ||
-                Text.back() == '\t'))
-            {
-                Text.pop_back();
-            }
-            std::size_t Start = 0;
-            while (Start < Text.size() && (Text[Start] == ' ' || Text[Start] == '\t' ||
-                Text[Start] == '\r' || Text[Start] == '\n'))
-            {
-                ++Start;
-            }
-            return Text.substr(Start);
-        }
+        using detail::SelectTargetCandidate;
+        using detail::UsbPhoneCandidate;
 
-        auto LowerAscii(std::string_view Text)
-            -> std::string
+        auto Trim(std::string_view Text) -> std::string
         {
-            std::string Out;
-            Out.reserve(Text.size());
-            for (unsigned char Ch : Text)
-            {
-                Out.push_back(static_cast<char>(std::tolower(Ch)));
-            }
-            return Out;
+            return std::string(detail::TrimField(Text));
         }
 
         auto ReadEnvPath(const wchar_t* Name)
@@ -202,14 +182,6 @@ namespace lr::phone
             return {static_cast<int>(ExitCode), Output};
         }
 
-        struct UsbPhoneCandidate
-        {
-            std::string Serial;
-            std::string Model;
-            std::string Brand;
-            std::string WlanIp;
-        };
-
         auto ParseIpv4FromIpAddr(std::string_view Output)
             -> std::string
         {
@@ -273,50 +245,6 @@ namespace lr::phone
                 Label += " (" + Item.Serial + ")";
             }
             return Label;
-        }
-
-        auto SelectTargetCandidate(const std::vector<UsbPhoneCandidate>& Candidates,
-            std::string_view TargetAddress, std::string_view TargetName)
-            -> std::optional<UsbPhoneCandidate>
-        {
-            const std::string CleanAddr = Trim(std::string(TargetAddress));
-            const std::string LowerTargetName = LowerAscii(Trim(std::string(TargetName)));
-
-            // 1) 优先按当前局域网 IP 精确匹配目标手机（多台手机同时插 USB 时 100% 精准）
-            if (!CleanAddr.empty())
-            {
-                for (const auto& Item : Candidates)
-                {
-                    if (!Item.WlanIp.empty() && Item.WlanIp == CleanAddr)
-                    {
-                        return Item;
-                    }
-                }
-            }
-            // 2) 次选按型号/序列号匹配
-            if (!LowerTargetName.empty())
-            {
-                for (const auto& Item : Candidates)
-                {
-                    const std::string LowerModel = LowerAscii(Item.Model);
-                    const std::string LowerSerial = LowerAscii(Item.Serial);
-                    if ((!LowerModel.empty() && LowerTargetName.find(LowerModel) != std::string::npos) ||
-                        (!LowerSerial.empty() && LowerTargetName.find(LowerSerial) != std::string::npos))
-                    {
-                        return Item;
-                    }
-                }
-            }
-            // 3) 若未指定目标或仅插了一台且目标未上报 IP，则默认激活唯一设备
-            if (CleanAddr.empty() && LowerTargetName.empty() && !Candidates.empty())
-            {
-                return Candidates.front();
-            }
-            if (Candidates.size() == 1 && CleanAddr.empty())
-            {
-                return Candidates.front();
-            }
-            return {};
         }
 
         auto LaunchAndVerifyDaemon(const std::filesystem::path& Adb, const std::wstring& Serial)

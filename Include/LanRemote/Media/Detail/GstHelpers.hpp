@@ -23,120 +23,53 @@
 
 namespace lr::media::detail
 {
-    /** @brief GstObject 引用释放器。 */
+    // unique_ptr 只对非空指针调用释放器。两类基对象都是 void*，必须各用自己的释放函数。
     struct GstObjectDeleter
     {
-        auto operator()(void* Ptr) const noexcept
-            -> void
+        auto operator()(void* Ptr) const noexcept -> void
         {
-            if (Ptr)
-            {
-                gst_object_unref(Ptr);
-            }
+            gst_object_unref(Ptr);
         }
     };
 
-    /** @brief GObject 引用释放器。 */
     struct GObjectDeleter
     {
-        auto operator()(void* Ptr) const noexcept
-            -> void
+        auto operator()(void* Ptr) const noexcept -> void
         {
-            if (Ptr)
-            {
-                g_object_unref(Ptr);
-            }
+            g_object_unref(Ptr);
         }
     };
 
-    /** @brief GstCaps 引用释放器。 */
-    struct GstCapsDeleter
+    /** @brief 其余对象按指针类型选择释放函数，不在每个句柄中保存函数指针。 */
+    struct GstDataDeleter
     {
-        auto operator()(GstCaps* Ptr) const noexcept
-            -> void
+        auto operator()(GstCaps* Ptr) const noexcept -> void
         {
-            if (Ptr)
-            {
-                gst_caps_unref(Ptr);
-            }
+            gst_caps_unref(Ptr);
         }
-    };
-
-    /** @brief GstBuffer 引用释放器。 */
-    struct GstBufferDeleter
-    {
-        auto operator()(GstBuffer* Ptr) const noexcept
-            -> void
+        auto operator()(GstBuffer* Ptr) const noexcept -> void
         {
-            if (Ptr)
-            {
-                gst_buffer_unref(Ptr);
-            }
+            gst_buffer_unref(Ptr);
         }
-    };
-
-    /** @brief GstSample 引用释放器。 */
-    struct GstSampleDeleter
-    {
-        auto operator()(GstSample* Ptr) const noexcept
-            -> void
+        auto operator()(GstSample* Ptr) const noexcept -> void
         {
-            if (Ptr)
-            {
-                gst_sample_unref(Ptr);
-            }
+            gst_sample_unref(Ptr);
         }
-    };
-
-    /** @brief GstMessage 引用释放器。 */
-    struct GstMessageDeleter
-    {
-        auto operator()(GstMessage* Ptr) const noexcept
-            -> void
+        auto operator()(GstMessage* Ptr) const noexcept -> void
         {
-            if (Ptr)
-            {
-                gst_message_unref(Ptr);
-            }
+            gst_message_unref(Ptr);
         }
-    };
-
-    /** @brief GstSDPMessage 释放器。 */
-    struct GstSdpDeleter
-    {
-        auto operator()(GstSDPMessage* Ptr) const noexcept
-            -> void
+        auto operator()(GstSDPMessage* Ptr) const noexcept -> void
         {
-            if (Ptr)
-            {
-                gst_sdp_message_free(Ptr);
-            }
+            gst_sdp_message_free(Ptr);
         }
-    };
-
-    /** @brief GstWebRTCSessionDescription 释放器。 */
-    struct GstWebRtcDescDeleter
-    {
-        auto operator()(GstWebRTCSessionDescription* Ptr) const noexcept
-            -> void
+        auto operator()(GstWebRTCSessionDescription* Ptr) const noexcept -> void
         {
-            if (Ptr)
-            {
-                gst_webrtc_session_description_free(Ptr);
-            }
+            gst_webrtc_session_description_free(Ptr);
         }
-    };
-
-    /** @brief GLib 动态内存释放器。 */
-    struct GFreeDeleter
-    {
-        auto operator()(gchar* Ptr) const noexcept
-            -> void
+        auto operator()(gchar* Ptr) const noexcept -> void
         {
-            if (Ptr)
-            {
-                g_free(Ptr);
-            }
+            g_free(Ptr);
         }
     };
 
@@ -149,13 +82,13 @@ namespace lr::media::detail
     using ElementPtr = GstObjectPtr<GstElement>;
     using PadPtr = GstObjectPtr<GstPad>;
     using BusPtr = GstObjectPtr<GstBus>;
-    using CapsPtr = std::unique_ptr<GstCaps, GstCapsDeleter>;
-    using BufferPtr = std::unique_ptr<GstBuffer, GstBufferDeleter>;
-    using SamplePtr = std::unique_ptr<GstSample, GstSampleDeleter>;
-    using MessagePtr = std::unique_ptr<GstMessage, GstMessageDeleter>;
-    using SdpPtr = std::unique_ptr<GstSDPMessage, GstSdpDeleter>;
-    using WebRtcDescPtr = std::unique_ptr<GstWebRTCSessionDescription, GstWebRtcDescDeleter>;
-    using GStringPtr = std::unique_ptr<gchar, GFreeDeleter>;
+    using CapsPtr = std::unique_ptr<GstCaps, GstDataDeleter>;
+    using BufferPtr = std::unique_ptr<GstBuffer, GstDataDeleter>;
+    using SamplePtr = std::unique_ptr<GstSample, GstDataDeleter>;
+    using MessagePtr = std::unique_ptr<GstMessage, GstDataDeleter>;
+    using SdpPtr = std::unique_ptr<GstSDPMessage, GstDataDeleter>;
+    using WebRtcDescPtr = std::unique_ptr<GstWebRTCSessionDescription, GstDataDeleter>;
+    using GStringPtr = std::unique_ptr<gchar, GstDataDeleter>;
 
     /** @brief 接管 GstObject 派生对象所有权。 */
     template<class T>
@@ -163,13 +96,6 @@ namespace lr::media::detail
         -> GstObjectPtr<T>
     {
         return GstObjectPtr<T>(Value);
-    }
-
-    /** @brief 接管 GstElement 所有权。 */
-    [[nodiscard]] inline auto Element(GstElement* Value) noexcept
-        -> ElementPtr
-    {
-        return ElementPtr(Value);
     }
 
     /** @brief 接管 GObject 派生对象所有权。 */
@@ -180,46 +106,11 @@ namespace lr::media::detail
         return GObjectPtr<T>(Value);
     }
 
-    /** @brief 接管 GstCaps 所有权。 */
-    [[nodiscard]] inline auto Caps(GstCaps* Value) noexcept
-        -> CapsPtr
-    {
-        return CapsPtr(Value);
-    }
-
     /** @brief 解析字符串构造受管理的 GstCaps。 */
     [[nodiscard]] inline auto CapsFromString(const char* Description) noexcept
         -> CapsPtr
     {
         return CapsPtr(Description ? gst_caps_from_string(Description) : nullptr);
-    }
-
-    /** @brief 接管 GstBuffer 所有权。 */
-    [[nodiscard]] inline auto Buffer(GstBuffer* Value) noexcept
-        -> BufferPtr
-    {
-        return BufferPtr(Value);
-    }
-
-    /** @brief 接管 GstSample 所有权。 */
-    [[nodiscard]] inline auto Sample(GstSample* Value) noexcept
-        -> SamplePtr
-    {
-        return SamplePtr(Value);
-    }
-
-    /** @brief 接管 GstSDPMessage 所有权。 */
-    [[nodiscard]] inline auto SdpOwner(GstSDPMessage* Value) noexcept
-        -> SdpPtr
-    {
-        return SdpPtr(Value);
-    }
-
-    /** @brief 接管 GstWebRTCSessionDescription 所有权。 */
-    [[nodiscard]] inline auto DescOwner(GstWebRTCSessionDescription* Value) noexcept
-        -> WebRtcDescPtr
-    {
-        return WebRtcDescPtr(Value);
     }
 
     /** @brief 接管 GLib 分配的 C 字符串并拷贝为 std::string。 */
@@ -286,13 +177,13 @@ namespace lr::media::detail
         gboolean GhostUnlinkedPads = TRUE)
         -> GstElement*
     {
-        GError* Error = nullptr;
+        GError* ParseError = nullptr;
         auto Parsed =
-            Object(gst_parse_bin_from_description(Description.c_str(), GhostUnlinkedPads, &Error));
-        if (Error || !Parsed)
+            Object(gst_parse_bin_from_description(Description.c_str(), GhostUnlinkedPads, &ParseError));
+        if (ParseError || !Parsed)
         {
-            const std::string Message = Error ? Error->message : "media pipeline construction failed";
-            g_clear_error(&Error);
+            const std::string Message = ParseError ? ParseError->message : "media pipeline construction failed";
+            g_clear_error(&ParseError);
             throw std::runtime_error(Message);
         }
         return Parsed.release();
@@ -406,7 +297,7 @@ namespace lr::media::detail
         -> void
     {
         const auto Pad = StaticPad(Target, PadName);
-        auto Current = Caps(Pad ? gst_pad_get_current_caps(Pad.get()) : nullptr);
+        auto Current = CapsPtr(Pad ? gst_pad_get_current_caps(Pad.get()) : nullptr);
         if (Current == CachedCaps)
         {
             return;
@@ -423,15 +314,6 @@ namespace lr::media::detail
         }
         CapsWidth = static_cast<unsigned>(Width > 0 ? Width : 0);
         CapsHeight = static_cast<unsigned>(Height > 0 ? Height : 0);
-    }
-
-    /** @brief 比较 32 位回绕序列号，判断 Value 是否严格新于 Previous。 */
-    [[nodiscard]] constexpr auto NewerSequence(std::uint32_t Value,
-        std::uint32_t Previous) noexcept
-        -> bool
-    {
-        const auto Distance = Value - Previous;
-        return Distance != 0u && Distance < 0x80000000u;
     }
 
 #ifdef _WIN32

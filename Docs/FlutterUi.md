@@ -14,6 +14,12 @@ macOS 的 Intel 目标先以能在相应机器上构建、签名和运行的 Flu
 
 ## 界面
 
+Windows「全部设备」和侧栏共享当前快照内的最后一次搜索。设备更新后重新匹配。主目录只构建视口和预取范围内的行，常规字号且内容区至少 540 像素宽时可以按固定行高直接定位。窄窗口、放大文字和设备操作报错时按内容高度排列。设备顺序改变时按设备标识保留行状态。
+
+同一台设备在卡片、详情、列表和重试入口使用相同的配对条件。附近的共享手机可以直接发起连接请求，未开启免确认时仍需手机端同意。关闭局域网共享会同时关闭免确认。
+
+Windows 主会话和独立屏幕通过 [CommonViewerCallbacks](../Apps/CrossPlatform/windows/runner/Workspace/ViewerHost.cpp) 共享快捷画质、流畅度、音量、剪贴板、隐私屏和拖放操作。各窗口分别处理输入、重绘、关闭和显示器标识。
+
 Windows 主窗口以 848 × 584 逻辑像素（约 1.452∶1）在主显示器的可用工作区居中打开。Windows 缩放为 150% 时对应 1272 × 876 像素。空间不足时按同一比例缩小，跨显示器移动时按目标工作区和 DPI 重新计算。主窗口右上角仅提供最小化和关闭。标题栏空白区可拖动，双击和系统最大化命令均保持窗口尺寸，边框不可拉伸。独立的 Win32/D3D11 远控会话仍支持调整尺寸、最大化和全屏。会话内的画质和显示器子窗口按其宿主布局。[工作区尺寸](../Apps/CrossPlatform/windows/runner/Win32Window.cpp) · [标题栏](../Apps/CrossPlatform/windows/runner/WindowChrome.cpp)
 
 「添加设备」仅出现在首次使用和「全部设备」页。已有会话时隐藏目录里的添加入口。侧栏使用设备的系统标志。「全部设备」支持按名称、地址和系统搜索，以及按在线、局域网、置顶筛选。点击设备行查看详情，连接和管理操作在行末。按 Ctrl+F 聚焦搜索，按 F5 更新设备。已授权的移动主控在「本机接收」中管理。[设备工作区](../Apps/CrossPlatform/lib/windows_devices_workbench.dart)
@@ -62,6 +68,18 @@ Windows 0.5.0 支持高级默认画质和本次会话画质。双向文件采用
 
 ## Android 手机与平板
 
+设备列表保留原有卡片尺寸和列间距。手机竖屏按行构建，横屏按可用宽度和字号选一列或两列，平板按宽度选两列或三列。末行不足时保留空位，每台设备仍可通过滚动和搜索到达。附近设备的监听随页面生命周期变化。
+
+局域网设备名按完整 Unicode 码点截到 96 个 UTF-8 字节。一次列表更新从第一处变化开始计 16 毫秒，连续广播合并到这一批，实际显示时间还受事件循环和画面刷新影响。切到后台再回来后，上一轮的端口和异步结果不能覆盖新一轮。
+
+Android 手柄的四个槽位分别记录按键和六个轴。重新订阅或拔掉手柄时清空缓存，第一次轴值为零时也会上报。iOS 在支持触觉的设备上按需创建并复用反馈对象。
+
+[二级页](../Apps/CrossPlatform/lib/mobile/coloros_style.dart) 统一使用居中标题和返回按钮。设备详情保留自己的返回动作。设置、账号、证书指纹和中继在手机上使用独立导航栏，在平板嵌入时把标题放入列表，最大内容宽度分别为 640 和 540 逻辑像素。
+
+[触点状态](../Apps/CrossPlatform/lib/mobile/desktop/native_contacts.dart) 按指针 ID 保存起点、最新位置、累计滚动量和远端槽位。手势切换为本地缩放时只取消远端触点。系统取消时同时清空多点手势状态，下一次双指轻点重新判定。输入包按原有五字节布局复制到独立的标准方法调用消息。Android 的接收方法名和参数键保持不变。
+
+通知中心同时识别 `tasks` 与 `transfer` 路径，先查任务，再查未被任务覆盖的传输记录。同一个 ID 在任务页关闭之前只允许打开一次。进入任务详情不会发起远控或写入最近连接。传输完成或取消后忽略迟到进度，显式重试失败任务时重新核对文件状态。
+
 设备卡片不再叠加播放圆钮。点在线壁纸进入桌面，点名称或其他状态的壁纸查看详情。电脑壁纸由主机提供，按指纹缓存。没有壁纸时显示设备图标。矮横屏按安全区内宽度使用一列或两列紧凑设备行，搜索框在宽度足够时移入顶栏，底部导航独立占位。平板保留壁纸网格与详情抽屉。「我的 → 设置 → 电脑远控本机」中的七项设置使用独立图标。平板上可从该页直接切换到「我的设备」或「远程协助」，返回键则回到上一级。横屏导航按安全区内可用高度的 54% 居中，长度限制在 272 至 372 个逻辑像素，竖屏底栏最大宽度为 440 个逻辑像素。
 
 设备详情中的「工具」提供观看模式、无线副屏、文件和终端。右上角「更多操作」保留唤醒、备注与 MAC、移除设备。手机横屏在宽度足够时将壁纸、连接按钮放在左侧，地址与硬件信息放在右侧。
@@ -94,6 +112,8 @@ Windows 0.5.0 支持高级默认画质和本次会话画质。双向文件采用
 
 ### 0.4.0 验证版记录
 
-- Windows 11 x64 从解包目录运行。121 个包内文件校验通过，Qt 和 WinUI 的 DLL 及导入均为零。150% DPI 下验证宽窗和 500 DIP 窄窗。包使用现有 C++ 探针写入的隔离 DPAPI 设备记录，截图中的设备是测试记录。[Windows 验证包](../out/flutter-release/LanRemote-0.4.0-flutter-preview-win11-x64.zip) · [宽窗实拍](Evidence/flutter-ui/flutter-paired-wide.png) · [窄窗实拍](Evidence/flutter-ui/flutter-paired-narrow.png) · [接收页实拍](Evidence/flutter-ui/flutter-receiving.png)
+以下 `out/` 路径记录当时的本地文件名，历史构建输出不随当前源码分发。
+
+- Windows 11 x64 从解包目录运行。121 个包内文件校验通过，Qt 和 WinUI 的 DLL 及导入均为零。150% DPI 下验证宽窗和 500 DIP 窄窗。包使用现有 C++ 探针写入的隔离 DPAPI 设备记录，截图中的设备是测试记录。Windows 验证包（`out/flutter-release/LanRemote-0.4.0-flutter-preview-win11-x64.zip`） · [宽窗实拍](Evidence/flutter-ui/flutter-paired-wide.png) · [窄窗实拍](Evidence/flutter-ui/flutter-paired-narrow.png) · [接收页实拍](Evidence/flutter-ui/flutter-receiving.png)
 - 两个解包 Flutter 实例在同一台 Windows 上，从界面配置实际自建服务和证书、生成一次性添加码、配对及批准远控。主控端打开原生会话窗口并收到实际桌面帧。被控端从界面撤销信任后，会话停止。通过 MSAA 导航和读取界面，在其文本设置接口无法使用时，向测试进程拥有的窗口投递键盘输入。[双应用验收](Evidence/flutter-ui/paired-apps.json)
-- Dart 静态检查通过，两个界面测试覆盖搜索、按设备身份连接、窄窗接收开关和配对入口。原 WinUI 源码也重新构建，C++ 回归 5/5。Linux、macOS、Android、iOS 的平台桥接与发行待开发及单独验收。[Flutter 构建与测试](../out/flutter-release-build.log) · [原 WinUI 构建和 C++ 测试](../out/flutter-winui-regression.log)
+- Dart 静态检查通过，两个界面测试覆盖搜索、按设备身份连接、窄窗接收开关和配对入口。原 WinUI 源码也重新构建，C++ 回归 5/5。Linux、macOS、Android、iOS 的平台桥接与发行待开发及单独验收。Flutter 构建与测试（`out/flutter-release-build.log`） · 原 WinUI 构建和 C++ 测试（`out/flutter-winui-regression.log`）

@@ -269,8 +269,10 @@ namespace lanremote
             return;
         Order.UpdatePosition((*Point)[0], (*Point)[1]);
         if (!MoveSource)
-            MoveSource = g_timeout_add(
-                8,
+        {
+            // 同一轮事件只发送最后一个位置，点击仍由 InputOrder 先刷新位置。
+            MoveSource = g_idle_add_full(
+                G_PRIORITY_DEFAULT,
                 +[](gpointer P) -> gboolean
                 {
                     auto& Self = *static_cast<VideoWindow*>(P);
@@ -281,7 +283,8 @@ namespace lanremote
                         Self.Release();
                     return G_SOURCE_REMOVE;
                 },
-                this);
+                this, nullptr);
+        }
     }
 
     void VideoWindow::Ordered(lr::Input Input)

@@ -265,6 +265,10 @@ namespace lr
         unsigned Fps;
         /** @brief 视频码率，单位为千比特每秒。 */
         unsigned Kbps;
+
+        /** @brief 回退确认要求四个字段都与先前的格式相同。 */
+        [[nodiscard]] constexpr auto operator==(const VideoFormat&) const noexcept
+            -> bool = default;
     };
 
     /** @brief 描述采集源可提供的尺寸、刷新率和编码能力。 */

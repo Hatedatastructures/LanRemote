@@ -212,28 +212,29 @@ class _AccountPageState extends State<AccountPage> {
         ? _NormalizedUser.characters.first.toUpperCase()
         : '';
 
-    final Content = ListView(
-      padding: EdgeInsets.fromLTRB(
-        widget.Embedded ? 0 : 16,
-        widget.Embedded ? 18 : 12,
-        widget.Embedded ? 0 : 16,
-        32,
-      ),
-      children: [
-        if (widget.Embedded) ...[
+    return MobileSettingsList(
+      Context,
+      Title: '账号',
+      Embedded: widget.Embedded,
+      EmbeddedTitle: '同账号直连',
+      Actions: [
+        if (!widget.Embedded && _Dirty)
           Padding(
-            padding: const EdgeInsets.fromLTRB(4, 0, 4, 18),
-            child: Text(
-              '同账号直连',
-              style: TextStyle(
-                fontSize: 28,
-                fontWeight: FontWeight.w700,
-                color: ColorOsPalette.Ink(Dark),
-                letterSpacing: -0.4,
+            padding: const EdgeInsets.only(right: 12),
+            child: TextButton(
+              onPressed: _Save,
+              child: Text(
+                '完成',
+                style: TextStyle(
+                  color: Accent,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
           ),
-        ],
+      ],
+      Children: [
         // 顶部居中头像与状态（Apple Account 经典视觉锚点）
         Column(
           children: [
@@ -513,59 +514,6 @@ class _AccountPageState extends State<AccountPage> {
         ],
       ],
     );
-
-    if (widget.Embedded) {
-      return Align(
-        alignment: Alignment.topCenter,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 540),
-          child: Content,
-        ),
-      );
-    }
-
-    return ColorOsBackdrop(
-      Child: Scaffold(
-        backgroundColor: Colors.transparent,
-        appBar: AppBar(
-          leading: Padding(
-            padding: const EdgeInsets.all(8),
-            child: GlassCircleAction(
-              Glyph: ColorOsGlyph.Back,
-              TooltipText: '返回',
-              OnPressed: () => Navigator.maybePop(Context),
-            ),
-          ),
-          centerTitle: true,
-          title: const Text('账号'),
-          actions: [
-            if (_Dirty)
-              Padding(
-                padding: const EdgeInsets.only(right: 12),
-                child: TextButton(
-                  onPressed: _Save,
-                  child: Text(
-                    '完成',
-                    style: TextStyle(
-                      color: Accent,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ),
-          ],
-        ),
-        body: MobileContent(
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 640),
-              child: Content,
-            ),
-          ),
-        ),
-      ),
-    );
   }
 }
 
@@ -614,28 +562,12 @@ class _FingerprintPageState extends State<FingerprintPage> {
     final Accent = ColorOsPalette.Accent(Dark);
     final Green = ColorOsPalette.AccentMint(Dark);
 
-    final Content = ListView(
-      padding: EdgeInsets.fromLTRB(
-        widget.Embedded ? 0 : 16,
-        widget.Embedded ? 18 : 16,
-        widget.Embedded ? 0 : 16,
-        32,
-      ),
-      children: [
-        if (widget.Embedded) ...[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(4, 0, 4, 18),
-            child: Text(
-              '本机证书指纹',
-              style: TextStyle(
-                fontSize: 28,
-                fontWeight: FontWeight.w700,
-                color: ColorOsPalette.Ink(Dark),
-                letterSpacing: -0.4,
-              ),
-            ),
-          ),
-        ],
+    return MobileSettingsList(
+      Context,
+      Title: '本机证书指纹',
+      Embedded: widget.Embedded,
+      Top: 16,
+      Children: [
         Column(
           children: [
             LuminousIconBadge(
@@ -679,42 +611,6 @@ class _FingerprintPageState extends State<FingerprintPage> {
           child: Text(_Copied ? '已复制到剪贴板' : '复制完整指纹'),
         ),
       ],
-    );
-
-    if (widget.Embedded) {
-      return Align(
-        alignment: Alignment.topCenter,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 540),
-          child: Content,
-        ),
-      );
-    }
-
-    return ColorOsBackdrop(
-      Child: Scaffold(
-        backgroundColor: Colors.transparent,
-        appBar: AppBar(
-          leading: Padding(
-            padding: const EdgeInsets.all(8),
-            child: GlassCircleAction(
-              Glyph: ColorOsGlyph.Back,
-              TooltipText: '返回',
-              OnPressed: () => Navigator.maybePop(Context),
-            ),
-          ),
-          centerTitle: true,
-          title: const Text('本机证书指纹'),
-        ),
-        body: MobileContent(
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 640),
-              child: Content,
-            ),
-          ),
-        ),
-      ),
     );
   }
 }

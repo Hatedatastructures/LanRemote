@@ -75,7 +75,7 @@ namespace lr
             return Kind;
         }
 
-        /** @brief GF(2^8) 预计算表与 4-bit 拆分 SIMD 查找表（共 8 KiB，常驻 L1d 缓存）。 */
+        /** @brief GF(2^8) 预计算表，含 8 KiB 的 4-bit 拆分 SIMD 查找表。 */
         struct GaloisTables
         {
             std::array<std::uint8_t, 512> Exp{};
@@ -229,7 +229,7 @@ namespace lr
             const auto Length = Dst.size();
             auto* Out = Dst.data();
             const auto* In = Src.data();
-            const auto Simd = ActiveSimd();
+            [[maybe_unused]] const auto Simd = ActiveSimd();
 
             if (Coeff == 1)
             {
@@ -282,78 +282,17 @@ namespace lr
             }
         }
 
-        /** @brief 在 GF(2^8) 上对 N x N 矩阵原地做高斯-约旦求逆（全栈小数组，零堆分配）。 */
-        auto InvertMatrix(std::span<std::uint8_t> Matrix, std::size_t N) noexcept
-            -> bool
-        {
-            const auto& Gf = Tables();
-            std::array<std::uint8_t, ReedSolomonFec::MaxDataShards * ReedSolomonFec::MaxDataShards>
-                Identity{};
-            for (std::size_t I = 0; I < N; ++I)
-            {
-                Identity[I * N + I] = 1;
-            }
-            for (std::size_t Col = 0; Col < N; ++Col)
-            {
-                std::size_t Pivot = Col;
-                while (Pivot < N && Matrix[Pivot * N + Col] == 0)
-                {
-                    ++Pivot;
-                }
-                if (Pivot == N)
-                {
-                    return false;
-                }
-                if (Pivot != Col)
-                {
-                    for (std::size_t K = 0; K < N; ++K)
-                    {
-                        std::swap(Matrix[Col * N + K], Matrix[Pivot * N + K]);
-                        std::swap(Identity[Col * N + K], Identity[Pivot * N + K]);
-                    }
-                }
-                const auto Scale = Gf.Inv[Matrix[Col * N + Col]];
-                if (Scale != 1)
-                {
-                    const auto& ScaleRow = Gf.Mul[Scale];
-                    for (std::size_t K = 0; K < N; ++K)
-                    {
-                        Matrix[Col * N + K] = ScaleRow[Matrix[Col * N + K]];
-                        Identity[Col * N + K] = ScaleRow[Identity[Col * N + K]];
-                    }
-                }
-                for (std::size_t Row = 0; Row < N; ++Row)
-                {
-                    if (Row == Col)
-                    {
-                        continue;
-                    }
-                    const auto Factor = Matrix[Row * N + Col];
-                    if (Factor == 0)
-                    {
-                        continue;
-                    }
-                    const auto& FactorRow = Gf.Mul[Factor];
-                    for (std::size_t K = 0; K < N; ++K)
-                    {
-                        Matrix[Row * N + K] ^= FactorRow[Matrix[Col * N + K]];
-                        Identity[Row * N + K] ^= FactorRow[Identity[Col * N + K]];
-                    }
-                }
-            }
-            std::memcpy(Matrix.data(), Identity.data(), N * N);
-            return true;
-        }
     } // namespace
 
     ReedSolomonFec::ReedSolomonFec(std::size_t DataShards, std::size_t ParityShards)
-        : DataShards_(DataShards), ParityShards_(ParityShards), Matrix_(DataShards * ParityShards, 0)
+        : DataShards_(DataShards), ParityShards_(ParityShards)
     {
         if (DataShards_ == 0 || DataShards_ > MaxDataShards || ParityShards_ == 0 ||
             ParityShards_ > MaxParityShards || DataShards_ + ParityShards_ > 255)
         {
             throw std::invalid_argument("invalid Reed-Solomon shard dimensions");
         }
+        Matrix_.resize(DataShards * ParityShards);
         const auto& Gf = Tables();
         // 柯西矩阵 C[r][c] = 1 / (x_r ^ y_c)，任意子方阵在 GF(2^8) 上必然满秩可逆。
         for (std::size_t R = 0; R < ParityShards_; ++R)
@@ -435,7 +374,7 @@ namespace lr
         }
         for (std::size_t R = 0; R < ParityShards_; ++R)
         {
-            std::memset(Parity[R].data(), 0, ShardSize);
+            std::ranges::fill(Parity[R], std::uint8_t{0});
             const auto* RowCoeffs = Matrix_.data() + R * DataShards_;
             for (std::size_t C = 0; C < DataShards_; ++C)
             {
@@ -443,6 +382,37 @@ namespace lr
             }
         }
         return true;
+    }
+
+    auto ReedSolomonFec::EncodeInterleaved(std::span<const std::uint8_t> Payload,
+        std::span<std::uint8_t> Bodies, std::size_t Stride) const
+        -> bool
+    {
+        if (Payload.empty())
+        {
+            return false;
+        }
+        const auto Width = 1 + (Payload.size() - 1) / DataShards_;
+        if (Stride < Width || Bodies.size() < Width || TotalCount() - 1 > (Bodies.size() - Width) / Stride)
+        {
+            return false;
+        }
+        std::array<std::span<const std::uint8_t>, MaxDataShards> Data;
+        std::array<std::span<std::uint8_t>, MaxParityShards> Parity;
+        for (std::size_t I = 0; I < DataShards_; ++I)
+        {
+            auto Body = Bodies.subspan(I * Stride, Width);
+            const auto Used = std::min(Width, Payload.size());
+            std::ranges::copy(Payload.first(Used), Body.begin());
+            std::ranges::fill(Body.subspan(Used), std::uint8_t{0});
+            Data[I] = Body;
+            Payload = Payload.subspan(Used);
+        }
+        for (std::size_t I = 0; I < ParityShards_; ++I)
+        {
+            Parity[I] = Bodies.subspan((DataShards_ + I) * Stride, Width);
+        }
+        return Encode(std::span(Data).first(DataShards_), std::span(Parity).first(ParityShards_));
     }
 
     auto ReedSolomonFec::Reconstruct(std::span<const std::span<std::uint8_t>> Shards,
@@ -462,65 +432,63 @@ namespace lr
                 return false;
             }
         }
-        bool AllDataPresent = true;
-        for (std::size_t I = 0; I < DataShards_; ++I)
-        {
-            if (!Present[I])
-            {
-                AllDataPresent = false;
-                break;
-            }
-        }
-        if (AllDataPresent)
-        {
-            return true;
-        }
-        std::array<std::size_t, MaxDataShards> Available{};
-        std::size_t AvailableCount = 0;
-        for (std::size_t I = 0; I < Total && AvailableCount < DataShards_; ++I)
+        std::array<std::uint8_t, MaxDataShards> Available{};
+        std::array<std::uint8_t, MaxParityShards> Missing{};
+        std::size_t Count = 0;
+        std::size_t Loss = 0;
+        for (std::size_t I = 0; I < Total && Count < DataShards_; ++I)
         {
             if (Present[I])
             {
-                Available[AvailableCount++] = I;
+                Available[Count++] = static_cast<std::uint8_t>(I);
+            }
+            else if (I < DataShards_)
+            {
+                if (Loss == ParityShards_)
+                {
+                    return false;
+                }
+                Missing[Loss++] = static_cast<std::uint8_t>(I);
             }
         }
-        if (AvailableCount < DataShards_)
+        if (Count != DataShards_ || Loss == 0)
         {
-            return false;
+            return Count == DataShards_;
         }
-        // 全栈矩阵求逆，擦除恢复热路径零堆分配。
-        std::array<std::uint8_t, MaxDataShards * MaxDataShards> SubMatrix{};
-        for (std::size_t Row = 0; Row < DataShards_; ++Row)
+
+        // 柯西码按缺失位置直接插值。D 和 Q 分别以缺失数据、选中校验的位置为根。
+        // 先算每个输入的 D(a)/Q(a)，遇到根则略去自身因子，即使用导数。推导见 Docs/Invariants.md。
+        const auto& Gf = Tables();
+        const auto Weight = [&](std::uint8_t Point)
         {
-            const auto Index = Available[Row];
-            if (Index < DataShards_)
+            std::uint8_t Numerator = 1;
+            std::uint8_t Denominator = 1;
+            for (std::size_t I = 0; I < Loss; ++I)
             {
-                SubMatrix[Row * DataShards_ + Index] = 1;
+                const auto X = Point ^ Missing[I];
+                const auto Y = Point ^ Available[Count - Loss + I];
+                Numerator = Gf.Mul[Numerator][std::max(1, X)];
+                Denominator = Gf.Mul[Denominator][std::max(1, Y)];
             }
-            else
-            {
-                const auto ParityRow = Index - DataShards_;
-                std::memcpy(SubMatrix.data() + Row * DataShards_,
-                    Matrix_.data() + ParityRow * DataShards_, DataShards_);
-            }
+            return Gf.Mul[Numerator][Gf.Inv[Denominator]];
+        };
+        std::array<std::uint8_t, MaxDataShards> Weights{};
+        for (std::size_t I = 0; I < Count; ++I)
+        {
+            Weights[I] = Weight(Available[I]);
         }
-        if (!InvertMatrix(std::span(SubMatrix).first(DataShards_ * DataShards_), DataShards_))
+        for (std::size_t I = 0; I < Loss; ++I)
         {
-            return false;
-        }
-        for (std::size_t Missing = 0; Missing < DataShards_; ++Missing)
-        {
-            if (Present[Missing])
+            const auto Target = Missing[I];
+            const auto Scale = Gf.Inv[Weight(Target)];
+            std::ranges::fill(Shards[Target], std::uint8_t{0});
+            for (std::size_t J = 0; J < Count; ++J)
             {
-                continue;
+                const auto Source = Available[J];
+                const auto Factor = Gf.Mul[Scale][Gf.Inv[Target ^ Source]];
+                MulAddSlice(Shards[Target], Shards[Source], Gf.Mul[Factor][Weights[J]]);
             }
-            std::memset(Shards[Missing].data(), 0, ShardSize);
-            const auto* InvRow = SubMatrix.data() + Missing * DataShards_;
-            for (std::size_t Col = 0; Col < DataShards_; ++Col)
-            {
-                MulAddSlice(Shards[Missing], Shards[Available[Col]], InvRow[Col]);
-            }
-            Present[Missing] = true;
+            Present[Target] = true;
         }
         return true;
     }

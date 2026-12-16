@@ -22,9 +22,10 @@ namespace lr::windows
     {
         InputGeneration.store(0, std::memory_order_release);
         {
-            std::scoped_lock FastGuard(FastInputMutex);
+            std::scoped_lock Guard(InputMutex);
             FastInputActiveSender.reset();
             FastInputActiveGen = 0;
+            FastRoute = {};
         }
         MediaResume.reset();
         if (!Active)

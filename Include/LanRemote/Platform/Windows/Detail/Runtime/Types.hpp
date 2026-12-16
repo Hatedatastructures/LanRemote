@@ -222,6 +222,22 @@ namespace lr::windows::runtime
         Restored
     };
 
+    /** @brief 只有请求后出现的新帧才能确认目标尺寸，旧缓存不算。 */
+    [[nodiscard]] inline auto FreshVideoFrame(const media::FrameSample& Stats, const VideoFormat& Format,
+        std::uint64_t Before) noexcept
+        -> bool
+    {
+        return Stats.Frames > Before && Stats.Width == Format.Width && Stats.Height == Format.Height;
+    }
+
+    /** @brief 调档后的前三个检查周期缩短等待，随后保持原间隔。 */
+    [[nodiscard]] constexpr auto FormatCheckDelay(Clock::duration Elapsed) noexcept
+        -> std::chrono::milliseconds
+    {
+        using namespace std::chrono_literals;
+        return Elapsed < 105ms ? 5ms : 35ms;
+    }
+
     /** @brief 内部控制流信号：收到对端重启视频请求。 */
     struct RestartVideo
     {
@@ -326,7 +342,13 @@ namespace lr::windows::runtime
         unsigned EncoderLimit = 0;
         bool ShareAudio = false;
         bool DirectAudio = false;
-        bool GatherEarly = false;
+
+        /** @brief 音频和 RTP 拥塞反馈依赖首批媒体参数，必须等出帧后再生成 SDP。 */
+        [[nodiscard]] auto GatherEarly() const noexcept
+            -> bool
+        {
+            return !ShareAudio && !Capture.NetworkKbps;
+        }
     };
 
     /** @brief 被控端 WebRTC 控制循环与显示命令处理共享的会话上下文。 */
@@ -453,6 +475,31 @@ namespace lr::windows::runtime
         media::Stats Previous{};
         std::optional<std::array<std::uint64_t, 6>> PreviousRemote;
         double RttFloor = -1.0;
+
+        [[nodiscard]] auto SenderActive(const std::array<std::uint64_t, 6>& Remote) const noexcept
+            -> bool
+        {
+            return PreviousRemote && Remote[0] > (*PreviousRemote)[0] && Remote[1] > (*PreviousRemote)[1];
+        }
+
+        /** @brief 连续两次以上采样确认对端仍在发送且本端无包也无帧，累计四秒后重协商。 */
+        [[nodiscard]] auto MediaStalled(bool Sending, const media::Stats& Stats, Clock::time_point Now)
+            -> bool
+        {
+            if (!Sending || Stats.RtpBytes != Previous.RtpBytes || Stats.Frames != Previous.Frames)
+            {
+                MissingRtpSince.reset();
+            }
+            else if (!MissingRtpSince)
+            {
+                MissingRtpSince = Stamp;
+            }
+            else
+            {
+                return Now - *MissingRtpSince >= std::chrono::seconds(4);
+            }
+            return false;
+        }
 
         [[nodiscard]] auto ElapsedMs() const
             -> std::int64_t

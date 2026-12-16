@@ -15,6 +15,22 @@
 
 namespace lr::media::detail
 {
+#ifdef _WIN32
+    /** @brief 仅提前准备标准色度 SDR 硬件解码。自动色彩、HDR、真彩和软件路径保持按需选择。 */
+    [[nodiscard]] constexpr auto CanPrepareDevice(const VideoConfig& Video) noexcept -> bool
+    {
+        return !Video.Software && Video.Chroma == VideoChroma::Yuv420 && Video.Color == VideoColor::Sdr;
+    }
+#endif
+
+    /** @brief 局域网实时采集已控制出帧节奏。带音轨时保留 WebRTC 的同步时钟。 */
+    [[nodiscard]] inline auto SourcePacesVideo(const Options& Config) noexcept
+        -> bool
+    {
+        return Config.Sending && Config.Ice.Route == MediaRoute::Lan &&
+            !Config.Audio && !Config.DirectLanKey;
+    }
+
     /** @brief 发送端视频管道描述构建结果。 */
     struct SenderChainPlan
     {
@@ -88,11 +104,11 @@ namespace lr::media::detail
         -> unsigned;
 
     /**
-     * @brief 读取编码器的 adapter-luid 属性，供 WGC 采集绑定同张显卡。
-     * @param Encoder 编码器元素。
+     * @brief 读取编解码器的 adapter-luid 属性，用于确认 D3D11 设备位于同一适配器。
+     * @param Codec 编码器或解码器元素。
      * @return 非零 LUID 时返回值，否则返回空值。
      */
-    [[nodiscard]] auto QueryEncoderAdapterLuid(GstElement* Encoder) noexcept
+    [[nodiscard]] auto QueryAdapterLuid(GstElement* Codec) noexcept
         -> std::optional<std::int64_t>;
 
     /**
@@ -157,12 +173,11 @@ namespace lr::media::detail
     /**
      * @brief 统一设置编码器的低延迟属性（low-latency、bframes、repeat-sequence-header、gop-size）。
      * @param Encoder 编码器元素。
-     * @param Video 视频配置。
-     * @param Hardware 是否为硬件编码器。
-     * @param Nvenc 是否为 NVENC 编码器。
+     * @param Config 发送配置，包含视频编码和直连模式。
+     * @param Plan 实际选中的编码器方案。
      */
-    auto ConfigureLowLatencyEncoderProperties(GstElement* Encoder, const VideoConfig& Video,
-        bool Hardware, bool Nvenc) noexcept
+    auto ConfigureLowLatencyEncoderProperties(GstElement* Encoder, const Options& Config,
+        const SenderChainPlan& Plan) noexcept
         -> void;
 
     /**

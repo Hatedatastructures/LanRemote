@@ -3,17 +3,16 @@ part of 'desktop_page.dart';
 extension _DesktopWebSession on _MobileDesktopPageState {
   Future<void> _EnsureWebViewLoaded() async {
     if (_WebReady.isCompleted) return;
-    if (!_WebInitializing) {
-      _WebInitializing = true;
-      if (mounted && !_WebMounted) {
-        _SetState(() => _WebMounted = true);
-      }
-      await _Web.setJavaScriptMode(JavaScriptMode.unrestricted);
-      await _Web.setBackgroundColor(_CanvasBg);
-      if (_Web.platform case final AndroidWebViewController AndroidWeb) {
+    if (!_WebMounted) {
+      if (!mounted || _Exiting) throw const MobileIssue('会话已关闭。');
+      final Web = _Web;
+      _SetState(() => _WebMounted = true);
+      await Web.setJavaScriptMode(JavaScriptMode.unrestricted);
+      await Web.setBackgroundColor(_CanvasBg);
+      if (Web.platform case final AndroidWebViewController AndroidWeb) {
         await AndroidWeb.setMediaPlaybackRequiresUserGesture(false);
       }
-      await _Web.setNavigationDelegate(
+      await Web.setNavigationDelegate(
         NavigationDelegate(
           onNavigationRequest: (Request) {
             final UriValue = Uri.tryParse(Request.url);
@@ -24,107 +23,117 @@ extension _DesktopWebSession on _MobileDesktopPageState {
           },
         ),
       );
-      await _Web.addJavaScriptChannel('DesktopUi', onMessageReceived: _Event);
-      await _Web.loadFlutterAsset('assets/desktop/index.html');
+      if (!mounted || _Exiting) throw const MobileIssue('会话已关闭。');
+      await Web.addJavaScriptChannel('DesktopUi', onMessageReceived: _Event);
+      if (!mounted || _Exiting) {
+        await Web.removeJavaScriptChannel('DesktopUi');
+        throw const MobileIssue('会话已关闭。');
+      }
+      _WebChannelAttached = true;
+      await Web.loadFlutterAsset('assets/desktop/index.html');
     }
     await _WebReady.future.timeout(const Duration(seconds: 6));
   }
 
   Future<void> _Load() async {
+    unawaited(_LoadCachedBackdropIfMissing());
+    // 网页初始化与偏好读取并行。原生直连仅在确实需要回退时创建 WebView。
+    _ViewportReady = _RestoreViewport();
+    if (_PreferNativeDirect) {
+      await _StartAfterViewport();
+      return;
+    }
     try {
-      unawaited(_LoadCachedBackdropIfMissing());
-      try {
-        final Raw = await _Store.Read('viewports');
-        final Stored = Raw == null
-            ? null
-            : (jsonDecode(Raw) as Map)[widget.Peer.Fingerprint] as Map?;
-        _DocumentMode = Stored?['mode'] as String? ?? 'fit';
-        _Zoom = (Stored?['zoom'] as num?)?.toDouble().clamp(0.5, 4) ?? 1;
-        _Follow = Stored?['follow'] == true;
-        if (Stored != null) {
-          final SavedW = (Stored['width'] as num?)?.toInt();
-          final SavedH = (Stored['height'] as num?)?.toInt();
-          if (SavedW != null &&
-              SavedH != null &&
-              SavedW >= 640 &&
-              SavedH >= 360) {
-            _SelectedWidth = SavedW;
-            _SelectedHeight = SavedH;
-          }
-          _MatchPhoneResolution =
-              widget.ExtendSecondScreen || Stored['matchPhone'] == true;
-          _VirtualDisplayMode =
-              widget.ExtendSecondScreen || Stored['virtualDisplay'] == true;
-          if (Stored['trackpad'] is bool) {
-            _Trackpad = Stored['trackpad'] as bool;
-          }
-          final SavedFps = (Stored['targetFps'] as num?)?.toInt();
-          if (SavedFps != null && SavedFps >= 30 && SavedFps <= 240) {
-            _TargetFps = SavedFps;
-          } else if (Stored['highRefresh'] is bool) {
-            _TargetFps = (Stored['highRefresh'] as bool) ? 240 : 60;
-          }
-          final SavedBitrate = (Stored['bitrateKbps'] as num?)?.toInt();
-          if (SavedBitrate != null &&
-              (SavedBitrate == 0 ||
-                  (SavedBitrate >= 2000 && SavedBitrate <= 500000))) {
-            _BitrateKbps = SavedBitrate;
-          }
-          if (Stored['perfFullFps'] is bool) {
-            _PerfFullFps = Stored['perfFullFps'] as bool;
-          }
-          if (Stored['preferHevc'] is bool) {
-            _PreferHevc = Stored['preferHevc'] as bool;
-          }
-          if (Stored['hostAudio'] is bool) {
-            _HostAudioEnabled = Stored['hostAudio'] as bool;
-          }
-          if (Stored['syncClipboard'] is bool) {
-            _ClipboardEnabled = Stored['syncClipboard'] as bool;
-          }
-          _ShowPerfHud = PerformanceHud.EnabledFor(Stored);
-          _DetailedHud = Stored['detailedHud'] == true;
-          _Preferred = _QualityForSize(_SelectedWidth, _SelectedHeight);
-          _Quality = _Preferred;
-        } else if (mounted) {
-          // 首次连接默认匹配本机真实物理分辨率并请求主机虚拟屏（主机未安装驱动时由 AllowPhysicalFallback 无缝回退实体屏）
-          final Phone = _PhoneMatchedResolution();
-          _SelectedWidth = Phone.$1;
-          _SelectedHeight = Phone.$2;
-          _MatchPhoneResolution = true;
-          _VirtualDisplayMode = true;
-          _Preferred = _QualityForSize(_SelectedWidth, _SelectedHeight);
-          _Quality = _Preferred;
-        }
-      } catch (_) {}
-
-      final InitialConditions = await _ReadConditions();
-      final InitialRate = InitialConditions?['refreshRate'];
-      if (InitialRate is int && InitialRate >= 60) {
-        _DisplayRefreshRate = InitialRate.clamp(60, 240);
-      }
-
-      if (_PreferNativeDirect) {
-        // Android 局域网直连直接启动原生 MediaCodec + SurfaceProducer，不冷启 WebView
-        _Loaded = true;
-        unawaited(_Connect());
-        return;
-      }
       await _EnsureWebViewLoaded();
     } catch (Error, Stack) {
+      if (!mounted || _Exiting) return;
       debugPrint('MobileDesktop _Load error: $Error\n$Stack');
       _Report(ConnectionMessage(Error), Failed: true);
     }
+  }
+
+  Future<void> _StartAfterViewport() async {
+    await _ViewportReady;
+    if (!mounted || _Exiting || _Loaded) return;
+    _Loaded = true;
+    unawaited(_Connect());
+  }
+
+  Future<void> _RestoreViewport() async {
+    try {
+      final Raw = await _Store.Read('viewports');
+      if (!mounted || _Exiting) return;
+      final Stored = Raw == null
+          ? null
+          : (jsonDecode(Raw) as Map)[widget.Peer.Fingerprint] as Map?;
+      _DocumentMode = Stored?['mode'] as String? ?? 'fit';
+      _Zoom = (Stored?['zoom'] as num?)?.toDouble().clamp(0.5, 4) ?? 1;
+      _Follow = Stored?['follow'] == true;
+      if (Stored != null) {
+        final SavedW = (Stored['width'] as num?)?.toInt();
+        final SavedH = (Stored['height'] as num?)?.toInt();
+        if (SavedW != null &&
+            SavedH != null &&
+            SavedW >= 640 &&
+            SavedH >= 360) {
+          _SelectedWidth = SavedW;
+          _SelectedHeight = SavedH;
+        }
+        _MatchPhoneResolution =
+            widget.ExtendSecondScreen || Stored['matchPhone'] == true;
+        _VirtualDisplayMode =
+            widget.ExtendSecondScreen || Stored['virtualDisplay'] == true;
+        if (Stored['trackpad'] is bool) {
+          _Trackpad = Stored['trackpad'] as bool;
+        }
+        final SavedFps = (Stored['targetFps'] as num?)?.toInt();
+        if (SavedFps != null && SavedFps >= 30 && SavedFps <= 240) {
+          _TargetFps = SavedFps;
+        } else if (Stored['highRefresh'] is bool) {
+          _TargetFps = (Stored['highRefresh'] as bool) ? 240 : 60;
+        }
+        final SavedBitrate = (Stored['bitrateKbps'] as num?)?.toInt();
+        if (SavedBitrate != null &&
+            (SavedBitrate == 0 ||
+                (SavedBitrate >= 2000 && SavedBitrate <= 500000))) {
+          _BitrateKbps = SavedBitrate;
+        }
+        if (Stored['perfFullFps'] is bool) {
+          _PerfFullFps = Stored['perfFullFps'] as bool;
+        }
+        if (Stored['preferHevc'] is bool) {
+          _PreferHevc = Stored['preferHevc'] as bool;
+        }
+        if (Stored['hostAudio'] is bool) {
+          _HostAudioEnabled = Stored['hostAudio'] as bool;
+        }
+        if (Stored['syncClipboard'] is bool) {
+          _ClipboardEnabled = Stored['syncClipboard'] as bool;
+        }
+        _ShowPerfHud = PerformanceHud.EnabledFor(Stored);
+        _DetailedHud = Stored['detailedHud'] == true;
+        _Preferred = _QualityForSize(_SelectedWidth, _SelectedHeight);
+        _Quality = _Preferred;
+      } else if (mounted) {
+        // 首次连接默认匹配本机真实物理分辨率并请求主机虚拟屏（主机未安装驱动时由 AllowPhysicalFallback 无缝回退实体屏）
+        final Phone = _PhoneMatchedResolution();
+        _SelectedWidth = Phone.$1;
+        _SelectedHeight = Phone.$2;
+        _MatchPhoneResolution = true;
+        _VirtualDisplayMode = true;
+        _Preferred = _QualityForSize(_SelectedWidth, _SelectedHeight);
+        _Quality = _Preferred;
+      }
+    } catch (_) {}
   }
 
   void _Event(JavaScriptMessage Event) {
     if (!mounted) return;
     final Data = jsonDecode(Event.message) as Map<String, dynamic>;
     if (Data['type'] == 'ready') {
-      if (!_WebReady.isCompleted) _WebReady.complete();
-      if (!_Loaded) {
-        _Loaded = true;
-        unawaited(_Connect());
+      if (!_WebReady.isCompleted) {
+        _WebReady.complete();
+        if (!_Loaded) unawaited(_StartAfterViewport());
       }
       return;
     }
@@ -281,7 +290,7 @@ extension _DesktopWebSession on _MobileDesktopPageState {
 
   Future<bool> _AllowNetwork(int Epoch) async {
     final State = await _ReadConditions();
-    if (!mounted || Epoch != _Epoch || _Background) return false;
+    if (!mounted || _Exiting || Epoch != _Epoch || _Background) return false;
     final Rate = State?['refreshRate'];
     if (Rate is int && Rate >= 60) {
       _DisplayRefreshRate = Rate.clamp(60, 240);
@@ -309,7 +318,7 @@ extension _DesktopWebSession on _MobileDesktopPageState {
         ],
       ),
     );
-    if (!mounted || Epoch != _Epoch || _Background) return false;
+    if (!mounted || _Exiting || Epoch != _Epoch || _Background) return false;
     return _CellularApproved = Allow == true;
   }
 

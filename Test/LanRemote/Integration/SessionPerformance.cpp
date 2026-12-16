@@ -1,6 +1,7 @@
 #include "SessionPerformance.hpp"
 
 #include <algorithm>
+#include <cerrno>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -68,6 +69,45 @@ namespace lr::perf
                 throw std::runtime_error("process resource counters unavailable");
             std::cout << ',' << Memory.PrivateUsage << ',' << Handles;
         }
+
+        // 两端都先关闭临时文件，再发布完整文件。交接在计时区间结束后执行。
+        auto CollectMotionTrace(const std::filesystem::path& Fixture, HANDLE Host)
+            -> std::ifstream
+        {
+            const auto Pending = Fixture / "collect.tmp";
+            const auto Request = Fixture / "collect-motion";
+            const auto Result = Fixture / "motion.log";
+            std::ofstream Marker(Pending);
+            Marker.put('1');
+            Marker.close();
+            if (!Marker)
+            {
+                throw std::runtime_error("cannot write motion collection request");
+            }
+            std::filesystem::rename(Pending, Request);
+            const auto Deadline = Clock::now() + 3s;
+            for (;;)
+            {
+                std::ifstream Trace(Result);
+                if (Trace)
+                {
+                    return Trace;
+                }
+                const auto ReadError = errno;
+                if (Clock::now() >= Deadline || WaitForSingleObject(Host, 0) != WAIT_TIMEOUT)
+                {
+                    DWORD ExitCode = 0;
+                    GetExitCodeProcess(Host, &ExitCode);
+                    std::cerr << "motion collection failed: errno=" << ReadError
+                              << " host_exit=" << ExitCode << " request=" << std::filesystem::exists(Request)
+                              << " writing=" << std::filesystem::exists(Fixture / "motion.tmp")
+                              << " complete=" << std::filesystem::exists(Result)
+                              << " host_failure=" << std::filesystem::exists(Fixture / "host-failure") << '\n';
+                    throw std::runtime_error("missing input samples");
+                }
+                PumpUntil(Clock::now() + 5ms);
+            }
+        }
     } // namespace
 
     std::int64_t Ticks()
@@ -83,29 +123,36 @@ namespace lr::perf
         const auto Initial = Viewer.Snapshot().Session;
         auto [Start, Started] = NextSample(Viewer, Initial.Video.Frames, Initial.Generation);
         const auto InitialCpu = CpuTime(Host) + CpuTime(GetCurrentProcess());
-        RECT Area{};
-        GetClientRect(Surface, &Area);
+        RECT Area{0, 0, static_cast<LONG>(Start.Video.Width), static_cast<LONG>(Start.Video.Height)};
+        if (Surface)
+        {
+            GetClientRect(Surface, &Area);
+            SetFocus(Surface);
+        }
         const auto Rect = FitVideo({0, 0, Area.right, Area.bottom}, Start.Video.Width, Start.Video.Height);
-        SetFocus(Surface);
-        if (GetFocus() != Surface || Rect.Width < 200)
+        const int Count = Surface ? 96 : 384;
+        if ((Surface && GetFocus() != Surface) || Rect.Width < Count + 2)
             throw std::runtime_error("test video surface has no local focus");
         DispatchTimes Sent;
-        constexpr int Count = 96;
         for (int I = 0; I < Count; ++I)
         {
             const int X = Rect.X + 1 + (Rect.Width - 2) * (I + 1) / (Count + 1);
             const int Y = Rect.Y + Rect.Height / 2;
             const auto Mapped = Rect.Map(X, Y).value();
-            Sent[{Mapped[0], Mapped[1]}] = Ticks();
-            SendMessageW(Surface, WM_MOUSEMOVE, 0, MAKELPARAM(X, Y));
-            PumpUntil(Clock::now() + std::chrono::milliseconds(23 + I % 17));
+            auto& Stamp = Sent[{Mapped[0], Mapped[1]}];
+            Stamp = Ticks();
+            if (Surface)
+                SendMessageW(Surface, WM_MOUSEMOVE, 0, MAKELPARAM(X, Y));
+            else
+                Viewer.SendInputEvent({InputKind::Move, Mapped[0], Mapped[1]}, Initial.Generation);
+            PumpUntil(Clock::now() + std::chrono::milliseconds(Surface ? 23 + I % 17 : 6 + I % 5));
         }
         const auto LastKnown = Viewer.Snapshot().Session.Video.Frames;
         const auto [Finish, Ended] = NextSample(Viewer, LastKnown, Initial.Generation);
         const auto Cpu = CpuTime(Host) + CpuTime(GetCurrentProcess()) - InitialCpu;
         const auto Seconds = std::chrono::duration<double>(Ended - Started).count();
+        auto Trace = CollectMotionTrace(Fixture, Host);
         DispatchTimes Received;
-        std::ifstream Trace(Fixture / "motion.log");
         unsigned X = 0, Y = 0;
         std::int64_t Tick = 0;
         while (Trace >> X >> Y >> Tick)
@@ -116,14 +163,19 @@ namespace lr::perf
         std::cout << "setup_ms," << Initial.SetupMs.Authenticated << ',' << Initial.SetupMs.HostReady << ','
                   << Initial.SetupMs.ReceiverReady << ',' << Initial.SetupMs.AnswerSent << '\n';
         std::cout << std::fixed << std::setprecision(4);
+        std::cout << "fast_input," << Start.FastInputActive << ',' << Finish.FastInputActive << ','
+                  << Start.InputRttMs << ',' << Finish.InputRttMs << '\n';
         for (const auto& [Point, SentAt] : Sent)
         {
             const auto Dispatch = Dispatched.find(Point);
             const auto Remote = Received.find(Point);
-            if (Dispatch == Dispatched.end() || Remote == Received.end())
+            if (Remote == Received.end() || (Surface && Dispatch == Dispatched.end()))
                 continue;
-            std::cout << "motion," << Point.first << ',' << SentAt << ',' << Dispatch->second << ','
-                      << Remote->second << ',' << Frequency.QuadPart << '\n';
+            if (Surface)
+                std::cout << "motion," << Point.first << ',' << SentAt << ',' << Dispatch->second << ',';
+            else
+                std::cout << "motion_core," << Point.first << ',' << SentAt << ',';
+            std::cout << Remote->second << ',' << Frequency.QuadPart << '\n';
             ++Observed;
         }
         std::cout << "session," << Initial.FirstVideoMs.value() << ',' << Seconds << ','

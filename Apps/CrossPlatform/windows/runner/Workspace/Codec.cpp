@@ -22,28 +22,28 @@ namespace workspace
 
     namespace win = lr::windows;
 
-    auto DeviceRow::Encode() const
+    auto EncodeDevice(win::runtime::DeviceRow&& Row)
         -> Value
     {
-        return Value(Map{
-            {Value("id"), Value(Id)},
-            {Value("name"), Value(Name)},
-            {Value("system"), Value(System)},
-            {Value("address"), Value(Address.Ip.Value ? Address.Ip.Str() : std::string{})},
-            {Value("trusted"), Value(Trusted)},
-            {Value("nearby"), Value(Nearby)},
-            {Value("hub"), Value(Hub)},
-            {Value("pinned"), Value(Pinned)},
-            {Value("direct"), Value(Direct)},
-            {Value("lastConnected"), Value(LastConnected)},
-            {Value("account"), Value(Account)},
-            {Value("accountOnline"), Value(AccountOnline)},
-            {Value("trustedLanDirect"), Value(TrustedLanDirect)},
-            {Value("phoneHost"), Value(PhoneHost)},
-            {Value("phoneModel"), Value(PhoneModel)},
-            {Value("hasAlias"), Value(HasAlias)},
-            {Value("lanShare"), Value(LanShare)},
-            {Value("phoneReady"), Value(PhoneReady)},
+        return EncodeMap({
+            {"id", std::move(Row.Id)},
+            {"name", std::move(Row.Name)},
+            {"system", std::move(Row.System)},
+            {"address", Row.Address.Ip.Value ? Row.Address.Ip.Str() : std::string{}},
+            {"trusted", Row.Trusted},
+            {"nearby", Row.Nearby},
+            {"hub", Row.Hub},
+            {"pinned", Row.Pinned},
+            {"direct", Row.Direct},
+            {"lastConnected", Row.LastConnected},
+            {"account", Row.Account},
+            {"accountOnline", Row.AccountOnline},
+            {"trustedLanDirect", Row.TrustedLanDirect},
+            {"phoneHost", Row.PhoneHost},
+            {"phoneModel", std::move(Row.PhoneModel)},
+            {"hasAlias", Row.HasAlias},
+            {"lanShare", Row.LanShare},
+            {"phoneReady", Row.PhoneReady},
         });
     }
 
@@ -114,34 +114,30 @@ namespace workspace
     auto EncodeQuality(const lr::VideoConfig& Quality, const lr::QualityPolicy& Policy)
         -> Value
     {
-        return Value(Map{
-            {Value("width"), Value(static_cast<int>(Quality.MaxWidth))},
-            {Value("height"), Value(static_cast<int>(Quality.MaxHeight))},
-            {Value("fps"), Value(static_cast<int>(Quality.Fps))},
-            {Value("maxKbps"), Value(static_cast<int>(Quality.NetworkKbps))},
-            {Value("bitrateKbps"), Value(static_cast<int>(Quality.Kbps))},
-            {Value("jitterMs"), Value(static_cast<int>(Quality.JitterMs))},
-            {Value("codec"),
-                Value(Quality.Codec == lr::VideoCodec::Av1       ? "av1"
+        return EncodeMap({
+            {"width", static_cast<int>(Quality.MaxWidth)},
+            {"height", static_cast<int>(Quality.MaxHeight)},
+            {"fps", static_cast<int>(Quality.Fps)},
+            {"maxKbps", static_cast<int>(Quality.NetworkKbps)},
+            {"bitrateKbps", static_cast<int>(Quality.Kbps)},
+            {"jitterMs", static_cast<int>(Quality.JitterMs)},
+            {"codec", Quality.Codec == lr::VideoCodec::Av1       ? "av1"
                         : Quality.Codec == lr::VideoCodec::Hevc ? "hevc"
-                                                                : "h264")},
-            {Value("color"),
-                Value(Quality.Color == lr::VideoColor::Hdr10         ? "hdr10"
+                                                                : "h264"},
+            {"color", Quality.Color == lr::VideoColor::Hdr10         ? "hdr10"
                         : Quality.Color == lr::VideoColor::Automatic ? "automatic"
-                                                                     : "sdr")},
-            {Value("virtualDisplay"), Value(Quality.VirtualDisplay)},
-            {Value("software"), Value(Quality.Software)},
-            {Value("sizeMode"),
-                Value(Policy.SizeMode == lr::VideoSizeMode::Viewport   ? "viewport"
+                                                                     : "sdr"},
+            {"virtualDisplay", Quality.VirtualDisplay},
+            {"software", Quality.Software},
+            {"sizeMode", Policy.SizeMode == lr::VideoSizeMode::Viewport   ? "viewport"
                         : Policy.SizeMode == lr::VideoSizeMode::Source ? "source"
-                                                                       : "fixed")},
-            {Value("adaptFps"), Value(Policy.AdaptFps)},
-            {Value("adaptSize"), Value(Policy.AdaptSize)},
-            {Value("adaptBitrate"), Value(Policy.AdaptBitrate)},
-            {Value("mode"),
-                Value(Policy.Mode == lr::QualityMode::Performance       ? "performance"
+                                                                       : "fixed"},
+            {"adaptFps", Policy.AdaptFps},
+            {"adaptSize", Policy.AdaptSize},
+            {"adaptBitrate", Policy.AdaptBitrate},
+            {"mode", Policy.Mode == lr::QualityMode::Performance       ? "performance"
                         : Policy.Mode == lr::QualityMode::Compatibility ? "compatibility"
-                                                                        : "custom")},
+                                                                        : "custom"},
         });
     }
 
@@ -290,15 +286,14 @@ namespace workspace
     {
         constexpr std::array Names{"idle", "queued", "awaitingPeer", "incoming", "sending", "receiving",
             "complete", "declined", "cancelled", "failed"};
-        return Value(Map{
-            {Value("id"), Value(static_cast<std::int64_t>(File.Id))},
-            {Value("stage"), Value(Names.at(static_cast<unsigned>(File.Phase)))},
-            {Value("name"), Value(File.Name)},
-            {Value("size"), Value(static_cast<std::int64_t>(File.Total))},
-            {Value("completed"), Value(static_cast<std::int64_t>(File.Transferred))},
-            {Value("kbps"), Value(static_cast<int>(File.Kbps))},
-            {Value("incoming"),
-                Value(File.Phase == lr::FilePhase::Incoming || File.Phase == lr::FilePhase::Receiving)},
+        return EncodeMap({
+            {"id", static_cast<std::int64_t>(File.Id)},
+            {"stage", Names.at(static_cast<unsigned>(File.Phase))},
+            {"name", File.Name},
+            {"size", static_cast<std::int64_t>(File.Total)},
+            {"completed", static_cast<std::int64_t>(File.Transferred)},
+            {"kbps", static_cast<int>(File.Kbps)},
+            {"incoming", File.Phase == lr::FilePhase::Incoming || File.Phase == lr::FilePhase::Receiving},
         });
     }
 
@@ -306,16 +301,17 @@ namespace workspace
         -> List
     {
         List Displays;
+        Displays.reserve(Modes.size());
         for (const auto& Mode : Modes)
         {
-            Displays.emplace_back(Map{
-                {Value("id"), Value(static_cast<int>(Mode.Id))},
-                {Value("width"), Value(static_cast<int>(Mode.Width))},
-                {Value("height"), Value(static_cast<int>(Mode.Height))},
-                {Value("refresh"), Value(static_cast<int>(Mode.Refresh))},
-                {Value("primary"), Value(Mode.Primary)},
-                {Value("virtual"), Value(Mode.IsVirtual)},
-            });
+            Displays.emplace_back(EncodeMap({
+                {"id", static_cast<int>(Mode.Id)},
+                {"width", static_cast<int>(Mode.Width)},
+                {"height", static_cast<int>(Mode.Height)},
+                {"refresh", static_cast<int>(Mode.Refresh)},
+                {"primary", Mode.Primary},
+                {"virtual", Mode.IsVirtual},
+            }));
         }
         return Displays;
     }
@@ -324,14 +320,15 @@ namespace workspace
         -> List
     {
         List Encoded;
+        Encoded.reserve(Attempts.size());
         for (const auto& Attempt : Attempts)
         {
-            Encoded.emplace_back(Map{
-                {Value("width"), Value(static_cast<int>(Attempt.Mode.Width))},
-                {Value("height"), Value(static_cast<int>(Attempt.Mode.Height))},
-                {Value("refresh"), Value(static_cast<int>(Attempt.Mode.Refresh))},
-                {Value("confirmed"), Value(Attempt.Confirmed)},
-            });
+            Encoded.emplace_back(EncodeMap({
+                {"width", static_cast<int>(Attempt.Mode.Width)},
+                {"height", static_cast<int>(Attempt.Mode.Height)},
+                {"refresh", static_cast<int>(Attempt.Mode.Refresh)},
+                {"confirmed", Attempt.Confirmed},
+            }));
         }
         return Encoded;
     }
@@ -340,14 +337,15 @@ namespace workspace
         -> List
     {
         List Encoded;
+        Encoded.reserve(Terminals.size());
         for (const auto& Item : Terminals)
         {
-            Encoded.emplace_back(Map{
-                {Value("id"), Value(static_cast<std::int64_t>(Item.Id))},
-                {Value("pid"), Value(static_cast<std::int64_t>(Item.Pid))},
-                {Value("peer"), Value(Item.Peer)},
-                {Value("attached"), Value(Item.Attached)},
-            });
+            Encoded.emplace_back(EncodeMap({
+                {"id", static_cast<std::int64_t>(Item.Id)},
+                {"pid", static_cast<std::int64_t>(Item.Pid)},
+                {"peer", Item.Peer},
+                {"attached", Item.Attached},
+            }));
         }
         return Encoded;
     }
@@ -355,41 +353,41 @@ namespace workspace
     auto EncodeConfirmation(const win::Confirmation& Request)
         -> Value
     {
-        return Value(Map{
-            {Value("id"), Value(static_cast<std::int64_t>(Request.Id))},
-            {Value("name"), Value(Request.Peer.Name)},
-            {Value("pairing"), Value(Request.Pairing)},
-            {Value("filesOnly"), Value(Request.Tool == win::SessionTool::Files)},
-            {Value("terminalOnly"), Value(Request.Tool == win::SessionTool::Terminal)},
-            {Value("directory"), Value(Request.Directory)},
-            {Value("viewOnly"), Value(Request.Tool == win::SessionTool::View)},
-            {Value("clipboardRead"), Value(Request.Tool == win::SessionTool::ClipboardRead)},
-            {Value("clipboardWrite"), Value(Request.Tool == win::SessionTool::ClipboardWrite)},
-            {Value("assistance"), Value(Request.Origin == win::ConnectionOrigin::Assistance)},
-            {Value("fingerprint"), Value(lr::Hex(Request.Peer.Fingerprint))},
+        return EncodeMap({
+            {"id", static_cast<std::int64_t>(Request.Id)},
+            {"name", Request.Peer.Name},
+            {"pairing", Request.Pairing},
+            {"filesOnly", Request.Tool == win::SessionTool::Files},
+            {"terminalOnly", Request.Tool == win::SessionTool::Terminal},
+            {"directory", Request.Directory},
+            {"viewOnly", Request.Tool == win::SessionTool::View},
+            {"clipboardRead", Request.Tool == win::SessionTool::ClipboardRead},
+            {"clipboardWrite", Request.Tool == win::SessionTool::ClipboardWrite},
+            {"assistance", Request.Origin == win::ConnectionOrigin::Assistance},
+            {"fingerprint", lr::Hex(Request.Peer.Fingerprint)},
         });
     }
 
     auto EncodeSessionPreferences(const win::SessionPreferences& Prefs)
         -> Value
     {
-        return Value(Map{
-            {Value("launch"), Value(static_cast<int>(Prefs.Launch))},
-            {Value("panelF8"), Value(Prefs.PanelWithF8)},
-            {Value("closeF9"), Value(Prefs.CloseWithF9)},
-            {Value("exitF10"), Value(Prefs.ExitWithF10)},
+        return EncodeMap({
+            {"launch", static_cast<int>(Prefs.Launch)},
+            {"panelF8", Prefs.PanelWithF8},
+            {"closeF9", Prefs.CloseWithF9},
+            {"exitF10", Prefs.ExitWithF10},
         });
     }
 
     auto EncodeAccount(const win::AccountState& Account)
         -> Value
     {
-        return Value(Map{
-            {Value("user"), Value(Account.User)},
-            {Value("busy"), Value(Account.Busy)},
-            {Value("online"), Value(Account.Online)},
-            {Value("lanTagActive"), Value(Account.LanTag.has_value())},
-            {Value("status"), Value(win::Utf8(win::StatusText(Account.Status)))},
+        return EncodeMap({
+            {"user", Account.User},
+            {"busy", Account.Busy},
+            {"online", Account.Online},
+            {"lanTagActive", Account.LanTag.has_value()},
+            {"status", win::Utf8(win::StatusText(Account.Status))},
         });
     }
 
@@ -400,30 +398,29 @@ namespace workspace
             ? std::max<std::int64_t>(
                   0, std::chrono::ceil<std::chrono::seconds>(Assistance.Until - lr::Clock::now()).count())
             : 0;
-        return Value(Map{
-            {Value("busy"), Value(Assistance.Busy)},
-            {Value("enabled"), Value(Assistance.Enabled)},
-            {Value("fixed"), Value(Assistance.Fixed)},
-            {Value("device"), Value(lr::Hex(LocalFingerprint))},
-            {Value("key"), Value(Assistance.Key ? lr::Hex(*Assistance.Key) : std::string{})},
-            {Value("status"), Value(win::Utf8(win::StatusText(Assistance.Status)))},
-            {Value("seconds"), Value(Seconds)},
+        return EncodeMap({
+            {"busy", Assistance.Busy},
+            {"enabled", Assistance.Enabled},
+            {"fixed", Assistance.Fixed},
+            {"device", lr::Hex(LocalFingerprint)},
+            {"key", Assistance.Key ? lr::Hex(*Assistance.Key) : std::string{}},
+            {"status", win::Utf8(win::StatusText(Assistance.Status))},
+            {"seconds", Seconds},
         });
     }
 
     auto EncodeNetwork(const win::InternetSettings& Internet)
         -> Value
     {
-        return Value(Map{
-            {Value("routeMode"), Value(std::string(win::RouteModeName(Internet.RouteMode)))},
-            {Value("proxyKind"), Value(std::string(lr::ProxyTypeName(Internet.Proxy.Type)))},
-            {Value("proxyHost"), Value(Internet.Proxy.Host)},
-            {Value("proxyPort"), Value(static_cast<int>(Internet.Proxy.Port))},
-            {Value("proxyUser"), Value(Internet.Proxy.User)},
-            {Value("proxyHasPassword"), Value(!Internet.Proxy.Password.empty())},
-            {Value("portMapping"), Value(std::string(win::PortMappingName(Internet.PortMapping)))},
-            {Value("mappedAddress"),
-                Value(Internet.MappedAddress.Value ? Internet.MappedAddress.Str() : std::string{})},
+        return EncodeMap({
+            {"routeMode", std::string(win::RouteModeName(Internet.RouteMode))},
+            {"proxyKind", std::string(lr::ProxyTypeName(Internet.Proxy.Type))},
+            {"proxyHost", Internet.Proxy.Host},
+            {"proxyPort", static_cast<int>(Internet.Proxy.Port)},
+            {"proxyUser", Internet.Proxy.User},
+            {"proxyHasPassword", !Internet.Proxy.Password.empty()},
+            {"portMapping", std::string(win::PortMappingName(Internet.PortMapping))},
+            {"mappedAddress", Internet.MappedAddress.Value ? Internet.MappedAddress.Str() : std::string{}},
         });
     }
 
@@ -431,14 +428,14 @@ namespace workspace
         lr::Digest LocalFingerprint)
         -> Value
     {
-        return Value(Map{
-            {Value("enabled"), Value(Internet.Enabled && Internet.UseHub)},
-            {Value("online"), Value(HubOnline)},
-            {Value("status"), Value(win::Utf8(win::StatusText(HubStatus)))},
-            {Value("address"), Value(Internet.HubAddress.Value ? Internet.HubAddress.Str() : std::string{})},
-            {Value("port"), Value(static_cast<std::int32_t>(Internet.HubPort))},
-            {Value("pin"), Value(Internet.HubCertificate ? lr::Hex(*Internet.HubCertificate) : std::string{})},
-            {Value("localPin"), Value(lr::Hex(LocalFingerprint))},
+        return EncodeMap({
+            {"enabled", Internet.Enabled && Internet.UseHub},
+            {"online", HubOnline},
+            {"status", win::Utf8(win::StatusText(HubStatus))},
+            {"address", Internet.HubAddress.Value ? Internet.HubAddress.Str() : std::string{}},
+            {"port", static_cast<std::int32_t>(Internet.HubPort)},
+            {"pin", Internet.HubCertificate ? lr::Hex(*Internet.HubCertificate) : std::string{}},
+            {"localPin", lr::Hex(LocalFingerprint)},
         });
     }
 

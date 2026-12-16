@@ -41,20 +41,8 @@ class DeviceCenterpiecePane extends StatelessWidget {
 
   @override
   Widget build(BuildContext Context) {
-    final DirectPhoneHost =
-        Device.PhoneHost &&
-        Device.Nearby &&
-        (Device.Account || Device.LanShare || Device.TrustedLanDirect);
-    final DirectReady =
-        Device.Trusted ||
-        Device.Account ||
-        (Device.TrustedLanDirect && Device.Nearby) ||
-        DirectPhoneHost;
-    final CanConnect =
-        View.CanConnect &&
-        !Model.Busy('device-${Device.Id}') &&
-        (!Device.Account || Device.CanOpen);
-    final ConnectLabel = !DirectReady
+    final CanConnect = Model.CanStartConnection(View, Device);
+    final ConnectLabel = Device.NeedsPairing
         ? '配对'
         : Device.PhoneHost
         ? (_IsTablet(Device) ? '连接平板' : '连接手机')

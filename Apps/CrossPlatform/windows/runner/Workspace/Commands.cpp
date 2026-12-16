@@ -44,10 +44,10 @@ auto WorkspaceBridge::State::HandleWorkspaceCall(const flutter::MethodCall<works
         Initialize();
         if (Call.method_name() == "snapshot")
         {
-            const auto Current = Service_->Snapshot();
+            auto Current = Service_->Snapshot();
             RefreshDiscovery(Current);
             // 恢复前台会主动读取快照。与事件推送使用同一接收状态，避免覆盖服务的真实开关。
-            Result->Success(WorkspaceSnapshot(WithMachineReceiver(Current)));
+            Result->Success(WorkspaceSnapshot(WithMachineReceiver(std::move(Current))));
         }
         else if (Call.method_name() == "joinRelay")
         {

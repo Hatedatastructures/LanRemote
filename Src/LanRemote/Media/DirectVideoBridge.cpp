@@ -1,9 +1,11 @@
 #include <LanRemote/Media/Detail/EndpointState.hpp>
 
 #ifdef _WIN32
+#include <LanRemote/Media/Detail/DirectBuffer.hpp>
 #include <LanRemote/Media/Detail/DirectSenderBbr.hpp>
 #include <LanRemote/Media/Detail/EncoderControl.hpp>
 #include <LanRemote/Media/Detail/GstHelpers.hpp>
+#include <LanRemote/Media/Detail/Sequence.hpp>
 #include <LanRemote/Core/Detail/WireCodec.hpp>
 
 #include <windows.h>
@@ -13,10 +15,12 @@
 
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -27,7 +31,7 @@ namespace lr::media
 #ifdef _WIN32
     namespace
     {
-        constexpr std::size_t DirectChunkHeaderSize = 8;
+        using detail::DirectChunkHeaderSize;
         // 32 KiB 分块（约 24 个 1400B 分片 = 2 次 12 包 USO 批发），杜绝百兆网口/Wi-Fi 6 单帧大突发灌爆路由器缓冲。
         constexpr std::size_t DirectMaxChunkPayload = 32000;
 
@@ -41,39 +45,27 @@ namespace lr::media
             std::size_t ReceivedChunks = 0;
             Clock::time_point FirstSeen{};
             std::vector<std::vector<std::uint8_t>> Parts;
-            std::vector<bool> PartPresent;
+            std::bitset<256> PartPresent;
         };
 
         auto FindOrAllocateSlot(std::array<AuSlot, 4>& AuSlots, std::uint32_t AuId, bool IsKeyframe,
             std::size_t ChunkCount, std::atomic<std::uint64_t>& Dropped)
             -> AuSlot*
         {
+            auto* Target = &AuSlots.front();
             for (auto& Slot : AuSlots)
             {
                 if (Slot.Active && Slot.AuId == AuId)
-                {
                     return &Slot;
-                }
-            }
-            AuSlot* Target = nullptr;
-            for (auto& Slot : AuSlots)
-            {
-                if (!Slot.Active)
+                if (Target->Active && (!Slot.Active || detail::NewerSequence(Target->AuId, Slot.AuId)))
                 {
                     Target = &Slot;
-                    break;
                 }
             }
-            if (!Target)
+            if (Target->Active)
             {
-                Target = &AuSlots[0];
-                for (auto& Slot : AuSlots)
-                {
-                    if (detail::NewerSequence(Target->AuId, Slot.AuId))
-                    {
-                        Target = &Slot;
-                    }
-                }
+                if (!detail::NewerSequence(AuId, Target->AuId))
+                    return nullptr;
                 Dropped.fetch_add(1, std::memory_order_relaxed);
             }
             Target->Active = true;
@@ -86,7 +78,7 @@ namespace lr::media
             {
                 Target->Parts.resize(ChunkCount);
             }
-            Target->PartPresent.assign(ChunkCount, false);
+            Target->PartPresent.reset();
             return Target;
         }
     } // namespace
@@ -344,10 +336,7 @@ namespace lr::media
                 BoostGamingThreadPriority();
                 std::array<AuSlot, 4> AuSlots{};
                 AssembledVideoFrame Chunk;
-                std::uint32_t LastPushedAuId = 0;
-                bool HasPushedAu = false;
-                std::vector<std::uint8_t> Merged;
-                Merged.reserve(256 * 1024);
+                detail::DirectVideoOrder Order;
                 std::uint64_t LastTransportDrops = 0;
                 std::uint64_t LastFbDrops = 0;
                 std::uint64_t LastFbBytes = 0;
@@ -355,7 +344,6 @@ namespace lr::media
                 auto NextPing = Clock::now();
                 auto LastNackCheck = Clock::now();
                 Clock::time_point LastKeyframeReq{};
-                bool GotKeyframe = false;
 
                 const auto RequestKeyframeNow = [&]()
                 {
@@ -366,62 +354,32 @@ namespace lr::media
                     }
                 };
 
-                const auto PushAu = [&](std::uint32_t AuId, const std::uint8_t* Data, std::size_t Size,
-                                        bool IsKeyframe)
+                const auto PushAu = [&](std::uint32_t AuId, detail::DirectChunks Parts, bool IsKeyframe)
                 {
-                    if (!Size || Stopping.load(std::memory_order_acquire))
-                    {
+                    if (Stopping.load(std::memory_order_acquire))
                         return;
-                    }
-                    if (HasPushedAu && !detail::NewerSequence(AuId, LastPushedAuId))
-                    {
-                        return;
-                    }
-                    // 接收端检测 100% 丢失的单块 P 帧空洞或上游积压 >=4 帧，立即拒收断链 P 帧并极速重请 IDR。
-                    const bool Gap = HasPushedAu && !IsKeyframe && (AuId != LastPushedAuId + 1u);
-                    const auto Backlog = gst_app_src_get_current_level_buffers(GST_APP_SRC(DirectAppElement));
-                    if (!IsKeyframe && (Gap || Backlog >= 4))
-                    {
-                        GotKeyframe = false;
-                        DirectDropped.fetch_add(1, std::memory_order_relaxed);
-                        RequestKeyframeNow();
-                        return;
-                    }
-                    if (!GotKeyframe)
-                    {
-                        if (!IsKeyframe)
+                    auto* Source = GST_APP_SRC(DirectAppElement);
+                    using Result = detail::DirectVideoOrder::Result;
+                    const auto Status = Order.Offer(AuId, IsKeyframe,
+                        gst_app_src_get_current_level_buffers(Source), [&](bool Discontinuity)
                         {
-                            RequestKeyframeNow();
-                            return;
-                        }
-                        GotKeyframe = true;
-                    }
-                    if (IsKeyframe)
-                    {
-                        // 已收到新的完整关键帧，立即清除旧的待发 IDR 请求防止后续多余重发。
-                        DirectForceKeyframe.store(false, std::memory_order_release);
-                    }
-                    GstBuffer* Buf = gst_buffer_new_allocate(nullptr, Size, nullptr);
-                    if (!Buf)
-                    {
-                        return;
-                    }
-                    gst_buffer_fill(Buf, 0, Data, Size);
-                    if (!IsKeyframe)
-                    {
-                        GST_BUFFER_FLAG_SET(Buf, GST_BUFFER_FLAG_DELTA_UNIT);
-                    }
-                    else if (Gap)
-                    {
-                        GST_BUFFER_FLAG_SET(Buf, GST_BUFFER_FLAG_DISCONT);
-                    }
-                    const auto Flow = gst_app_src_push_buffer(GST_APP_SRC(DirectAppElement), Buf);
-                    if (Flow != GST_FLOW_OK && !Stopping.load(std::memory_order_acquire))
-                    {
+                            auto Buffer = detail::DirectBuffer(Parts);
+                            if (!Buffer)
+                                return false;
+                            if (IsKeyframe)
+                                DirectForceKeyframe.store(false, std::memory_order_release);
+                            else
+                                GST_BUFFER_FLAG_SET(Buffer.get(), GST_BUFFER_FLAG_DELTA_UNIT);
+                            if (Discontinuity)
+                                GST_BUFFER_FLAG_SET(Buffer.get(), GST_BUFFER_FLAG_DISCONT);
+                            return gst_app_src_push_buffer(Source, Buffer.release()) == GST_FLOW_OK;
+                        });
+                    if (Status == Result::Dropped)
+                        DirectDropped.fetch_add(1, std::memory_order_relaxed);
+                    if (Status == Result::Dropped || Status == Result::AwaitKey)
                         RequestKeyframeNow();
-                    }
-                    LastPushedAuId = AuId;
-                    HasPushedAu = true;
+                    if (Status != Result::Accepted)
+                        return;
                     // 淘汰严格旧于当前已推送 AU 的残缺槽位。
                     for (auto& Slot : AuSlots)
                     {
@@ -484,7 +442,7 @@ namespace lr::media
                                 .count() >= SlotTimeoutMs)
                         {
                             Slot.Active = false;
-                            GotKeyframe = false;
+                            Order.Lost();
                             DirectDropped.fetch_add(1, std::memory_order_relaxed);
                             RequestKeyframeNow();
                         }
@@ -532,45 +490,27 @@ namespace lr::media
                         {
                             continue;
                         }
-                        if (HasPushedAu && !detail::NewerSequence(AuId, LastPushedAuId))
+                        if (!Order.IsNew(AuId))
                         {
                             continue;
                         }
                         if (ChunkCount == 1)
                         {
-                            PushAu(AuId, Hdr + DirectChunkHeaderSize,
-                                Chunk.Payload.size() - DirectChunkHeaderSize, IsKeyframe);
+                            PushAu(AuId, {&Chunk.Payload, 1}, IsKeyframe);
                             continue;
                         }
                         AuSlot* Target = FindOrAllocateSlot(
                             AuSlots, AuId, IsKeyframe, ChunkCount, DirectDropped);
-                        if (ChunkIdx < Target->ExpectedChunks && !Target->PartPresent[ChunkIdx])
+                        if (!Target || Target->ExpectedChunks != ChunkCount ||
+                            Target->IsKeyframe != IsKeyframe || Target->PartPresent[ChunkIdx])
+                            continue;
+                        // 整块移交所有权，将旧存储交给下一次接收复用。
+                        Target->Parts[ChunkIdx].swap(Chunk.Payload);
+                        Target->PartPresent.set(ChunkIdx);
+                        if (++Target->ReceivedChunks == Target->ExpectedChunks)
                         {
-                            const std::size_t BodyLen = Chunk.Payload.size() - DirectChunkHeaderSize;
-                            Target->Parts[ChunkIdx].assign(
-                                Hdr + DirectChunkHeaderSize, Hdr + DirectChunkHeaderSize + BodyLen);
-                            Target->PartPresent[ChunkIdx] = true;
-                            ++Target->ReceivedChunks;
-                            if (Target->ReceivedChunks == Target->ExpectedChunks)
-                            {
-                                std::size_t FullLen = 0;
-                                for (std::size_t I = 0; I < Target->ExpectedChunks; ++I)
-                                {
-                                    FullLen += Target->Parts[I].size();
-                                }
-                                Merged.resize(FullLen);
-                                std::size_t Pos = 0;
-                                for (std::size_t I = 0; I < Target->ExpectedChunks; ++I)
-                                {
-                                    std::memcpy(
-                                        Merged.data() + Pos, Target->Parts[I].data(), Target->Parts[I].size());
-                                    Pos += Target->Parts[I].size();
-                                }
-                                const auto ReadyAuId = Target->AuId;
-                                const bool ReadyKey = Target->IsKeyframe;
-                                Target->Active = false;
-                                PushAu(ReadyAuId, Merged.data(), Merged.size(), ReadyKey);
-                            }
+                            Target->Active = false;
+                            PushAu(AuId, std::span(Target->Parts).first(ChunkCount), IsKeyframe);
                         }
                     }
                     const auto DlStats = DirectTransport->ReadStats();

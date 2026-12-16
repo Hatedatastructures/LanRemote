@@ -33,6 +33,7 @@ import '../files_page.dart';
 import '../task_center.dart';
 import '../transfer_queue.dart';
 import '../terminals_page.dart';
+import 'native_contacts.dart';
 import 'performance_hud.dart';
 import 'session_ink.dart';
 import 'session_style.dart';
@@ -127,7 +128,8 @@ class _MobileDesktopPageState extends State<MobileDesktopPage>
   static int _OrientationToken = 0;
   int _DisplayOwner = 0;
 
-  late final WebViewController _Web;
+  late final WebViewController _Web = WebViewController();
+  late final Future<void> _ViewportReady;
   DesktopSession? _Active;
   Uint8List? _Resume;
   Completer<String>? _Answer;
@@ -152,7 +154,7 @@ class _MobileDesktopPageState extends State<MobileDesktopPage>
       _VideoLive = false,
       _Loaded = false,
       _WebMounted = false,
-      _WebInitializing = false,
+      _WebChannelAttached = false,
       _Exiting = false,
       _Trackpad = false,
       _Background = false;
@@ -250,19 +252,12 @@ class _MobileDesktopPageState extends State<MobileDesktopPage>
   bool _NativeHandlesCrop = true;
   int _NativeCursorX = 32767;
   int _NativeCursorY = 32767;
-  final Map<
-    int,
-    ({Offset Pos, Offset Start, bool Moved, double Scroll, int LastMs})
-  >
-  _NativePointers = {};
-  final Map<int, ({int Slot, int X12, int Y12, int LastMs})> _NativeTouchSlots =
-      {};
+  late final _Contacts = NativeContacts(_SendNativeTouch);
+  late final _ContactClock = Stopwatch()..start();
+  final _NativeInputPacket = Uint8List(5);
   Timer? _NativeTouchKeepalive;
-  bool _NativeMany = false;
-  bool _NativeMultiMoved = false;
   bool _NativeDrag = false;
   bool _NativeLongPress = false;
-  bool _NativePinching = false;
   double _NativeFirstSpan = 0;
   double _NativeLastSpan = 0;
   Offset _NativeLastCenter = Offset.zero;
@@ -375,7 +370,6 @@ class _MobileDesktopPageState extends State<MobileDesktopPage>
     WidgetsBinding.instance.addObserver(this);
     _BackdropBytes = widget.BackdropBytes;
     _Status = '正在连接 ${widget.Peer.Name}…';
-    _Web = WebViewController();
     unawaited(_ApplySessionOrientation(Landscape: _Landscape));
     _PipSub = DisplayModeBridge.SessionPipChanges().listen(_OnPipChanged);
     _NetworkSub = NetworkBridge.StreamChanges().listen(_OnNetworkChange);
@@ -606,12 +600,16 @@ class _MobileDesktopPageState extends State<MobileDesktopPage>
     unawaited(_GamepadSub?.cancel());
     unawaited(_NativeEventSub?.cancel());
     unawaited(NativeDesktopBridge.Stop());
+    // 结束待处理的就绪等待。生命周期和代次检查会阻止后续连接。
+    if (!_WebReady.isCompleted) _WebReady.complete();
     if (_WebMounted && _Loaded) {
       unawaited(
         _Web.runJavaScript(
           'ExitGame(); ReleaseInput(); EndDesktop()',
         ).catchError((Object _) {}),
       );
+    }
+    if (_WebChannelAttached) {
       unawaited(
         _Web.removeJavaScriptChannel('DesktopUi').catchError((Object _) {}),
       );

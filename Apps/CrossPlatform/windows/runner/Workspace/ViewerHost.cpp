@@ -178,6 +178,88 @@ auto WorkspaceBridge::State::DrainWorkspaceTasks()
     }
 }
 
+auto WorkspaceBridge::State::CommonViewerCallbacks()
+    -> win::SessionCallbacks
+{
+    win::SessionCallbacks Callbacks;
+    Callbacks.QuickQuality = [this](std::optional<unsigned> FrameRate, std::optional<unsigned> Bitrate)
+    {
+        PostWorkspaceTask([this, FrameRate, Bitrate] { ApplyQuickQuality(FrameRate, Bitrate); });
+    };
+    Callbacks.Clipboard = [this](bool ReadRemote)
+    {
+        PostWorkspaceTask(
+            [this, ReadRemote]
+            {
+                if (Service_)
+                {
+                    Service_->RequestClipboard(ReadRemote, Generation_.load(std::memory_order_acquire));
+                }
+            });
+    };
+    Callbacks.ClipboardShortcut = [this](std::function<void(bool)> ResumePaste)
+    {
+        if (const auto Gen = Generation_.load(std::memory_order_acquire); Gen && Service_)
+        {
+            Service_->ClipboardShortcut(Gen, std::move(ResumePaste));
+        }
+        else if (ResumePaste)
+        {
+            ResumePaste(false);
+        }
+    };
+    Callbacks.ClipboardSync = [this](bool Enabled)
+    {
+        PostWorkspaceTask(
+            [this, Enabled]
+            {
+                if (Service_)
+                {
+                    Service_->SyncClipboard(Enabled, Generation_.load(std::memory_order_acquire));
+                }
+            });
+    };
+    Callbacks.MuteAudio = [this](bool Muted)
+    {
+        PostWorkspaceTask(
+            [this, Muted]
+            {
+                if (Service_)
+                {
+                    Service_->MuteSystemAudio(Muted, Generation_.load(std::memory_order_acquire));
+                }
+            });
+    };
+    Callbacks.StreamPerformance = [this](bool FullFps, bool FullBitrate)
+    {
+        PostWorkspaceTask(
+            [this, FullFps, FullBitrate]
+            {
+                if (const auto Gen = Generation_.load(std::memory_order_acquire); Gen && Service_)
+                {
+                    Service_->SetStreamPerformance(FullFps, FullBitrate, Gen);
+                }
+            });
+    };
+    Callbacks.PrivacyBlank = [this](bool Enabled)
+    {
+        PostWorkspaceTask(
+            [this, Enabled]
+            {
+                if (const auto Gen = Generation_.load(std::memory_order_acquire); Gen && Service_)
+                {
+                    Service_->SetPrivacyScreen(Enabled, Gen);
+                }
+            });
+    };
+    Callbacks.DropFile = [this](std::filesystem::path Path)
+    {
+        PostWorkspaceTask(
+            [this, Path = std::move(Path)]() mutable { EnqueueDroppedFile(std::move(Path)); });
+    };
+    return Callbacks;
+}
+
 auto WorkspaceBridge::State::StartViewer(const lr::Peer& Peer, lr::Address Address,
     win::ConnectionOrigin Origin, std::optional<lr::Digest> AssistanceKey, bool LanAccount, bool TrustedLan)
     -> void
@@ -197,8 +279,8 @@ auto WorkspaceBridge::State::StartViewer(const lr::Peer& Peer, lr::Address Addre
     Quality_ = DefaultQuality_;
     QualityPolicy_ = DefaultPolicy_;
 
-    win::SessionCallbacks Callbacks;
-    // 高频输入与即时画面重绘直接在 SessionWindow 独立 Win32 UI 线程执行（<30µs 直发，零经由 Flutter 主线程）。
+    auto Callbacks = CommonViewerCallbacks();
+    // 高频输入和重绘直接在会话 UI 线程调用，独立屏幕按各自的显示标识路由。
     Callbacks.Input = [this](lr::Input Input)
     {
         if (const auto Gen = Generation_.load(std::memory_order_acquire); Gen && Service_)
@@ -258,10 +340,6 @@ auto WorkspaceBridge::State::StartViewer(const lr::Peer& Peer, lr::Address Addre
                     Service_->ChangeQuality(lr::AutomaticVideo, Gen, Policy);
                 }
             });
-    };
-    Callbacks.QuickQuality = [this](std::optional<unsigned> FrameRate, std::optional<unsigned> Bitrate)
-    {
-        PostWorkspaceTask([this, FrameRate, Bitrate] { ApplyQuickQuality(FrameRate, Bitrate); });
     };
     Callbacks.ScreenResolution = [this](lr::ScreenSize Size)
     {
@@ -342,50 +420,6 @@ auto WorkspaceBridge::State::StartViewer(const lr::Peer& Peer, lr::Address Addre
                 }
             });
     };
-    Callbacks.Clipboard = [this](bool ReadRemote)
-    {
-        PostWorkspaceTask(
-            [this, ReadRemote]
-            {
-                if (Service_)
-                {
-                    Service_->RequestClipboard(ReadRemote, Generation_.load(std::memory_order_acquire));
-                }
-            });
-    };
-    Callbacks.ClipboardShortcut = [this](std::function<void(bool)> ResumePaste)
-    {
-        if (const auto Gen = Generation_.load(std::memory_order_acquire); Gen && Service_)
-        {
-            Service_->ClipboardShortcut(Gen, std::move(ResumePaste));
-        }
-        else if (ResumePaste)
-        {
-            ResumePaste(false);
-        }
-    };
-    Callbacks.ClipboardSync = [this](bool Enabled)
-    {
-        PostWorkspaceTask(
-            [this, Enabled]
-            {
-                if (Service_)
-                {
-                    Service_->SyncClipboard(Enabled, Generation_.load(std::memory_order_acquire));
-                }
-            });
-    };
-    Callbacks.MuteAudio = [this](bool Muted)
-    {
-        PostWorkspaceTask(
-            [this, Muted]
-            {
-                if (Service_)
-                {
-                    Service_->MuteSystemAudio(Muted, Generation_.load(std::memory_order_acquire));
-                }
-            });
-    };
     Callbacks.ToggleVoiceMic = [this](bool Enabled)
     {
         PostWorkspaceTask(
@@ -397,17 +431,6 @@ auto WorkspaceBridge::State::StartViewer(const lr::Peer& Peer, lr::Address Addre
                 }
             });
     };
-    Callbacks.StreamPerformance = [this](bool FullFps, bool FullBitrate)
-    {
-        PostWorkspaceTask(
-            [this, FullFps, FullBitrate]
-            {
-                if (const auto Gen = Generation_.load(std::memory_order_acquire); Gen && Service_)
-                {
-                    Service_->SetStreamPerformance(FullFps, FullBitrate, Gen);
-                }
-            });
-    };
     Callbacks.SelectDisplay = [this](unsigned Display)
     {
         PostWorkspaceTask([this, Display] { SelectDisplayFromViewer(Display); });
@@ -415,22 +438,6 @@ auto WorkspaceBridge::State::StartViewer(const lr::Peer& Peer, lr::Address Addre
     Callbacks.DetachDisplay = [this](unsigned Display)
     {
         PostWorkspaceTask([this, Display] { OpenDetachedDisplay(Display); });
-    };
-    Callbacks.PrivacyBlank = [this](bool Enabled)
-    {
-        PostWorkspaceTask(
-            [this, Enabled]
-            {
-                if (const auto Gen = Generation_.load(std::memory_order_acquire); Gen && Service_)
-                {
-                    Service_->SetPrivacyScreen(Enabled, Gen);
-                }
-            });
-    };
-    Callbacks.DropFile = [this](std::filesystem::path Path)
-    {
-        PostWorkspaceTask(
-            [this, Path = std::move(Path)]() mutable { EnqueueDroppedFile(std::move(Path)); });
     };
     Callbacks.Screenshot = [this] { PostWorkspaceTask([this] { CaptureViewerScreenshot(); }); };
     Callbacks.ToggleRecording = [this] { PostWorkspaceTask([this] { ToggleViewerRecording(); }); };

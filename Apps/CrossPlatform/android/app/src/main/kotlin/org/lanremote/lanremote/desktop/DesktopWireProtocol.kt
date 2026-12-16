@@ -141,17 +141,29 @@ internal object DesktopWireProtocol {
         val Kind = Incoming[0].toInt() and 0xFF
         if ((Tail[0].toInt() and 0xFF) != Kind) return false
         if (Kind == 7 || Kind == 10) {
-            val Dx = (ReadBe16Signed(Tail, 1) + ReadBe16Signed(Incoming, 1)).coerceIn(-32768, 32767)
-            val Dy = (ReadBe16Signed(Tail, 3) + ReadBe16Signed(Incoming, 3)).coerceIn(-32768, 32767)
+            val X = ReadBe16Signed(Tail, 1)
+            val Y = ReadBe16Signed(Tail, 3)
+            val NextX = ReadBe16Signed(Incoming, 1)
+            val NextY = ReadBe16Signed(Incoming, 3)
+            val Dx = X + NextX
+            val Dy = Y + NextY
+            // 与 C++ MergePointerMove 保持一致，普通相对移动会在屏幕边缘逐次夹紧。
+            if (Kind == 7 && (X * NextX < 0 || Y * NextY < 0)) return false
+            if (Dx !in -4096..4096 || Dy !in -4096..4096 || (Dx == 0 && Dy == 0)) return false
             WriteBe16(Tail, 1, Dx)
             WriteBe16(Tail, 3, Dy)
             return true
         }
-        if (Kind == 1 || ((Kind == 12 || Kind == 13) && Tail[1] == Incoming[1])) {
-            System.arraycopy(Incoming, 0, Tail, 0, InputPacketBytes)
-            return true
+        if (Kind == 12 || Kind == 13) {
+            // 高半字节分别是阶段和触点槽位（笔为按键标志），低半字节属于坐标。
+            if (!IsCoalescableMove(Incoming) ||
+                (Tail[1].toInt() xor Incoming[1].toInt()) and 0xf0 != 0 ||
+                (Tail[3].toInt() xor Incoming[3].toInt()) and 0xf0 != 0) return false
+        } else if (Kind != 1) {
+            return false
         }
-        return false
+        System.arraycopy(Incoming, 0, Tail, 0, InputPacketBytes)
+        return true
     }
 }
 

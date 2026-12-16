@@ -44,7 +44,6 @@ class _NearbyDevicesState extends State<NearbyDevices>
   StreamSubscription<List<DiscoveredLanHost>>? _UdpSub;
   List<DiscoveredLanHost> _UdpHosts = const [];
   bool _Searching = false;
-  bool _UdpActive = false;
   int _Generation = 0;
   String? _Issue;
   final _Nsd = NsdPlatformInterface.instance;
@@ -59,7 +58,7 @@ class _NearbyDevicesState extends State<NearbyDevices>
     });
     widget.ScanTrigger?.addListener(_OnExternalScan);
     // 启动即开启轻量 UDP 45863 局域网自动发现，无需手动点扫描即可看到同账号主机
-    unawaited(_StartUdpOnly());
+    unawaited(_Udp.Start());
   }
 
   void _OnExternalScan() {
@@ -75,15 +74,6 @@ class _NearbyDevicesState extends State<NearbyDevices>
     }
   }
 
-  Future<void> _StartUdpOnly() async {
-    if (_UdpActive) {
-      _Udp.TriggerProbe();
-      return;
-    }
-    _UdpActive = true;
-    await _Udp.Start();
-  }
-
   Future<void> _Start() async {
     if (_Searching || _Discovery != null) {
       _Udp.TriggerProbe();
@@ -94,8 +84,8 @@ class _NearbyDevicesState extends State<NearbyDevices>
       _Searching = true;
       _Issue = null;
     });
-    await _StartUdpOnly();
-    _Udp.TriggerProbe();
+    await _Udp.Start();
+    if (!mounted || _Generation != Generation) return;
     try {
       final Result = await _Nsd.startDiscovery(
         '_lanremote._tcp',
@@ -137,10 +127,9 @@ class _NearbyDevicesState extends State<NearbyDevices>
     if (State == AppLifecycleState.paused) {
       _Stop();
       _Udp.Stop();
-      _UdpActive = false;
       _Changed();
     } else if (State == AppLifecycleState.resumed) {
-      unawaited(_StartUdpOnly());
+      unawaited(_Udp.Start());
     }
   }
 
@@ -216,10 +205,7 @@ class _NearbyDevicesState extends State<NearbyDevices>
             const SizedBox(width: 7),
             Flexible(
               child: Text(
-                _Issue ??
-                    (Scanning
-                        ? '正在扫描同局域网新电脑…'
-                        : '同局域网设备将自动出现在此处'),
+                _Issue ?? (Scanning ? '正在扫描同局域网新电脑…' : '同局域网设备将自动出现在此处'),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(fontSize: 12.5, color: Muted),
@@ -408,8 +394,8 @@ class _NearbyDevicesState extends State<NearbyDevices>
     final StatusLabel = SameAccount
         ? '同账号免批准'
         : Host.TrustedLanDirect
-            ? '可信局域网免批准'
-            : '需同账号或配对';
+        ? '可信局域网免批准'
+        : '需同账号或配对';
 
     return SpringPressable(
       OnTap: () {
@@ -489,8 +475,9 @@ class _NearbyDevicesState extends State<NearbyDevices>
                           style: TextStyle(
                             fontSize: 12,
                             color: CanDirect ? Mint : Muted,
-                            fontWeight:
-                                CanDirect ? FontWeight.w500 : FontWeight.w400,
+                            fontWeight: CanDirect
+                                ? FontWeight.w500
+                                : FontWeight.w400,
                             fontFeatures: const [FontFeature.tabularFigures()],
                           ),
                         ),
@@ -502,11 +489,12 @@ class _NearbyDevicesState extends State<NearbyDevices>
             ),
             const SizedBox(width: 10),
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6.5),
+              padding: const EdgeInsets.symmetric(
+                horizontal: 13,
+                vertical: 6.5,
+              ),
               decoration: BoxDecoration(
-                color: CanDirect
-                    ? Mint
-                    : Subtle,
+                color: CanDirect ? Mint : Subtle,
                 borderRadius: BorderRadius.circular(999),
               ),
               child: Text(

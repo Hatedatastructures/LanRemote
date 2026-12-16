@@ -5,6 +5,8 @@
  */
 
 #include <LanRemote/Media/Endpoint.hpp>
+#include <LanRemote/Media/Detail/FrameActivity.hpp>
+#include <LanRemote/Media/Detail/FrameProgress.hpp>
 #include <LanRemote/Media/Detail/GstHelpers.hpp>
 
 #ifdef _WIN32
@@ -142,32 +144,17 @@ namespace lr::media
         EndpointState(const EndpointState&) = delete;
         EndpointState& operator=(const EndpointState&) = delete;
 
-        /** @brief 记录一次有效视频帧到达时间并按突发节奏节流通知 UI。 */
-        auto RecordActiveFrameTime(bool NotifyUi) noexcept
-            -> void
+        [[nodiscard]] static auto FrameTime() noexcept -> std::int64_t
         {
-            const auto NowUs = std::chrono::duration_cast<std::chrono::microseconds>(
+            return std::chrono::duration_cast<std::chrono::microseconds>(
                 Clock::now().time_since_epoch()).count();
-            const auto PrevFrameUs = LastRecordedFrameUs.exchange(NowUs, std::memory_order_acq_rel);
-            const auto Slot = RecentFrameWrite.fetch_add(1, std::memory_order_relaxed) % RecentFrameRing;
-            RecentFrameUs[Slot].store(NowUs, std::memory_order_release);
-            if (!NotifyUi || !Options.OnFrameActivity)
+        }
+
+        /** @brief 同一个视频 pad 串行记录。新帧已经发布后才允许同步通知。 */
+        auto RecordActiveFrameTime(bool NotifyUi) noexcept -> void
+        {
+            if (Activity.Record(FrameTime(), NotifyUi && Options.OnFrameActivity))
             {
-                return;
-            }
-            const bool IsBurstFrame =
-                PrevFrameUs > 0 && NowUs >= PrevFrameUs && (NowUs - PrevFrameUs) <= 150'000;
-            const bool BurstJustStarted =
-                IsBurstFrame && !InActiveBurst.exchange(true, std::memory_order_acq_rel);
-            if (!IsBurstFrame)
-            {
-                InActiveBurst.store(false, std::memory_order_release);
-            }
-            // 点击/动作第 1 帧到达时 BurstCount=1，帧率尚未跃升，绝不消耗节流额度；
-            // 第 2 帧在 <=150ms 内到达（BurstJustStarted）时零节流立即唤醒遥测，实现 <30ms 点击瞬响 HUD！
-            if (BurstJustStarted)
-            {
-                LastActivityNotifyUs.store(NowUs, std::memory_order_release);
                 try
                 {
                     Options.OnFrameActivity();
@@ -176,70 +163,6 @@ namespace lr::media
                 {
                 }
             }
-            else if (IsBurstFrame)
-            {
-                auto Prev = LastActivityNotifyUs.load(std::memory_order_relaxed);
-                if (NowUs - Prev >= 33'000 &&
-                    LastActivityNotifyUs.compare_exchange_strong(Prev, NowUs, std::memory_order_acq_rel))
-                {
-                    try
-                    {
-                        Options.OnFrameActivity();
-                    }
-                    catch (...)
-                    {
-                    }
-                }
-            }
-        }
-
-        /** @brief 计算最近突发窗口内的瞬时活动帧率或 1 秒滑窗帧数。 */
-        [[nodiscard]] auto ComputeActiveFps() const noexcept
-            -> double
-        {
-            const auto NowUs = std::chrono::duration_cast<std::chrono::microseconds>(
-                Clock::now().time_since_epoch()).count();
-            std::array<std::int64_t, RecentFrameRing> Samples{};
-            std::size_t TotalIn1s = 0;
-            for (const auto& Entry : RecentFrameUs)
-            {
-                const auto Ts = Entry.load(std::memory_order_acquire);
-                if (Ts > 0 && NowUs >= Ts && NowUs - Ts <= 1'000'000)
-                {
-                    Samples[TotalIn1s++] = Ts;
-                }
-            }
-            if (TotalIn1s == 0)
-            {
-                return 0.0;
-            }
-            std::sort(Samples.begin(), Samples.begin() + static_cast<std::ptrdiff_t>(TotalIn1s));
-            const std::int64_t Newest = Samples[TotalIn1s - 1];
-            // 仅在最近 350ms 内存在连续活动突发（相邻帧间隔 <= 150ms，隔离 500ms 静止保活帧）时计算瞬时活动帧率。
-            if (NowUs - Newest <= 350'000 && TotalIn1s >= 2)
-            {
-                std::size_t BurstStart = TotalIn1s - 1;
-                while (BurstStart > 0)
-                {
-                    const auto Gap = Samples[BurstStart] - Samples[BurstStart - 1];
-                    if (Gap <= 0 || Gap > 150'000 || (Newest - Samples[BurstStart - 1]) > 300'000)
-                    {
-                        break;
-                    }
-                    --BurstStart;
-                }
-                const std::size_t BurstCount = TotalIn1s - BurstStart;
-                if (BurstCount >= 2)
-                {
-                    const double SpanSec =
-                        static_cast<double>(Newest - Samples[BurstStart]) / 1'000'000.0;
-                    if (SpanSec >= 0.002)
-                    {
-                        return std::clamp(static_cast<double>(BurstCount - 1) / SpanSec, 1.0, 240.0);
-                    }
-                }
-            }
-            return static_cast<double>(TotalIn1s);
         }
 
         /** @brief 仅在首次触发时原子记录单调时钟刻度。 */
@@ -370,7 +293,7 @@ namespace lr::media
         std::atomic<bool> Stopping{false};
         std::atomic<bool> LinkError{false};
         std::atomic_bool DesiredCursorCapture{true};
-        std::atomic<std::uint64_t> Frames{0};
+        detail::FrameProgress Frames;
         std::atomic<std::uint64_t> RtpBytes{0};
         std::atomic<std::uint64_t> AudioBuffers{0};
         std::atomic<Clock::duration::rep> FirstFrameTick{0};
@@ -378,18 +301,12 @@ namespace lr::media
         std::atomic<Clock::duration::rep> KeyframeTick{0};
         std::atomic<Clock::duration::rep> RtpTick{0};
         std::atomic<Clock::duration::rep> DecodeTick{0};
-        std::atomic<std::uint64_t> CaptureFrames{0};
+        detail::FrameProgress CaptureFrames;
         std::atomic<std::uint64_t> CodecFrames{0};
 
-        static constexpr std::size_t RecentFrameRing = 32;
-        std::array<std::atomic<std::int64_t>, RecentFrameRing> RecentFrameUs{};
-        std::atomic<std::uint64_t> RecentFrameWrite{0};
-        std::atomic<std::int64_t> LastRecordedFrameUs{0};
-        std::atomic<std::int64_t> LastActivityNotifyUs{0};
-        std::atomic<bool> InActiveBurst{false};
+        detail::FrameActivity Activity;
 
         std::uint32_t PendingCaptureSize = 0;
-        std::atomic<std::uint32_t> CaptureFrameSize{0};
         std::string Backend;
 #ifdef _WIN32
         GstElement* DesktopSource = nullptr;
@@ -432,7 +349,6 @@ namespace lr::media
         unsigned ReceiveWidthLimit = 0;
         unsigned ReceiveHeightLimit = 0;
         std::uint32_t PendingFrameSize = 0;
-        std::atomic<std::uint32_t> ReceivedFrameSize{0};
 
         std::mutex RecordMutex;
         GstElement* RecordPipeline = nullptr;

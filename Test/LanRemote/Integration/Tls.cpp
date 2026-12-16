@@ -403,9 +403,13 @@ try
     Check(static_cast<bool>(Pem), "could not read issued certificate");
     const std::unique_ptr<X509, decltype(&X509_free)> Certificate(
         PEM_read_bio_X509(Pem.get(), nullptr, nullptr, nullptr), X509_free);
-    auto PeerTime = std::time(nullptr) - 5;
-    Check(Certificate && X509_cmp_time(X509_get0_notBefore(Certificate.get()), &PeerTime) < 0,
-        "new device certificate fails on a peer clock five seconds behind");
+    const auto LocalTime = std::time(nullptr);
+    for (int Lag = 0; Lag < 60; ++Lag)
+    {
+        auto PeerTime = LocalTime - Lag;
+        Check(Certificate && X509_cmp_time(X509_get0_notBefore(Certificate.get()), &PeerTime) < 0,
+            "new device certificate fails within the supported clock tolerance");
+    }
     Trial(Host, Client, false, false, false);
     unsigned DelegatedSignatures = 0;
     const auto Delegated = RestoreDelegatedIdentity(Client.CertificatePem,

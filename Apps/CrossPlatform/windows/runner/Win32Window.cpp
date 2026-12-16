@@ -315,7 +315,8 @@ Win32Window::MessageHandler(HWND Hwnd, UINT const Message, WPARAM const Wparam, 
     }
 
     case WM_ACTIVATE:
-        if (ChildContent != nullptr)
+        // 隐藏的 Flutter 浮窗也会收到激活消息。只在可见窗口取得激活时交还子视图焦点。
+        if (LOWORD(Wparam) != WA_INACTIVE && ChildContent && IsWindowVisible(Hwnd))
         {
             SetFocus(ChildContent);
         }

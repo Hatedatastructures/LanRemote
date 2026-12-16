@@ -2,10 +2,13 @@ package org.lanremote.phonehost.daemon;
 
 import java.io.ByteArrayOutputStream;
 import java.lang.reflect.Field;
+import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.ByteBuffer;
+import java.util.Random;
 
-/** Run the real encoder queue on a desktop JVM, with no writer thread or device connection. */
+/** Desktop JVM tests with loopback-only IPC and an in-memory encoder queue. */
 public final class PhoneTransportTest {
     private static Field field(Class<?> owner, String name) throws Exception {
         Field field = owner.getDeclaredField(name);
@@ -35,12 +38,91 @@ public final class PhoneTransportTest {
             check(field(slot.getClass(), "ready").getBoolean(slot) == (i < ids.length));
             if (i < ids.length) {
                 byte[] payload = (byte[]) field(slot.getClass(), "payload").get(slot);
-                check(payload[14] == ids[i]);
+                check(Byte.toUnsignedInt(payload[14]) == ids[i]);
             }
         }
     }
 
+    // 46276e4 / 97eed31. Preserve raw backlight levels and exercise panel-rate changes at high refresh.
+    private static void panelProperties(Random random) {
+        for (int trial = 0; trial < 4096; ++trial) {
+            float value = Float.intBitsToFloat(random.nextInt());
+            check(Float.isNaN(TemporaryDim.restoreLevel(false, value)));
+            float restored = TemporaryDim.restoreLevel(true, value);
+            if (Float.isFinite(value) && value > 1) check(restored == value);
+            else check(Float.isNaN(restored));
+
+            int width = 320 + random.nextInt(3521);
+            int height = 320 + random.nextInt(3521);
+            int fps = 60 + random.nextInt(85);
+            int rate = VideoBudget.initialRate(true, width, height, fps, 36_000_000);
+            check(rate == VideoBudget.initialRate(true, height, width, fps, 36_000_000));
+            check(rate == (fps >= 120 && width * height > 4_000_000 ? 48_000_000 : 36_000_000));
+            int dimmed = VideoBudget.panelRate(rate, true);
+            check(dimmed <= rate && dimmed >= 18_000_000);
+            check(VideoBudget.panelRate(rate, false) == rate);
+            VideoBudget budget = new VideoBudget(rate);
+            long start = 1L + random.nextInt(2_000_000);
+            check(budget.observe(start, 100, true, true) == rate * 4 / 5);
+            check(budget.observe(start + random.nextInt(750_000), 100, true, true) == 0);
+            check(budget.observe(start + 750_000, 100, true, true) == rate * 16 / 25);
+        }
+    }
+
+    // 9ce60ea / 0903149. A new config replaces the old GOP. Only the latest four audio chunks survive.
+    private static void queueProperties(Random random) throws Exception {
+        byte[][] audio = (byte[][]) transport("AUDIO_BUFS").get(null);
+        Field read = transport("audioReadIdx");
+        for (int trial = 0; trial < 512; ++trial) {
+            int config = random.nextInt(256);
+            check(!push(1, config));
+            for (int key = 0; key < 1 + (trial % 7); ++key) {
+                int id = random.nextInt(256);
+                check(!push(2, id));
+                expect(config, id);
+            }
+            byte[] data = {(byte) trial};
+            DirectTransport.enqueueAudioFrame(data, data.length);
+            data[0] ^= 1;
+            for (int i = 0; i < Math.min(4, trial + 1); ++i) {
+                int slot = (read.getInt(null) + i) % audio.length;
+                check(audio[slot][0] == (byte) (Math.max(0, trial - 3) + i));
+            }
+        }
+    }
+
+    private static void ipcProperties() throws Exception {
+        int fallback = PhoneDaemonMain.ipcPort(null);
+        check(fallback == 45866 && PhoneDaemonMain.ipcPort(new String[0]) == fallback);
+        for (String input : new String[]{"", "--probe", "65536", "65535 ", "4294967296", "-1"}) {
+            check(PhoneDaemonMain.ipcPort(new String[]{input}) == fallback);
+        }
+        for (int i = 0; i <= 65535; ++i) {
+            check(PhoneDaemonMain.ipcPort(new String[]{Integer.toString(i), "ignored"})
+                == (i > 1024 ? i : fallback));
+        }
+        InetAddress local = InetAddress.getByName("127.0.0.1");
+        try (ServerSocket server = new ServerSocket(0, 4, local)) {
+            server.setSoTimeout(3000);
+            for (int i = 0; i < 32; ++i) {
+                try (Socket caller = PhoneDaemonMain.openIpc(server.getLocalPort());
+                     Socket receiver = server.accept()) {
+                    receiver.setSoTimeout(3000);
+                    check(caller.getInetAddress().equals(local) && receiver.getInetAddress().equals(local));
+                    if ((i & 1) != 0) caller.getOutputStream().write(i);
+                    caller.shutdownOutput();
+                    check(receiver.getInputStream().read() == ((i & 1) != 0 ? i : -1));
+                    check(receiver.getInputStream().read() == -1);
+                }
+            }
+        }
+        System.out.println("IPC port range and 32 IPv4 loopback reconnects passed");
+    }
+
     public static void main(String[] args) throws Exception {
+        ipcProperties();
+        Random random = new Random(0x4c523532L);
+        panelProperties(random);
         check(TemporaryDim.restoreLevel(true, 5899f) == 5899f);
         check(TemporaryDim.restoreLevel(true, 4f) == 4f);
         check(Float.isNaN(TemporaryDim.restoreLevel(false, 5899f)));
@@ -144,6 +226,7 @@ public final class PhoneTransportTest {
             expect();
             check(!push(2, 10));
             expect(10);
+            queueProperties(random);
             System.out.println("config retention, wrap-around, sync recovery passed");
         }
     }

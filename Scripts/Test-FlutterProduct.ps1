@@ -392,18 +392,6 @@ function Find-ProductFrame([string[]]$Lines, [int]$Skip, [long]$Generation = -1,
     }
 }
 
-function Read-ProductLog([string]$Path) {
-    $Share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
-    $Reader = [IO.StreamReader]::new([IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, $Share))
-    try {
-        $Text = $Reader.ReadToEnd()
-        $End = $Text.LastIndexOf([char]10)
-        if ($End -ge 0) { $Text.Substring(0, $End).TrimEnd([char]13) -split '\r?\n' }
-    } finally {
-        $Reader.Dispose()
-    }
-}
-
 function Invoke-ProductFilePicker($Client, [string]$Action, [string]$Path, [string]$Fixture, [bool]$Overwrite) {
     $Node = Wait-FlutterAction $Client $Action
     [LanRemoteWorkspace.Window]::Activate($Client.Window, $Client.Process.Id)
@@ -795,8 +783,8 @@ function Test-ProductAuthorizedReconnect($Receiver, $Viewer, [IntPtr]$Session) {
     $Native::ClickButton($Native::GetDlgItem($Panel, 105), $Id)
     $null = Wait-Workspace 'disconnect after saving direct permission' {
         !$Native::IsWindowVisible($Session) -and
-            (Read-ProductLog $Viewer.Log | Select-Object -Last 1) -match '\bphase=0 host=0\b' -and
-            (Read-ProductLog $Receiver.Log | Select-Object -Last 1) -match '\bphase=0 host=0\b'
+            (Read-ProductLog $Viewer.Log -LastLine) -match '\bphase=0 host=0\b' -and
+            (Read-ProductLog $Receiver.Log -LastLine) -match '\bphase=0 host=0\b'
     } 20
     $Start = @(Read-ProductLog $Viewer.Log).Count
     $ReceiverStart = @(Read-ProductLog $Receiver.Log).Count

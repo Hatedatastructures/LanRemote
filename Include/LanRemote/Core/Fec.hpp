@@ -60,10 +60,21 @@ namespace lr
             -> bool;
 
         /**
+         * @brief 将完整载荷均分、补零并纠错编码到带固定步幅的包体中。
+         * @param Payload 调用期间只读的非空载荷，不可与输出重叠。
+         * @param Bodies 从第一个包的正文起始处借用的连续空间，包间的头部和间隙保持原样。
+         * @param Stride 相邻两个正文起始地址间的字节数，至少为载荷长度除以数据片数后向上取整。
+         * @return 缓冲区和步幅足够时返回真，参数无效时不写入。
+         */
+        [[nodiscard]] auto EncodeInterleaved(std::span<const std::uint8_t> Payload,
+            std::span<std::uint8_t> Bodies, std::size_t Stride) const
+            -> bool;
+
+        /**
          * @brief 从任意不少于 DataCount() 个到达分片中恢复所有缺失的数据分片。
          * @param Shards 长度为 TotalCount() 的所有分片缓冲区（缺失分片须已预分配等长空间）。
          * @param Present 长度为 TotalCount() 的到达标记；恢复成功后缺失的数据分片会被写回并置真。
-         * @return 到达分片足够且矩阵求逆成功时返回真。
+         * @return 所有缓冲和标记尺寸正确且到达分片足够时返回真。失败时保持输入不变。
          */
         [[nodiscard]] auto Reconstruct(std::span<const std::span<std::uint8_t>> Shards,
             std::span<bool> Present) const

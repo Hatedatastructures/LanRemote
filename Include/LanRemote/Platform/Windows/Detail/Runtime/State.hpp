@@ -11,9 +11,11 @@
 #include "PreviewSnapshot.hpp"
 #include "PrivacyScreen.hpp"
 #include "Runtime/Helpers.hpp"
+#include "Runtime/InputRoute.hpp"
 
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <filesystem>
@@ -58,8 +60,6 @@ namespace lr::windows
         asio::executor_work_guard<asio::io_context::executor_type> KeepAlive;
         asio::steady_timer PairTimer{Io};
         std::thread Worker;
-        std::jthread CapturePreparation;
-        std::jthread DisplayPreparation;
         std::shared_ptr<Tcp::acceptor> Listener;
         std::shared_ptr<Tcp::acceptor> PairListener;
         std::optional<Interface> ListenInterface;
@@ -112,19 +112,17 @@ namespace lr::windows
         bool Closing = false;
         std::atomic_bool LocalInteraction{false};
         std::atomic<std::uint64_t> InputGeneration{0};
-        mutable std::mutex FastInputMutex;
+        // 同一把锁排序快通道首发和普通通道入队，重传在发送器内部调度。
+        std::mutex InputMutex;
         std::shared_ptr<media::FastInputSender> FastInputActiveSender;
         std::uint64_t FastInputActiveGen = 0;
-        std::optional<std::pair<Input, unsigned>> LastFastMove_;
-        std::uint64_t LastFastMoveGen_ = 0;
+        runtime::InputRoute FastRoute;
         std::shared_ptr<std::mutex> DiagnosticLogMutex_ = std::make_shared<std::mutex>();
         bool AccessLocked_ = false;
         bool AccessPasswordSet_ = false;
         std::array<std::uint8_t, 16> AccessPasswordSalt_{};
         Digest AccessPasswordHash_{};
         std::string ClientAccessPassword_;
-        std::mutex InputMutex;
-
         /** @brief 等待经有序 SCTP 通道发送的输入事件条目。 */
         struct QueuedInput
         {
@@ -140,6 +138,10 @@ namespace lr::windows
         std::optional<Clock::time_point> InputBackpressureSince;
         mutable std::mutex ViewMutex;
         DesktopState View;
+        // 两个后台线程等待已发布的会话状态，先于条件变量、快照和锁销毁。
+        std::condition_variable_any VideoReady;
+        std::jthread CapturePreparation;
+        std::jthread DisplayPreparation;
         std::string LoggedStatus;
         Phase LoggedPhase = Phase::Disconnected;
         std::array<bool, 4> LoggedInputState{};
@@ -180,8 +182,7 @@ namespace lr::windows
             -> std::shared_ptr<FileLink>;
 
         // --- InputPermit.cpp ---
-        auto EnqueueInput(Input Event, std::uint64_t Generation, unsigned Display,
-            std::optional<Input> PrecedingMove = std::nullopt)
+        auto EnqueueInput(Input Event, std::uint64_t Generation, unsigned Display)
             -> void;
         auto DrainInput()
             -> void;

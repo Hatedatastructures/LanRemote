@@ -40,16 +40,12 @@ namespace lr::windows
         }
         InputGeneration.store(0, std::memory_order_release);
         {
-            std::scoped_lock FastGuard(FastInputMutex);
+            std::scoped_lock Guard(InputMutex);
             if (FastInputActiveGen == Current->Info.Generation)
             {
                 FastInputActiveSender.reset();
                 FastInputActiveGen = 0;
-            }
-            if (LastFastMoveGen_ == Current->Info.Generation)
-            {
-                LastFastMove_.reset();
-                LastFastMoveGen_ = 0;
+                FastRoute = {};
             }
         }
         if (Current->FastInputSend)
@@ -279,17 +275,11 @@ namespace lr::windows
             Current->Info.Requested = Loop.Quality;
             Current->Info.Capture = {};
             Current->Info.Route = Attempt.Transport;
-            const auto HubIp = HubAddress().Ip;
-            Current->Info.LocalQualityPath = Attempt.Lan ||
-                (Attempt.Transport == MediaRoute::TurnUdp && Attempt.ViaHub && !UsingProxy() &&
-                    HubIp.IsLocalRange() &&
-                    (Route(HubIp).has_value() ||
-                        std::ranges::any_of(LanInterfaces(),
-                            [HubIp](const Interface& Network)
-                            { return Network.Address == HubIp; })));
             Current->Info.TurnUdpPort = 0;
             Current->Info.SignalingViaHub = Attempt.ViaHub;
             Current->Info.Proxied = Attempt.ViaHub && UsingProxy();
+            Current->Info.LocalQualityPath = runtime::LocalQualityPath(Attempt.Transport, Attempt.ViaHub,
+                Current->Info.Proxied, HubAddress().Ip, Options.TestInterface);
             Current->Info.Generation = ++SessionSequence;
             Current->Info.MappingStatus.clear();
             SetPhase(Current, Phase::Authenticating);

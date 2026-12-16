@@ -216,7 +216,7 @@ auto WorkspaceBridge::State::OpenDetachedDisplay(unsigned DisplayId)
     }
 
     auto TargetId = std::make_shared<std::atomic<unsigned>>(DisplayId);
-    win::SessionCallbacks SubCb;
+    auto SubCb = CommonViewerCallbacks();
     SubCb.Input = [this, TargetId](lr::Input Input)
     {
         if (const auto Gen = Generation_.load(std::memory_order_acquire); Gen && Service_)
@@ -263,76 +263,6 @@ auto WorkspaceBridge::State::OpenDetachedDisplay(unsigned DisplayId)
                 }
             });
     };
-    SubCb.QuickQuality = [this](std::optional<unsigned> FrameRate, std::optional<unsigned> Bitrate)
-    {
-        PostWorkspaceTask([this, FrameRate, Bitrate] { ApplyQuickQuality(FrameRate, Bitrate); });
-    };
-    SubCb.StreamPerformance = [this](bool FullFps, bool FullBitrate)
-    {
-        PostWorkspaceTask(
-            [this, FullFps, FullBitrate]
-            {
-                if (const auto Gen = Generation_.load(std::memory_order_acquire); Gen && Service_)
-                {
-                    Service_->SetStreamPerformance(FullFps, FullBitrate, Gen);
-                }
-            });
-    };
-    SubCb.MuteAudio = [this](bool Muted)
-    {
-        PostWorkspaceTask(
-            [this, Muted]
-            {
-                if (Service_)
-                {
-                    Service_->MuteSystemAudio(Muted, Generation_.load(std::memory_order_acquire));
-                }
-            });
-    };
-    SubCb.Clipboard = [this](bool ReadRemote)
-    {
-        PostWorkspaceTask(
-            [this, ReadRemote]
-            {
-                if (Service_)
-                {
-                    Service_->RequestClipboard(ReadRemote, Generation_.load(std::memory_order_acquire));
-                }
-            });
-    };
-    SubCb.ClipboardShortcut = [this](std::function<void(bool)> ResumePaste)
-    {
-        if (const auto Gen = Generation_.load(std::memory_order_acquire); Gen && Service_)
-        {
-            Service_->ClipboardShortcut(Gen, std::move(ResumePaste));
-        }
-        else if (ResumePaste)
-        {
-            ResumePaste(false);
-        }
-    };
-    SubCb.ClipboardSync = [this](bool Enabled)
-    {
-        PostWorkspaceTask(
-            [this, Enabled]
-            {
-                if (Service_)
-                {
-                    Service_->SyncClipboard(Enabled, Generation_.load(std::memory_order_acquire));
-                }
-            });
-    };
-    SubCb.PrivacyBlank = [this](bool Enabled)
-    {
-        PostWorkspaceTask(
-            [this, Enabled]
-            {
-                if (const auto Gen = Generation_.load(std::memory_order_acquire); Gen && Service_)
-                {
-                    Service_->SetPrivacyScreen(Enabled, Gen);
-                }
-            });
-    };
     SubCb.RemoveExtendedDisplay = [this, TargetId](unsigned RequestedId)
     {
         PostWorkspaceTask(
@@ -364,11 +294,6 @@ auto WorkspaceBridge::State::OpenDetachedDisplay(unsigned DisplayId)
                 DetachedTargetIds_.erase(CurId);
                 Wake_->Post();
             });
-    };
-    SubCb.DropFile = [this](std::filesystem::path Path)
-    {
-        PostWorkspaceTask(
-            [this, Path = std::move(Path)]() mutable { EnqueueDroppedFile(std::move(Path)); });
     };
 
     auto Sub = std::make_unique<win::SessionWindow>(std::move(SubCb));

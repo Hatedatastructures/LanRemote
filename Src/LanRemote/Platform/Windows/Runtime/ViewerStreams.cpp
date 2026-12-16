@@ -87,6 +87,7 @@ namespace lr::windows
         const ConnectRequest Request{Video, {}, Ice.Route, HdrSink, false, false, true, Id};
         co_await Wire->Write(
             Kind::DisplayStreamOpen, MakeAdvancedConnect(Request, true), runtime::WireWait);
+        auto PreparedDevice = media::PrepareReceiverDevice(Video);
         const auto Reply =
             co_await Wire->Read(runtime::DisplayCaptureWait + runtime::SetupWait + runtime::WireWait);
         if (Reply.Kind == Kind::Close)
@@ -131,6 +132,7 @@ namespace lr::windows
         {
             media::Options ViewSetup{false, Video, Local, Remote, Window, 0, false, {}, {}, Ice,
                 AcceptedInfo.EncoderLimitKbps, true, HdrSink};
+            ViewSetup.PreparedDevice = std::move(PreparedDevice);
             if (UseDirectVideo)
             {
                 ViewSetup.DirectLanKey = DirectKey;
@@ -420,10 +422,8 @@ namespace lr::windows
                     SourceCapabilities TargetSource{Picked.Width, Picked.Height, Picked.Refresh};
                     TargetSource.NativeH264 = true;
                     TargetSource.Av1 = Loop.StartupSource && Loop.StartupSource->Av1;
-                    Loop.Quality = runtime::ResolveSourceQuality(Current->Info.ConfiguredVideo,
-                        Current->QualityPolicy, TargetSource, Current->Info.LocalQualityPath,
-                        runtime::LocalMonitorRefresh(Loop.Window),
-                        runtime::LocalLinkSpeedKbps(Attempt.Local));
+                    Loop.Quality = runtime::ResolveWindowQuality(Current->Info.ConfiguredVideo,
+                        Current->QualityPolicy, TargetSource, Current->Info.LocalQualityPath, Loop.Window, Attempt.Local);
                     Loop.Adaptation.reset();
                 }
             }

@@ -46,7 +46,7 @@ class _MobileFilesPageState extends State<MobileFilesPage> {
   void _SyncTransfer() {
     final Id = _ActiveId;
     if (Id == null) return;
-    final Entry = _Queue.All.where((E) => E.Id == Id).firstOrNull;
+    final Entry = _Queue.Find(Id);
     if (Entry == null || Entry.State == TransferState.Cancelled) {
       _Session?.Close();
     } else {
@@ -63,10 +63,10 @@ class _MobileFilesPageState extends State<MobileFilesPage> {
         _Session?.Ready != true ||
         _Session!.Busy)
       return;
-    for (final Id in _Pending.keys.toList()) {
+    while (_Pending.isNotEmpty) {
+      final Id = _Pending.keys.first;
       final Source = _Pending.remove(Id)!;
-      if (!_Queue.All.any((E) => E.Id == Id && E.State == TransferState.Queued))
-        continue;
+      if (_Queue.Find(Id)?.State != TransferState.Queued) continue;
       _ActiveId = Id;
       _LastProgress = 0;
       _Session!.Queue(Source);
@@ -151,11 +151,7 @@ class _MobileFilesPageState extends State<MobileFilesPage> {
     } finally {
       final Id = _ActiveId;
       _ActiveId = null;
-      if (mounted &&
-          Id != null &&
-          _Queue.All.any(
-            (E) => E.Id == Id && E.State != TransferState.Cancelled,
-          )) {
+      if (mounted && Id != null && _Queue.Find(Id)?.Finished == false) {
         await _Queue.Fail(Id, '会话已中断，上传需重新发送，接收需对方重发');
       }
       if (mounted) setState(() => _Running = false);

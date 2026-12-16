@@ -4,10 +4,33 @@ import Flutter
 import GameController
 import UIKit
 
-/// iOS 扩展桥接：管理 Live Activity 任务进展、外接手柄连接与音频打断静音治理。
+/// 平台消息和通知统一在主线程投递。最后一个 Dart 订阅取消后不再持有回调。
+final class NativeEventStream: NSObject, FlutterStreamHandler {
+  private var Sink: FlutterEventSink?
+  var Initial: (() -> [String: Any]?)?
+
+  func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
+    Sink = events
+    if let Value = Initial?() { events(Value) }
+    return nil
+  }
+
+  func onCancel(withArguments arguments: Any?) -> FlutterError? {
+    Sink = nil
+    return nil
+  }
+
+  func Send(_ Value: [String: Any]) {
+    Sink?(Value)
+  }
+}
+
+/// iOS 通知降级、外接手柄与音频打断。
 final class LanRemoteNativeBridges: NSObject {
-  private var AudioChannel: FlutterMethodChannel?
-  private var GamepadChannel: FlutterMethodChannel?
+  private let AudioEvents = NativeEventStream()
+  private let GamepadEvents = NativeEventStream()
+  private lazy var Rumble = UIImpactFeedbackGenerator(style: .medium)
+  private var Slots: [ObjectIdentifier: Int] = [:]
   private var MicMuted: Bool = true
 
   func Register(With Registrar: FlutterPluginRegistrar) {
@@ -15,18 +38,23 @@ final class LanRemoteNativeBridges: NSObject {
     let NotifChannel = FlutterMethodChannel(name: "lanremote/notifications", binaryMessenger: Messenger)
     NotifChannel.setMethodCallHandler(HandleNotifications)
 
-    let Audio = FlutterMethodChannel(name: "lanremote/audio", binaryMessenger: Messenger)
-    Audio.setMethodCallHandler(HandleAudio)
-    AudioChannel = Audio
+    FlutterMethodChannel(name: "lanremote/audio", binaryMessenger: Messenger)
+      .setMethodCallHandler(HandleAudio)
+    FlutterEventChannel(name: "lanremote/audio_events", binaryMessenger: Messenger)
+      .setStreamHandler(AudioEvents)
+    FlutterMethodChannel(name: "lanremote/gamepad", binaryMessenger: Messenger)
+      .setMethodCallHandler(HandleGamepad)
+    FlutterEventChannel(name: "lanremote/gamepad_events", binaryMessenger: Messenger)
+      .setStreamHandler(GamepadEvents)
 
-    let Pad = FlutterMethodChannel(name: "lanremote/gamepad", binaryMessenger: Messenger)
-    Pad.setMethodCallHandler(HandleGamepad)
-    GamepadChannel = Pad
-
+    NotificationCenter.default.removeObserver(self)
     NotificationCenter.default.addObserver(self, selector: #selector(HandleAudioInterruption(_:)),
       name: AVAudioSession.interruptionNotification, object: nil)
     NotificationCenter.default.addObserver(self, selector: #selector(HandleAudioRouteChange(_:)),
       name: AVAudioSession.routeChangeNotification, object: nil)
+    NotificationCenter.default.addObserver(self, selector: #selector(HandleControllerConnected(_:)),
+      name: .GCControllerDidConnect, object: nil)
+    for Device in GCController.controllers() { _ = Slot(Device) }
     NotificationCenter.default.addObserver(self, selector: #selector(HandleControllerDisconnected(_:)),
       name: .GCControllerDidDisconnect, object: nil)
   }
@@ -61,6 +89,7 @@ final class LanRemoteNativeBridges: NSObject {
       let Args = Call.arguments as? [String: Any]
       let TargetMuted = (Args?["muted"] as? Bool) ?? true
       if !TargetMuted && AVAudioSession.sharedInstance().recordPermission != .granted {
+        MicMuted = true
         Result(["muted": true, "hasMicPermission": false, "reason": "permission_required"])
         return
       }
@@ -75,12 +104,13 @@ final class LanRemoteNativeBridges: NSObject {
     switch Call.method {
     case "listDevices":
       let Controllers = GCController.controllers().enumerated().map { Index, Dev in
-        ["deviceId": Index, "slot": Index, "name": Dev.vendorName ?? "Controller \(Index)"] as [String: Any]
+        ["deviceId": Index, "slot": Slot(Dev), "name": Dev.vendorName ?? "Controller \(Index)"] as [String: Any]
       }
       Result(Controllers)
     case "rumble":
       if CHHapticEngine.capabilitiesForHardware().supportsHaptics {
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        Rumble.impactOccurred()
+        Rumble.prepare()
         Result(true)
       } else {
         Result(false)
@@ -90,21 +120,46 @@ final class LanRemoteNativeBridges: NSObject {
     }
   }
 
+  private func Mute(_ Reason: String) {
+    DispatchQueue.main.async { [weak self] in
+      self?.MicMuted = true
+      self?.AudioEvents.Send(["muted": true, "reason": Reason])
+    }
+  }
+
   @objc private func HandleAudioInterruption(_ Note: Notification) {
-    // 来电或系统音频打断后立即回落静音，不自动恢复开麦。
-    MicMuted = true
-    AudioChannel?.invokeMethod("onRouteEvent", arguments: ["muted": true, "reason": "audio_focus_lost"])
+    Mute("audio_focus_lost")
   }
 
   @objc private func HandleAudioRouteChange(_ Note: Notification) {
     guard let Raw = Note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
           let Reason = AVAudioSession.RouteChangeReason(rawValue: Raw),
           Reason == .oldDeviceUnavailable else { return }
-    MicMuted = true
-    AudioChannel?.invokeMethod("onRouteEvent", arguments: ["muted": true, "reason": "route_disconnected"])
+    Mute("route_disconnected")
+  }
+
+  private func Slot(_ Device: GCController) -> Int {
+    let Key = ObjectIdentifier(Device)
+    if let Known = Slots[Key] { return Known }
+    var Free = 0
+    while Slots.values.contains(Free) { Free += 1 }
+    Slots[Key] = Free
+    return Free
+  }
+
+  @objc private func HandleControllerConnected(_ Note: Notification) {
+    guard let Device = Note.object as? GCController else { return }
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self else { return }
+      self.GamepadEvents.Send(["type": "connected", "slot": self.Slot(Device)])
+    }
   }
 
   @objc private func HandleControllerDisconnected(_ Note: Notification) {
-    GamepadChannel?.invokeMethod("onGamepadDisconnected", arguments: ["slot": 0])
+    guard let Device = Note.object as? GCController else { return }
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self, let Index = self.Slots.removeValue(forKey: ObjectIdentifier(Device)) else { return }
+      self.GamepadEvents.Send(["type": "disconnected", "slot": Index])
+    }
   }
 }

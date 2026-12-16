@@ -57,7 +57,7 @@ namespace lr
      * @param Viewport 可用像素区域。
      * @param VideoWidth 视频宽度，单位为像素。
      * @param VideoHeight 视频高度，单位为像素。
-     * @return 视频矩形，视口或视频尺寸无效时返回空矩形。
+     * @return 正尺寸输入至少保留一个像素，视口或视频尺寸无效时返回空矩形。
      */
     [[nodiscard]] auto FitVideo(Rect Viewport, unsigned VideoWidth, unsigned VideoHeight)
         -> Rect;
@@ -136,6 +136,14 @@ namespace lr
      */
     [[nodiscard]] auto EncodeInput(Input Event)
         -> InputPacket;
+
+    /**
+     * @brief 按输入包的线上约束检查本地事件，避免为了校验而编解码。
+     * @param Event 待发送事件。
+     * @return 类型和两个载荷字段均合法时返回真。
+     */
+    [[nodiscard]] auto IsValidInput(Input Event) noexcept
+        -> bool;
 
     /**
      * @brief 验证并解码固定长度的输入包。

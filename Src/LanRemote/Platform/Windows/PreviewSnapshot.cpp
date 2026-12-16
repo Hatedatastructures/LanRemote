@@ -24,26 +24,25 @@ namespace lr::windows
                 std::chrono::duration_cast<std::chrono::milliseconds>(Now.time_since_epoch()).count());
         }
 
-        auto EncodeBgraToJpeg(std::span<const std::uint8_t> Bgra, UINT Width, UINT Height, float Quality) -> Bytes
+        /** @brief 在调用线程配对 COM 初始化和释放，已有不同公寓时沿用调用方的公寓。 */
+        struct ComScope
         {
-            const HRESULT CoStatus = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-            const bool ShouldUninit = (CoStatus == S_OK || CoStatus == S_FALSE);
-            struct CoGuard
-            {
-                bool Active;
-                ~CoGuard()
-                {
-                    if (Active)
-                        CoUninitialize();
-                }
-            } Guard{ShouldUninit};
+            const HRESULT Status = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 
-            ComPtr<IWICImagingFactory> Factory;
-            if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-                    IID_PPV_ARGS(&Factory))))
+            ~ComScope()
             {
-                return {};
+                if (SUCCEEDED(Status))
+                {
+                    CoUninitialize();
+                }
             }
+        };
+
+        /** @brief 桌面和壁纸共用 WIC 编码配置，写入回调在当前线程同步执行一次。 */
+        template<class Writer>
+        auto EncodeJpeg(IWICImagingFactory* Factory, UINT Width, UINT Height, float Quality, Writer Write)
+            -> Bytes
+        {
             ComPtr<IStream> Stream;
             if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &Stream)))
                 return {};
@@ -72,19 +71,7 @@ namespace lr::windows
             WICPixelFormatGUID PixelFormat = GUID_WICPixelFormat24bppBGR;
             if (FAILED(Frame->SetPixelFormat(&PixelFormat)))
                 return {};
-            const std::size_t PixelCount = static_cast<std::size_t>(Width) * Height;
-            if (Bgra.size() < PixelCount * 4)
-                return {};
-            std::vector<std::uint8_t> Bgr(PixelCount * 3);
-            for (std::size_t I = 0; I < PixelCount; ++I)
-            {
-                Bgr[I * 3 + 0] = Bgra[I * 4 + 0];
-                Bgr[I * 3 + 1] = Bgra[I * 4 + 1];
-                Bgr[I * 3 + 2] = Bgra[I * 4 + 2];
-            }
-            const UINT Stride = Width * 3;
-            if (FAILED(Frame->WritePixels(Height, Stride, static_cast<UINT>(Bgr.size()),
-                    Bgr.data())))
+            if (FAILED(Write(Frame.Get())))
             {
                 return {};
             }
@@ -105,54 +92,31 @@ namespace lr::windows
             return Out;
         }
 
-        auto EncodeWicSourceToJpeg(IWICImagingFactory* Factory, IWICBitmapSource* Source,
-            UINT Width, UINT Height, float Quality) -> Bytes
+        auto EncodeBgraToJpeg(std::span<const std::uint8_t> Bgra, UINT Width, UINT Height, float Quality) -> Bytes
         {
-            ComPtr<IStream> Stream;
-            if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &Stream)))
+            const ComScope Apartment;
+            ComPtr<IWICImagingFactory> Factory;
+            if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                    IID_PPV_ARGS(&Factory))))
+            {
                 return {};
-            ComPtr<IWICBitmapEncoder> Encoder;
-            if (FAILED(Factory->CreateEncoder(GUID_ContainerFormatJpeg, nullptr, &Encoder)))
+            }
+            const std::size_t PixelCount = static_cast<std::size_t>(Width) * Height;
+            if (Bgra.size() < PixelCount * 4)
                 return {};
-            if (FAILED(Encoder->Initialize(Stream.Get(), WICBitmapEncoderNoCache)))
-                return {};
-            ComPtr<IWICBitmapFrameEncode> Frame;
-            ComPtr<IPropertyBag2> Options;
-            if (FAILED(Encoder->CreateNewFrame(&Frame, &Options)))
-                return {};
-
-            PROPBAG2 Prop{};
-            Prop.pstrName = const_cast<LPOLESTR>(L"ImageQuality");
-            VARIANT Value;
-            VariantInit(&Value);
-            Value.vt = VT_R4;
-            Value.fltVal = Quality;
-            Options->Write(1, &Prop, &Value);
-
-            if (FAILED(Frame->Initialize(Options.Get())))
-                return {};
-            if (FAILED(Frame->SetSize(Width, Height)))
-                return {};
-            WICPixelFormatGUID PixelFormat = GUID_WICPixelFormat24bppBGR;
-            if (FAILED(Frame->SetPixelFormat(&PixelFormat)))
-                return {};
-            if (FAILED(Frame->WriteSource(Source, nullptr)))
-                return {};
-            if (FAILED(Frame->Commit()) || FAILED(Encoder->Commit()))
-                return {};
-
-            STATSTG Stat{};
-            if (FAILED(Stream->Stat(&Stat, STATFLAG_NONAME)) || Stat.cbSize.QuadPart == 0)
-                return {};
-            const auto Size = static_cast<std::size_t>(Stat.cbSize.QuadPart);
-            Bytes Out(Size);
-            LARGE_INTEGER Zero{};
-            Stream->Seek(Zero, STREAM_SEEK_SET, nullptr);
-            ULONG Read = 0;
-            if (FAILED(Stream->Read(Out.data(), static_cast<ULONG>(Size), &Read)))
-                return {};
-            Out.resize(Read);
-            return Out;
+            std::vector<std::uint8_t> Bgr(PixelCount * 3);
+            for (std::size_t I = 0; I < PixelCount; ++I)
+            {
+                Bgr[I * 3 + 0] = Bgra[I * 4 + 0];
+                Bgr[I * 3 + 1] = Bgra[I * 4 + 1];
+                Bgr[I * 3 + 2] = Bgra[I * 4 + 2];
+            }
+            const UINT Stride = Width * 3;
+            return EncodeJpeg(Factory.Get(), Width, Height, Quality,
+                [&](IWICBitmapFrameEncode* Frame)
+                {
+                    return Frame->WritePixels(Height, Stride, static_cast<UINT>(Bgr.size()), Bgr.data());
+                });
         }
 
         auto FindDesktopWallpaperPath() -> std::wstring
@@ -211,18 +175,7 @@ namespace lr::windows
         auto LoadScaledWallpaperJpeg(const std::wstring& Path, std::uint16_t MaxW, std::uint16_t MaxH,
             std::size_t MaxBytes, std::uint16_t& OutW, std::uint16_t& OutH) -> Bytes
         {
-            const HRESULT CoStatus = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-            const bool ShouldUninit = (CoStatus == S_OK || CoStatus == S_FALSE);
-            struct CoGuard
-            {
-                bool Active;
-                ~CoGuard()
-                {
-                    if (Active)
-                        CoUninitialize();
-                }
-            } Guard{ShouldUninit};
-
+            const ComScope Apartment;
             ComPtr<IWICImagingFactory> Factory;
             if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
                     IID_PPV_ARGS(&Factory))))
@@ -265,7 +218,11 @@ namespace lr::windows
 
             for (const float Quality : {0.78f, 0.58f, 0.38f})
             {
-                Bytes Jpeg = EncodeWicSourceToJpeg(Factory.Get(), Converter.Get(), OutW, OutH, Quality);
+                Bytes Jpeg = EncodeJpeg(Factory.Get(), OutW, OutH, Quality,
+                    [&](IWICBitmapFrameEncode* Frame)
+                    {
+                        return Frame->WriteSource(Converter.Get(), nullptr);
+                    });
                 if (!Jpeg.empty() && Jpeg.size() <= MaxBytes)
                     return Jpeg;
             }

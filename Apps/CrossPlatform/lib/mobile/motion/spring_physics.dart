@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart' show kPrimaryButton;
 import 'package:flutter/physics.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -48,143 +49,87 @@ class ColorOsScrollBehavior extends MaterialScrollBehavior {
   ) => Child;
 }
 
-/// 真实弹簧物理触控容器：按下阻尼微缩 + 轻微压感微光遮罩，松手按真实弹簧动力学回弹（支持中途打断）。
-class SpringPressable extends StatefulWidget {
-  const SpringPressable({
+/// 控件和设备卡共用按压动画。触点按下立即给出反馈，确认点击仍由手势识别器决定。
+abstract class _PressSurface extends StatefulWidget {
+  const _PressSurface({
     super.key,
     required this.Child,
-    required this.OnTap,
-    this.PressedScale = 0.962,
+    required this.PressedScale,
     this.BorderRadiusValue = 20,
+  });
+
+  final Widget Child;
+  final double PressedScale;
+  final double BorderRadiusValue;
+
+  @override
+  State<_PressSurface> createState() => _PressSurfaceState();
+}
+
+class SpringPressable extends _PressSurface {
+  const SpringPressable({
+    super.key,
+    required super.Child,
+    required this.OnTap,
+    super.PressedScale = 0.962,
+    super.BorderRadiusValue,
     this.EnableHaptic = false,
   });
 
-  final Widget Child;
   final VoidCallback? OnTap;
-  final double PressedScale;
-  final double BorderRadiusValue;
   final bool EnableHaptic;
-
-  @override
-  State<SpringPressable> createState() => _SpringPressableState();
 }
 
-class _SpringPressableState extends State<SpringPressable>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _Scale = AnimationController.unbounded(
-    vsync: this,
-    value: 1.0,
-  );
-
-  void _AnimateTo(double Target) {
-    if (MediaQuery.disableAnimationsOf(context)) {
-      _Scale.value = Target;
-      return;
-    }
-    final Sim = SpringSimulation(
-      FluidSprings.Tactile,
-      _Scale.value,
-      Target,
-      _Scale.velocity,
-    );
-    _Scale.animateWith(Sim);
-  }
-
-  @override
-  void dispose() {
-    _Scale.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext Context) {
-    if (widget.OnTap == null) return widget.Child;
-    final Dark = Theme.of(Context).brightness == Brightness.dark;
-    final Range = (1.0 - widget.PressedScale).abs().clamp(0.01, 0.2);
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTapDown: (_) => _AnimateTo(widget.PressedScale),
-      onTapCancel: () => _AnimateTo(1.0),
-      onTapUp: (_) => _AnimateTo(1.0),
-      onTap: () {
-        if (widget.EnableHaptic) HapticCue.Detent();
-        widget.OnTap?.call();
-      },
-      child: AnimatedBuilder(
-        animation: _Scale,
-        builder: (_, Child) {
-          final ScaleVal = _Scale.value.clamp(0.90, 1.03);
-          final Depth = ((1.0 - ScaleVal) / Range).clamp(0.0, 1.0);
-          // 保持子树拓扑恒定（DecoratedBox 前景层），绝不在按压中途切换 Stack/Child，
-          // 避免子控件与手势识别器被重建。
-          return Transform.scale(
-            scale: ScaleVal,
-            child: DecoratedBox(
-              position: DecorationPosition.foreground,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(widget.BorderRadiusValue),
-                color: Depth <= 0.005
-                    ? Colors.transparent
-                    : (Dark ? Colors.white : Colors.black).withValues(
-                        alpha: Depth * (Dark ? 0.055 : 0.038),
-                      ),
-              ),
-              child: Child,
-            ),
-          );
-        },
-        child: widget.Child,
-      ),
-    );
-  }
-}
-
-/// 非侵入式全局弹簧按压容器：通过底层 Listener 感知指针按压与松手，不抢占子控件手势，
-/// 让整张多分区设备卡片（壁纸区 + 信息区）在任意位置触碰都有统一的阻尼下压与弹性回弹质感。
-class TactilePressFrame extends StatefulWidget {
+/// 只观察指针，不参与内部按钮、菜单和滚动区的手势竞争。
+class TactilePressFrame extends _PressSurface {
   const TactilePressFrame({
     super.key,
-    required this.Child,
-    this.PressedScale = 0.972,
-    this.BorderRadiusValue = 20,
+    required super.Child,
+    super.PressedScale = 0.972,
+    super.BorderRadiusValue,
   });
-
-  final Widget Child;
-  final double PressedScale;
-  final double BorderRadiusValue;
-
-  @override
-  State<TactilePressFrame> createState() => _TactilePressFrameState();
 }
 
-class _TactilePressFrameState extends State<TactilePressFrame>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _Scale = AnimationController.unbounded(
-    vsync: this,
-    value: 1.0,
-  );
-  int? _ActivePointer;
-  Offset? _DownPosition;
-
-  void _AnimateTo(double Target) {
-    if (MediaQuery.disableAnimationsOf(context)) {
-      _Scale.value = Target;
-      return;
-    }
-    final Sim = SpringSimulation(
-      FluidSprings.Tactile,
-      _Scale.value,
+void _SpringTo(
+  BuildContext Context,
+  AnimationController Controller,
+  double Target, [
+  SpringDescription Spring = FluidSprings.LiquidPill,
+]) {
+  if (MediaQuery.disableAnimationsOf(Context)) {
+    Controller.value = Target;
+    return;
+  }
+  Controller.animateWith(
+    SpringSimulation(
+      Spring,
+      Controller.value,
       Target,
-      _Scale.velocity,
-    );
-    _Scale.animateWith(Sim);
+      Controller.velocity,
+      snapToEnd: true,
+    ),
+  );
+}
+
+class _PressSurfaceState extends State<_PressSurface>
+    with SingleTickerProviderStateMixin {
+  late final _Scale = AnimationController.unbounded(vsync: this, value: 1);
+  int? _Pointer;
+  Offset _Start = Offset.zero;
+
+  void _Release(PointerEvent Event) {
+    if (Event.pointer != _Pointer) return;
+    _Pointer = null;
+    _SpringTo(context, _Scale, 1, FluidSprings.Tactile);
   }
 
-  void _Release() {
-    if (_ActivePointer == null) return;
-    _ActivePointer = null;
-    _DownPosition = null;
-    _AnimateTo(1.0);
+  @override
+  void didUpdateWidget(_PressSurface Old) {
+    super.didUpdateWidget(Old);
+    if (widget case SpringPressable(OnTap: null)) {
+      _Pointer = null;
+      _Scale.value = 1;
+    }
   }
 
   @override
@@ -195,52 +140,69 @@ class _TactilePressFrameState extends State<TactilePressFrame>
 
   @override
   Widget build(BuildContext Context) {
+    final Surface = widget;
+    final Button = Surface is SpringPressable ? Surface : null;
+    if (Button != null && Button.OnTap == null) return Surface.Child;
     final Dark = Theme.of(Context).brightness == Brightness.dark;
-    final Range = (1.0 - widget.PressedScale).abs().clamp(0.01, 0.2);
+    final Range = (1.0 - Surface.PressedScale).abs().clamp(0.01, 0.2);
+    final Opacity = Button == null
+        ? (Dark ? 0.045 : 0.03)
+        : (Dark ? 0.055 : 0.038);
+    final Radius = BorderRadius.circular(Surface.BorderRadiusValue);
+    // 只更新变换和前景，不重挂正在处理按压的子树。
+    final Visual = AnimatedBuilder(
+      animation: _Scale,
+      child: Surface.Child,
+      builder: (_, Child) {
+        final Scale = Button == null
+            ? _Scale.value.clamp(0.92, 1.02)
+            : _Scale.value.clamp(0.90, 1.03);
+        final Depth = ((1 - Scale) / Range).clamp(0.0, 1.0);
+        return Transform.scale(
+          scale: Scale,
+          child: DecoratedBox(
+            position: DecorationPosition.foreground,
+            decoration: BoxDecoration(
+              borderRadius: Radius,
+              color: Depth <= 0.005
+                  ? Colors.transparent
+                  : (Dark ? Colors.white : Colors.black).withValues(
+                      alpha: Depth * Opacity,
+                    ),
+            ),
+            child: Child,
+          ),
+        );
+      },
+    );
     return Listener(
       behavior: HitTestBehavior.translucent,
       onPointerDown: (Event) {
-        if (_ActivePointer != null) return;
-        _ActivePointer = Event.pointer;
-        _DownPosition = Event.position;
-        _AnimateTo(widget.PressedScale);
+        if (_Pointer != null ||
+            (Button != null && Event.buttons != kPrimaryButton))
+          return;
+        _Pointer = Event.pointer;
+        _Start = Event.position;
+        _SpringTo(context, _Scale, Surface.PressedScale, FluidSprings.Tactile);
       },
       onPointerMove: (Event) {
-        if (Event.pointer != _ActivePointer || _DownPosition == null) return;
-        if ((Event.position - _DownPosition!).distance > 12.0) {
-          _Release();
+        if (Event.pointer == _Pointer &&
+            (Event.position - _Start).distanceSquared > 144) {
+          _Release(Event);
         }
       },
-      onPointerUp: (Event) {
-        if (Event.pointer == _ActivePointer) _Release();
-      },
-      onPointerCancel: (Event) {
-        if (Event.pointer == _ActivePointer) _Release();
-      },
-      child: AnimatedBuilder(
-        animation: _Scale,
-        builder: (_, Child) {
-          final ScaleVal = _Scale.value.clamp(0.92, 1.02);
-          final Depth = ((1.0 - ScaleVal) / Range).clamp(0.0, 1.0);
-          // 保持子树拓扑恒定，绝不在按压动画中切换 Child / Stack，防止吞掉内部 GestureDetector/InkWell 点击。
-          return Transform.scale(
-            scale: ScaleVal,
-            child: DecoratedBox(
-              position: DecorationPosition.foreground,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(widget.BorderRadiusValue),
-                color: Depth <= 0.005
-                    ? Colors.transparent
-                    : (Dark ? Colors.white : Colors.black).withValues(
-                        alpha: Depth * (Dark ? 0.045 : 0.03),
-                      ),
-              ),
-              child: Child,
+      onPointerUp: _Release,
+      onPointerCancel: _Release,
+      child: Button == null
+          ? Visual
+          : GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () {
+                if (Button.EnableHaptic) HapticCue.Detent();
+                Button.OnTap?.call();
+              },
+              child: Visual,
             ),
-          );
-        },
-        child: widget.Child,
-      ),
     );
   }
 }
@@ -274,17 +236,7 @@ class _ColorOsSwitchState extends State<ColorOsSwitch>
   void didUpdateWidget(ColorOsSwitch Old) {
     super.didUpdateWidget(Old);
     if (Old.Value != widget.Value) {
-      if (MediaQuery.disableAnimationsOf(context)) {
-        _Thumb.value = widget.Value ? 1 : 0;
-        return;
-      }
-      final Sim = SpringSimulation(
-        FluidSprings.LiquidPill,
-        _Thumb.value,
-        widget.Value ? 1.0 : 0.0,
-        _Thumb.velocity,
-      );
-      _Thumb.animateWith(Sim);
+      _SpringTo(context, _Thumb, widget.Value ? 1 : 0);
     }
   }
 
@@ -394,17 +346,7 @@ class _ColorOsSegmentedPillState extends State<ColorOsSegmentedPill>
   void didUpdateWidget(ColorOsSegmentedPill Old) {
     super.didUpdateWidget(Old);
     if (Old.SelectedIndex != widget.SelectedIndex) {
-      if (MediaQuery.disableAnimationsOf(context)) {
-        _Pos.value = widget.SelectedIndex.toDouble();
-        return;
-      }
-      final Sim = SpringSimulation(
-        FluidSprings.LiquidPill,
-        _Pos.value,
-        widget.SelectedIndex.toDouble(),
-        _Pos.velocity,
-      );
-      _Pos.animateWith(Sim);
+      _SpringTo(context, _Pos, widget.SelectedIndex.toDouble());
     }
   }
 

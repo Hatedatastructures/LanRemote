@@ -232,22 +232,32 @@ namespace lr
         }
         Storage_.insert(Storage_.end(), Chunk.begin(), Chunk.end());
         std::vector<Message> Messages;
-        while (Storage_.size() >= HeaderSize)
+        // 按游标消费，整批只移动一次未完成的尾部。异常时也要提交已消费的前缀。
+        auto Pending = std::span<const std::uint8_t>(Storage_);
+        const auto Commit = [&]
         {
-            const auto Header = std::span<const std::uint8_t, HeaderSize>(Storage_.data(), HeaderSize);
-            const auto [MessageKind, Size] = DecodeHeader(Header);
-            if (Size > MaxMessage)
+            Storage_.erase(Storage_.begin(), Storage_.end() - static_cast<std::ptrdiff_t>(Pending.size()));
+        };
+        try
+        {
+            while (Pending.size() >= HeaderSize)
             {
-                throw ProtocolError("message too large");
+                const auto [MessageKind, Size] = DecodeHeader(Pending.first<HeaderSize>());
+                if (Pending.size() < HeaderSize + Size)
+                {
+                    break;
+                }
+                const auto Body = Pending.subspan(HeaderSize, Size);
+                Messages.push_back({MessageKind, Bytes(Body.begin(), Body.end())});
+                Pending = Pending.subspan(HeaderSize + Size);
             }
-            if (Storage_.size() < HeaderSize + Size)
-            {
-                break;
-            }
-            auto Body = Storage_.begin() + static_cast<std::ptrdiff_t>(HeaderSize);
-            Messages.push_back({MessageKind, Bytes(Body, Body + static_cast<std::ptrdiff_t>(Size))});
-            Storage_.erase(Storage_.begin(), Body + static_cast<std::ptrdiff_t>(Size));
         }
+        catch (...)
+        {
+            Commit();
+            throw;
+        }
+        Commit();
         return Messages;
     }
 

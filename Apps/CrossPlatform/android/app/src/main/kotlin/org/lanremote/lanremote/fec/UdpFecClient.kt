@@ -6,7 +6,6 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.SocketTimeoutException
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -17,8 +16,7 @@ import javax.crypto.spec.SecretKeySpec
 /**
  * 跨平台超低延迟 UDP + GF(2^8) Reed-Solomon FEC + NACK + 动态码率反馈客户端：
  * - 严格隔离网络 I/O 线程（DatagramSocket 收发）与计算线程池（RS-FEC 擦除重建 + AES-256-GCM 整帧解密）；
- * - 丢包 <= ParityShards 时零重传 <0.2ms 瞬时恢复；突发丢包超出冗余时触发选择性 NACK 补发；
- * - 若防火墙阻断 UDP，无缝保留 TCP 链路，零感知回退。
+ * - 分片足够时在本地恢复，超出冗余时请求选择性补发。
  */
 internal class UdpFecClient(
     private val host: String,
@@ -64,11 +62,7 @@ internal class UdpFecClient(
     private val running = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
     val active = AtomicBoolean(false)
-    // 严格关键帧门控：任何 P 帧缺号、超时、槽淘汰或 FEC/GCM 解密失败均立即锁门并请求瞬发 IDR，
-    // 严禁向无限 GOP 的 MediaCodec 喂入失步 P 帧，彻底杜绝花屏。
-    private val awaitingKeyframe = AtomicBoolean(true)
     private val lastKeyReqNs = AtomicLong(0L)
-    private var computeAwaitingKey = true
     private val rxBytesWindow = AtomicLong(0)
     private val lostShardsWindow = AtomicInteger(0)
     private val totalShardsWindow = AtomicInteger(0)
@@ -80,10 +74,15 @@ internal class UdpFecClient(
     @Volatile private var peerAddr: InetAddress? = null
     private var ioThread: Thread? = null
     private var feedbackThread: Thread? = null
-    // 单线程有序计算池（RS-FEC 擦除恢复 + AES-256-GCM 整帧解密）：保帧序且复用缓冲，零阻塞 UDP 网络线程
-    private val computePool = Executors.newSingleThreadExecutor { task ->
-        Thread({ Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY); task.run() }, "LrUdpFecCompute")
-    }
+    private val Frames = FecDecodeQueue(
+        { Task -> Thread({
+            Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY)
+            Task.run()
+        }, "LrUdpFecCompute") },
+        ::DeliverFrame,
+        ::RequestRecovery,
+    )
+    private val Buffers = FecBuffers()
     private var reusableCipherFrame = ByteArray(131072)
     private var reusablePlainFrame = ByteArray(131072)
     private val frameCipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -199,8 +198,8 @@ internal class UdpFecClient(
         if (active.get()) sendControl(KindClientKeyframe, ByteArray(0))
     }
 
-    private fun triggerKeyframeRecovery(nowNs: Long = System.nanoTime()) {
-        awaitingKeyframe.set(true)
+    private fun RequestRecovery() {
+        val nowNs = System.nanoTime()
         val prev = lastKeyReqNs.get()
         if (nowNs - prev >= 80_000_000L && lastKeyReqNs.compareAndSet(prev, nowNs)) {
             requestKeyframe()
@@ -226,8 +225,7 @@ internal class UdpFecClient(
         // Preserve the feedback contract (deficit including parity). The UI
         // counts missing original data only, even when parity arrived first.
         lostShardsWindow.addAndGet(Slot.missingDataCount())
-        val Absent = (0 until Slot.dataShards).count { Slot.shards[it] == null }
-        RecordSlice(Slot, Absent, false)
+        RecordSlice(Slot, Slot.Absent, false)
     }
 
     private fun Recover(Slot: FecFrameSlot): Boolean {
@@ -275,7 +273,7 @@ internal class UdpFecClient(
         val buf = ByteArray(2048)
         val pkt = DatagramPacket(buf, buf.size)
         val slots = LinkedHashMap<Long, FecFrameSlot>(24)
-        var lastDeliveredFrame = -1
+        val Order = FecSequence()
         var lastNackCheckNs = 0L
         var lastRetryCheckNs = 0L
 
@@ -286,7 +284,7 @@ internal class UdpFecClient(
                 val nowNs = System.nanoTime()
                 lastNackCheckNs = nowNs
                 lastRetryCheckNs = nowNs
-                checkPendingNacks(slots, lastDeliveredFrame)
+                checkPendingNacks(slots, Order)
                 retransmitPendingInputs(nowNs)
                 continue
             } catch (_: Throwable) {
@@ -309,14 +307,11 @@ internal class UdpFecClient(
                     onAudioAdpcm(buf, 4, len - 12)
                 }
                 KindVideoShard -> {
-                    val delivered = ingestVideoShard(buf, len, slots, lastDeliveredFrame)
-                    if (delivered > lastDeliveredFrame) {
-                        lastDeliveredFrame = delivered
-                    } else if (delivered == -2) {
+                    if (ingestVideoShard(buf, len, slots, Order)) {
                         val nowNs = System.nanoTime()
                         if (nowNs - lastNackCheckNs >= 4_000_000L) {
                             lastNackCheckNs = nowNs
-                            checkPendingNacks(slots, lastDeliveredFrame)
+                            checkPendingNacks(slots, Order)
                         }
                     }
                 }
@@ -334,7 +329,7 @@ internal class UdpFecClient(
     ): Boolean {
         for (idx in 0 until sliceCount) {
             val sibling = slots[slotKey(frameId, idx)]
-            if (sibling == null || !sibling.completed) return false
+            if (sibling == null || !sibling.completed || sibling.sliceCount != sliceCount) return false
         }
         return true
     }
@@ -353,16 +348,9 @@ internal class UdpFecClient(
     private fun dispatchCompletedFrame(
         slots: LinkedHashMap<Long, FecFrameSlot>, frameId: Int, sliceCount: Int,
     ): Boolean {
-        if (!isFrameComplete(slots, frameId, sliceCount)) return false
-        if (sliceCount > 1) {
-            val ordered = Array(sliceCount) { idx -> slots[slotKey(frameId, idx)]!! }
-            for (idx in 0 until sliceCount) slots.remove(slotKey(frameId, idx))
-            runCatching { computePool.execute { deliverMultiSliceOnCompute(ordered) } }
-        } else {
-            val slot = slots.remove(slotKey(frameId, 0)) ?: return false
-            runCatching { computePool.execute { deliverSlotOnCompute(slot) } }
-        }
-        return true
+        // 两个调用方均在接收线程完成整帧检查并直接移交，计算线程不再访问 slots。
+        val Ordered = Array(sliceCount) { Index -> slots.remove(slotKey(frameId, Index))!! }
+        return Frames.Submit(Ordered[0].isKey, Ordered)
     }
 
     /** 按严格 frameId 连续序号顺序冲刷重排缓存中已就绪的后续帧（避免乱序或跳帧喂入解码器）。 */
@@ -370,7 +358,7 @@ internal class UdpFecClient(
         slots: LinkedHashMap<Long, FecFrameSlot>, startDelivered: Int,
     ): Int {
         var delivered = startDelivered
-        while (!awaitingKeyframe.get()) {
+        while (!Frames.AwaitingKey) {
             val nextId = delivered + 1
             val head = slots[slotKey(nextId, 0)] ?: break
             if (!isFrameComplete(slots, nextId, head.sliceCount)) break
@@ -380,13 +368,13 @@ internal class UdpFecClient(
         return delivered
     }
 
-    /** 返回新交付帧号；返回 -2 表示分片已入槽待收齐（可触发 NACK 检查）；其余返回 [lastDeliveredFrame]。 */
+    /** 返回真表示仍在等待分片，可以检查补发。帧号全部 32 位均可用。 */
     private fun ingestVideoShard(
-        buf: ByteArray, len: Int, slots: LinkedHashMap<Long, FecFrameSlot>, lastDeliveredFrame: Int,
-    ): Int {
-        if (len <= HeaderSize) return lastDeliveredFrame
+        buf: ByteArray, len: Int, slots: LinkedHashMap<Long, FecFrameSlot>, Order: FecSequence,
+    ): Boolean {
+        if (len <= HeaderSize) return false
         val shardSize = len - HeaderSize
-        if (!SipHash13.verifyVideoShardMac(sipKey0, sipKey1, buf, HeaderSize, shardSize)) return lastDeliveredFrame
+        if (!SipHash13.verifyVideoShardMac(sipKey0, sipKey1, buf, HeaderSize, shardSize)) return false
         val frameId = SipHash13.readBe32(buf, 4)
         val shardIdx = buf[8].toInt() and 0xFF
         val dataShards = buf[9].toInt() and 0xFF
@@ -397,16 +385,17 @@ internal class UdpFecClient(
         val sliceBytes = SipHash13.readBe32(buf, 12)
         val isKey = (buf[3].toInt() and 1) != 0
         val minSliceBytes = if (sliceCount == 1) 29 else 1
+        val Distance = Order.Distance(frameId)
         if (sliceCount < 1 || sliceCount > 15 || sliceIdx >= sliceCount ||
             dataShards <= 0 || shardIdx >= dataShards + parityShards ||
-            sliceBytes < minSliceBytes || frameId <= lastDeliveredFrame
+            sliceBytes !in minSliceBytes..(dataShards * shardSize) || Distance <= 0
         ) {
-            return lastDeliveredFrame
+            return false
         }
         // 等待关键帧恢复期间直接丢弃无用 P 帧，避免浪费 FEC 槽位并持续节流请求 IDR
-        if (awaitingKeyframe.get() && !isKey) {
-            triggerKeyframeRecovery()
-            return lastDeliveredFrame
+        if (Frames.AwaitingKey && !isKey) {
+            RequestRecovery()
+            return false
         }
         totalShardsWindow.incrementAndGet()
         val key = slotKey(frameId, sliceIdx)
@@ -416,61 +405,55 @@ internal class UdpFecClient(
                 val evicted = slots.remove(slots.keys.first())
                 if (evicted != null && !evicted.completed) {
                     Expire(evicted)
-                    triggerKeyframeRecovery(nowNs)
+                    Frames.Recover()
                 }
             }
-            if (awaitingKeyframe.get() && !isKey) return lastDeliveredFrame
+            if (Frames.AwaitingKey && !isKey) return false
             FecFrameSlot(
                 frameId, dataShards, parityShards, sliceBytes, shardSize,
-                isKey, nowNs, sliceIdx, sliceCount,
+                isKey, nowNs, sliceIdx, sliceCount, Buffers,
             ).also { slots[key] = it }
         }
-        if (!slot.insertShard(shardIdx, buf, HeaderSize)) return lastDeliveredFrame
-        if (slot.present < slot.dataShards) return -2
+        if (slot.dataShards != dataShards || slot.parityShards != parityShards || slot.frameBytes != sliceBytes ||
+            slot.shardSize != shardSize || slot.sliceCount != sliceCount || slot.isKey != isKey ||
+            !slot.insertShard(shardIdx, buf, HeaderSize)) return false
+        if (slot.present < slot.dataShards) return true
         slot.completed = true
-        if (!isFrameComplete(slots, frameId, sliceCount)) return -2
+        if (!isFrameComplete(slots, frameId, sliceCount)) return true
 
         if (isKey) {
-            // 完整关键帧到达：解除门控、清理更早旧帧、交付关键帧并冲刷后续连续就绪帧
-            awaitingKeyframe.set(false)
+            // 完整关键帧清理更早的旧帧，提交时新建预测链。
             val iter = slots.entries.iterator()
             while (iter.hasNext()) {
                 val entry = iter.next()
-                if (entry.value.frameId < frameId) {
+                if (entry.value.frameId - frameId < 0) {
                     if (!entry.value.completed) Expire(entry.value)
                     iter.remove()
                 }
             }
-            if (!dispatchCompletedFrame(slots, frameId, sliceCount)) return lastDeliveredFrame
-            return flushContiguousReady(slots, maxOf(lastDeliveredFrame, frameId))
-        }
-
-        if (awaitingKeyframe.get()) {
+        } else if (Frames.AwaitingKey) {
             purgeNonKeySlots(slots)
-            triggerKeyframeRecovery(nowNs)
-            return lastDeliveredFrame
-        }
-
-        if (lastDeliveredFrame >= 0 && frameId != lastDeliveredFrame + 1) {
-            // 仅当前驱帧 (lastDeliveredFrame + 1) 仍在 25ms 重排窗口内活跃拼装时暂存本帧，
-            // 一旦确认前驱缺失或超窗，立即锁门请求 IDR，绝不允许跳帧喂入 MediaCodec 造成永久花屏！
-            val expectedPrev = lastDeliveredFrame + 1
+            RequestRecovery()
+            return false
+        } else if (Distance != 1) {
+            // 仅当前驱帧仍在 25ms 重排窗口内活跃拼装时暂存本帧。
+            val expectedPrev = frameId - Distance + 1
             val prevInFlight = slots.values.any {
                 it.frameId == expectedPrev && (nowNs - it.createdNs) < 25_000_000L
             }
-            if (prevInFlight && frameId - lastDeliveredFrame <= 4) {
-                return -2
-            }
+            if (prevInFlight && Distance <= 4) return true
             purgeNonKeySlots(slots)
-            triggerKeyframeRecovery(nowNs)
-            return lastDeliveredFrame
+            Frames.Recover()
+            return false
         }
 
-        if (!dispatchCompletedFrame(slots, frameId, sliceCount)) return lastDeliveredFrame
-        return flushContiguousReady(slots, maxOf(lastDeliveredFrame, frameId))
+        if (dispatchCompletedFrame(slots, frameId, sliceCount)) {
+            Order.Last = flushContiguousReady(slots, frameId)
+        }
+        return false
     }
 
-    private fun checkPendingNacks(slots: LinkedHashMap<Long, FecFrameSlot>, lastDeliveredFrame: Int) {
+    private fun checkPendingNacks(slots: LinkedHashMap<Long, FecFrameSlot>, Order: FecSequence) {
         val nowNs = System.nanoTime()
         val nackThresholdNs = maxOf(6_000_000L, (lastRttUs.toLong() * 3L) / 2L * 1000L)
         var brokenGap = false
@@ -487,7 +470,7 @@ internal class UdpFecClient(
                 if (!slot.completed) {
                     Expire(slot)
                     brokenGap = true
-                } else if (!slot.isKey && lastDeliveredFrame >= 0 && slot.frameId > lastDeliveredFrame + 1) {
+                } else if (!slot.isKey && Order.Distance(slot.frameId) > 1) {
                     // 暂存的后续 P 帧等不到前驱，确认断链
                     brokenGap = true
                 }
@@ -517,77 +500,35 @@ internal class UdpFecClient(
         }
         if (brokenGap) {
             purgeNonKeySlots(slots)
-            triggerKeyframeRecovery(nowNs)
+            Frames.Recover()
         }
     }
 
-    private fun decryptAndDeliverCipherFrame(cipherLen: Int, isKey: Boolean) {
-        if (computeAwaitingKey && !isKey) return
-        if (cipherLen < 28) {
-            computeAwaitingKey = true
-            triggerKeyframeRecovery()
-            return
-        }
-        try {
-            frameCipher.init(Cipher.DECRYPT_MODE, keySpec, GCMParameterSpec(128, reusableCipherFrame, 0, 12))
-            val expectedPlain = cipherLen - 28
-            if (reusablePlainFrame.size < expectedPlain + 32) {
-                reusablePlainFrame = ByteArray(maxOf(expectedPlain + 32, reusablePlainFrame.size * 2))
-            }
-            val plainLen = frameCipher.doFinal(reusableCipherFrame, 12, cipherLen - 12, reusablePlainFrame, 0)
-            if (isKey) computeAwaitingKey = false
-            onPlainPacket(reusablePlainFrame, plainLen)
-        } catch (_: Throwable) {
-            computeAwaitingKey = true
-            triggerKeyframeRecovery()
-        }
-    }
-
-    private fun deliverSlotOnCompute(slot: FecFrameSlot) {
-        if (!running.get()) return
-        if (computeAwaitingKey && !slot.isKey) return
-        if (!Recover(slot)) {
-            computeAwaitingKey = true
-            triggerKeyframeRecovery()
-            return
-        }
-        if (reusableCipherFrame.size < slot.frameBytes) {
-            reusableCipherFrame = ByteArray(maxOf(slot.frameBytes, reusableCipherFrame.size * 2))
-        }
-        val written = ReedSolomonGf256.assembleDataShards(slot, reusableCipherFrame, 0)
-        decryptAndDeliverCipherFrame(written, slot.isKey)
-    }
-
-    private fun deliverMultiSliceOnCompute(ordered: Array<FecFrameSlot>) {
-        if (!running.get()) return
-        val isKey = ordered[0].isKey
-        if (computeAwaitingKey && !isKey) return
+    private fun DeliverFrame(ordered: Array<FecFrameSlot>): Boolean {
+        if (!running.get()) return false
         var totalCipherBytes = 0
         for (slice in ordered) totalCipherBytes += slice.frameBytes
-        if (totalCipherBytes < 28) {
-            computeAwaitingKey = true
-            triggerKeyframeRecovery()
-            return
-        }
+        if (totalCipherBytes < 28) return false
         if (reusableCipherFrame.size < totalCipherBytes) {
             reusableCipherFrame = ByteArray(maxOf(totalCipherBytes, reusableCipherFrame.size * 2))
         }
         var offset = 0
         for (slice in ordered) {
-            if (!Recover(slice)) {
-                computeAwaitingKey = true
-                triggerKeyframeRecovery()
-                return
-            }
+            if (!Recover(slice)) return false
             val written = ReedSolomonGf256.assembleDataShards(slice, reusableCipherFrame, offset)
-            if (written != slice.frameBytes) {
-                computeAwaitingKey = true
-                triggerKeyframeRecovery()
-                return
-            }
+            Buffers.Return(slice)
+            if (written != slice.frameBytes) return false
             offset += written
         }
-        decryptAndDeliverCipherFrame(offset, isKey)
+        frameCipher.init(Cipher.DECRYPT_MODE, keySpec, GCMParameterSpec(128, reusableCipherFrame, 0, 12))
+        val expectedPlain = offset - 28
+        if (reusablePlainFrame.size < expectedPlain + 32) {
+            reusablePlainFrame = ByteArray(maxOf(expectedPlain + 32, reusablePlainFrame.size * 2))
+        }
+        val plainLen = frameCipher.doFinal(reusableCipherFrame, 12, offset - 12, reusablePlainFrame, 0)
+        if (!running.get()) return false
+        onPlainPacket(reusablePlainFrame, plainLen)
+        return true
     }
 
     fun stop() {
@@ -599,6 +540,6 @@ internal class UdpFecClient(
         socket = null
         ioThread?.interrupt()
         feedbackThread?.interrupt()
-        computePool.shutdownNow()
+        Frames.Stop()
     }
 }

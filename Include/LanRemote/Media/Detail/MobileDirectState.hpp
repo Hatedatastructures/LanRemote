@@ -8,9 +8,11 @@
 #include <LanRemote/Core/Fec.hpp>
 #include <LanRemote/Core/Detail/WireCodec.hpp>
 #include "AeadFrame.hpp"
+#include "Sequence.hpp"
 #include "WinThreadPolicy.hpp"
 
 #include <boost/asio/awaitable.hpp>
+#include <boost/asio/buffer.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/udp.hpp>
 #include <boost/asio/strand.hpp>
@@ -119,7 +121,21 @@ namespace lr::media
         {
             std::uint32_t FrameId = 0;
             std::uint8_t SliceIdx = 0;
-            std::shared_ptr<const std::vector<std::vector<std::uint8_t>>> Shards;
+            std::size_t PacketSize = 0;
+            std::size_t Stride = 0;
+            std::size_t Count = 0;
+            std::shared_ptr<const std::uint8_t[]> Packets;
+
+            /**
+             * @brief 获取发送期间借用的单包视图。
+             * @param Index 已填满批次中的有效包序号。
+             * @return 借用至最后一份 Packets 引用释放的只读视图。
+             */
+            [[nodiscard]] auto Packet(std::size_t Index) const noexcept
+                -> boost::asio::const_buffer
+            {
+                return {Packets.get() + Index * Stride, PacketSize};
+            }
         };
 
         struct TcpAimdState
@@ -277,10 +293,9 @@ namespace lr::media
         std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)> UdpEncCtx_{
             nullptr, EVP_CIPHER_CTX_free};
         std::mutex UdpNackMutex_;
-        std::vector<UdpFrameCacheEntry> UdpNackRing_;
-        bool UdpReliableInit_ = false;
-        std::uint32_t UdpReliableHighestSeq_ = 0;
-        std::uint64_t UdpReliableMask_ = 0;
+        std::array<UdpFrameCacheEntry, detail::UdpNackHistoryFrames> UdpNackRing_{};
+        std::size_t NextNackSlot_ = 0;
+        detail::SequenceWindow UdpReliable_;
 #ifdef _WIN32
         std::optional<ScopedHighResTimer> HighResTimer_;
         std::mutex SockMutex_;

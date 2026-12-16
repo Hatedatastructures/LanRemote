@@ -20,8 +20,10 @@
 #include <wrl.h>
 #include <wrl/wrappers/corewrappers.h>
 #include <gst/app/gstappsrc.h>
-#include <gst/d3d11/gstd3d11.h>
+#include "D3d11Memory.hpp"
+#include "GstHelpers.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <condition_variable>
@@ -144,35 +146,6 @@ namespace lr::media
             }
         }
 
-        /** @brief RAII 锁定 GstD3D11Device 的即时上下文互斥锁。 */
-        struct D3d11DeviceLock
-        {
-            explicit D3d11DeviceLock(GstD3D11Device* DevicePtr) : Device(DevicePtr)
-            {
-                gst_d3d11_device_lock(Device);
-            }
-
-            ~D3d11DeviceLock()
-            {
-                gst_d3d11_device_unlock(Device);
-            }
-
-            D3d11DeviceLock(const D3d11DeviceLock&) = delete;
-            D3d11DeviceLock& operator=(const D3d11DeviceLock&) = delete;
-
-            GstD3D11Device* Device;
-        };
-
-        /** @brief GStreamer 引用计数对象释放删除器。 */
-        template <class T>
-        inline auto UnrefGstObject(T* Object)
-            -> void
-        {
-            if (Object)
-            {
-                gst_object_unref(Object);
-            }
-        }
     } // namespace detail
 
     struct WgcCapture::CaptureState
@@ -185,9 +158,29 @@ namespace lr::media
         CaptureState(const CaptureState&) = delete;
         CaptureState& operator=(const CaptureState&) = delete;
 
+        /** @brief 非阻塞申请一个池内缓冲。借用期间调用方持有 Mutex。 */
+        [[nodiscard]] auto AcquireBuffer() const noexcept -> detail::BufferPtr
+        {
+            GstBufferPoolAcquireParams Params{};
+            Params.flags = GST_BUFFER_POOL_ACQUIRE_FLAG_DONTWAIT;
+            GstBuffer* Raw = nullptr;
+            return detail::BufferPtr(gst_buffer_pool_acquire_buffer(Buffers.get(), &Raw, &Params) == GST_FLOW_OK
+                    ? Raw : nullptr);
+        }
+
+        /** @brief 记录成功采集的时刻，给 SDR 保留重放引用，将缓冲移交给 appsrc 的提交者。 */
+        [[nodiscard]] auto FinishCapture(detail::BufferPtr Output, Clock::time_point Now) -> GstBuffer*
+        {
+            GST_BUFFER_DURATION(Output.get()) = GST_SECOND / std::max(1u, Config.Fps);
+            if (!SourceHdr)
+                LastFrame.reset(gst_buffer_ref(Output.get()));
+            LastPush = Now;
+            return Output.release();
+        }
+
         /** @brief 根据当前视频布局生成 D3D11 内存 GstCaps。 */
         [[nodiscard]] auto CaptureCaps() const
-            -> std::unique_ptr<GstCaps, decltype(&gst_caps_unref)>;
+            -> detail::CapsPtr;
 
         /** @brief 重建 D3D11 缓冲池并向 appsrc / 管线下发最新 caps 与设备上下文。 */
         auto RebuildPoolAndCaps(GstElement* Pipeline = nullptr)
@@ -217,6 +210,14 @@ namespace lr::media
         /** @brief 处理 WGC FrameArrived 回调，抽取最新帧并拷贝或色调映射后推送到 appsrc。 */
         auto Receive(ABI::Windows::Graphics::Capture::IDirect3D11CaptureFramePool* Frames)
             -> void;
+
+        /** @brief 先在锁内分离旧帧池，随后在锁外撤销回调并关闭会话。 */
+        void CloseWgc();
+
+        /** @brief 以下三个操作由持有 Mutex 的回调或定时线程调用。过早的帧只持有到替换、提交或关闭。 */
+        void ClearPendingWgc();
+        [[nodiscard]] auto WgcDeadline() const noexcept -> Clock::time_point;
+        [[nodiscard]] auto TakeWgcFrameLocked() -> GstBuffer*;
 
         /** @brief 复制最近一帧缓存用于静止桌面保活或切分率重放（调用方持有 Mutex）。 */
         [[nodiscard]] auto TakeReplayFrameLocked()
@@ -248,25 +249,25 @@ namespace lr::media
         auto RunDxgiLoop(std::stop_token Stop, HMONITOR InitialMonitor)
             -> void;
 
-        /** @brief 启动静止画面保活 Pacer 线程。 */
+        /** @brief 启动待发帧与静止画面保活线程。 */
         auto StartPacer()
             -> void;
 
         /** @brief 串行化推送帧缓冲到 appsrc，确保停止时不触发悬空推帧。 */
-        auto PushBufferSerialized(GstBuffer* Buf)
+        auto PushBufferSerialized(GstBuffer* Buf, std::unique_lock<std::mutex> CaptureLock = {})
             -> void;
 
         /** @brief 停止并回收 Pacer 线程。 */
         auto StopPacer()
             -> void;
 
-        std::unique_ptr<GstAppSrc, void (*)(GstAppSrc*)> Source;
+        detail::GstObjectPtr<GstAppSrc> Source;
         VideoConfig Config;
         const bool SourceHdr;
         GstVideoInfo Layout{};
-        std::unique_ptr<GstD3D11Device, void (*)(GstD3D11Device*)> Device;
-        std::unique_ptr<GstBufferPool, void (*)(GstBufferPool*)> Buffers;
-        std::unique_ptr<GstBuffer, decltype(&gst_buffer_unref)> LastFrame{nullptr, gst_buffer_unref};
+        detail::GstObjectPtr<GstD3D11Device> Device;
+        detail::GstObjectPtr<GstBufferPool> Buffers;
+        detail::BufferPtr LastFrame;
         ID3D11DeviceContext* Context = nullptr;
         Microsoft::WRL::ComPtr<ID3D11VertexShader> Vertex;
         Microsoft::WRL::ComPtr<ID3D11PixelShader> Pixel;
@@ -293,6 +294,8 @@ namespace lr::media
         std::uint64_t SharedFenceValue = 0;
         std::size_t SharedRingIndex = 0;
         Microsoft::WRL::ComPtr<ID3D11Texture2D> StagingSrcTex;
+        Microsoft::WRL::ComPtr<ABI::Windows::Graphics::Capture::IDirect3D11CaptureFrame> PendingWgc;
+        bool CanDeferWgc = false;
         std::mutex PushMutex;
         HMONITOR CurrentMonitor = nullptr;
         RECT CurrentMonitorRect{};

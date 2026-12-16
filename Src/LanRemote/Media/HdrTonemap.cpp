@@ -59,10 +59,9 @@ float4 sdr(Vertex input) : SV_TARGET {
     } // namespace
 
     auto WgcCapture::CaptureState::CaptureCaps() const
-        -> std::unique_ptr<GstCaps, decltype(&gst_caps_unref)>
+        -> detail::CapsPtr
     {
-        std::unique_ptr<GstCaps, decltype(&gst_caps_unref)> Caps(gst_video_info_to_caps(&Layout),
-            gst_caps_unref);
+        detail::CapsPtr Caps(gst_video_info_to_caps(&Layout));
         gst_caps_set_features(Caps.get(), 0,
             gst_caps_features_new(GST_CAPS_FEATURE_MEMORY_D3D11_MEMORY, nullptr));
         return Caps;
@@ -474,33 +473,16 @@ float4 sdr(Vertex input) : SV_TARGET {
         }
 
         GstBuffer* Result = nullptr;
-        GstBufferPoolAcquireParams Params{};
-        Params.flags = GST_BUFFER_POOL_ACQUIRE_FLAG_DONTWAIT;
-        GstBuffer* Raw = nullptr;
-        if (gst_buffer_pool_acquire_buffer(Buffers.get(), &Raw, &Params) == GST_FLOW_OK)
-        {
-            std::unique_ptr<GstBuffer, decltype(&gst_buffer_unref)> Output(Raw, gst_buffer_unref);
-            auto* Memory = gst_buffer_peek_memory(Output.get(), 0);
-            GstMapInfo Map{};
-            if (gst_memory_map(Memory, &Map, static_cast<GstMapFlags>(GST_MAP_WRITE | GST_MAP_D3D11)))
-            {
+        auto Output = AcquireBuffer();
+        if (Output && detail::WriteTexture(gst_buffer_peek_memory(Output.get(), 0),
+                [&](ID3D11Texture2D* Target, UINT Index) noexcept
                 {
-                    detail::D3d11DeviceLock Lock(Device.get());
-                    auto* DstTex = reinterpret_cast<ID3D11Texture2D*>(Map.data);
-                    const UINT Sub =
-                        gst_d3d11_memory_get_subresource_index(GST_D3D11_MEMORY_CAST(Memory));
-                    Context->UpdateSubresource(DstTex, Sub, nullptr, PixelSrc, static_cast<UINT>(W * 4),
-                        0);
-                }
-                gst_memory_unmap(Memory, &Map);
-                const auto Now = Clock::now();
-                const auto Period = std::chrono::nanoseconds(1000000000 / std::max(1u, Config.Fps));
-                GST_BUFFER_DURATION(Output.get()) = static_cast<GstClockTime>(Period.count());
-                LastFrame.reset(gst_buffer_ref(Output.get()));
-                LastPush = Now;
-                Next = Now + Period;
-                Result = Output.release();
-            }
+                    Context->UpdateSubresource(Target, Index, nullptr, PixelSrc, static_cast<UINT>(W * 4), 0);
+                }))
+        {
+            const auto Now = Clock::now();
+            Next = Now + std::chrono::nanoseconds(1000000000 / std::max(1u, Config.Fps));
+            Result = FinishCapture(std::move(Output), Now);
         }
         if (Dib)
         {

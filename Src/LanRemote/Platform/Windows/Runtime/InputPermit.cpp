@@ -225,8 +225,7 @@ namespace lr::windows::runtime
 
 namespace lr::windows
 {
-    auto DesktopService::State::EnqueueInput(Input Event, std::uint64_t Generation, unsigned Display,
-        std::optional<Input> PrecedingMove)
+    auto DesktopService::State::EnqueueInput(Input Event, std::uint64_t Generation, unsigned Display)
         -> void
     {
         if (!Generation || Generation != InputGeneration.load(std::memory_order_acquire))
@@ -248,6 +247,15 @@ namespace lr::windows
             if (InputOverflow)
             {
                 return;
+            }
+            runtime::InputRoute::Delivery Route{false};
+            if (FastInputActiveGen == Generation && FastInputActiveSender)
+            {
+                Route = FastRoute.Send(*FastInputActiveSender, Event, Display);
+                if (Route.Sent)
+                {
+                    return;
+                }
             }
             const auto PushOne = [&](Input Item)
             {
@@ -272,9 +280,9 @@ namespace lr::windows
                     PendingInput.push_back({Item, Display});
                 }
             };
-            if (PrecedingMove)
+            if (Route.Before)
             {
-                PushOne(*PrecedingMove);
+                PushOne(*Route.Before);
             }
             if (!InputOverflow)
             {
@@ -365,10 +373,6 @@ namespace lr::windows
             if (Result == media::InputSendResult::Sent)
             {
                 InputBackpressureSince.reset();
-                if (Event.Kind == InputKind::CaptureCursor)
-                {
-                    Active->CaptureCursorVisible = Event.A != 0;
-                }
                 continue;
             }
             if (Result != media::InputSendResult::Backpressured)
@@ -430,6 +434,7 @@ namespace lr::windows
         InputBackpressureSince.reset();
         {
             std::scoped_lock Guard(InputMutex);
+            FastRoute = {};
             PendingInput.clear();
             InputOverflow = false;
         }

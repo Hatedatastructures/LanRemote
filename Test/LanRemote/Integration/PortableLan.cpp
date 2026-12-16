@@ -119,6 +119,8 @@ namespace
         std::cout << "Windows revoked trust and stopped the session\n";
     }
 #else
+    constexpr lr::IPv4 Loopback{0x7f000001};
+
     lr::Digest RandomDigest()
     {
         lr::Digest Data{};
@@ -135,10 +137,16 @@ namespace
         TlsContext Tls(Identity, true);
         const auto Executor = co_await asio::this_coro::executor;
         const auto Address = asio::ip::make_address_v4(Local.Str());
-        Tcp::acceptor Pairing(Executor, {Address, PairingPort}), Control(Executor, {Address, ControlPort});
+        const auto BindPort = [&](std::uint16_t Port) -> std::uint16_t
+        {
+            return Local == Loopback ? 0 : Port;
+        };
+        Tcp::acceptor Pairing(Executor, {Address, BindPort(PairingPort)});
+        Tcp::acceptor Control(Executor, {Address, BindPort(ControlPort)});
         const auto Token = DatedPairToken(RandomDigest(),
             std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()) + 90s);
-        Publish(Directory / "pair-once", PairCode{{Local, PairingPort}, Identity.Fingerprint, Token}.Str());
+        Publish(Directory / "pair-once",
+            PairCode{{Local, Pairing.local_endpoint().port()}, Identity.Fingerprint, Token}.Str());
         {
             auto Wire = std::make_shared<ControlChannel>(Executor, Tls, true);
             co_await Pairing.async_accept(Wire->Socket(), asio::use_awaitable);
@@ -147,7 +155,7 @@ namespace
             if (Message.Kind != Kind::PairNamed || ReadPairRequest(Message.Body).second != Token)
                 throw ProtocolError("invalid fixture pairing request");
             co_await Wire->Write(Kind::Pending, ToBytes(Name), 5s);
-            co_await Wire->Write(Kind::Paired, MakePaired(Name, ControlPort), 5s);
+            co_await Wire->Write(Kind::Paired, MakePaired(Name, Control.local_endpoint().port()), 5s);
             Wire->Close();
         }
         auto Wire = std::make_shared<ControlChannel>(Executor, Tls, true);
@@ -265,16 +273,28 @@ namespace
     {
         auto Id = lr::CreateIdentity("LanRemote Linux fixture");
         Publish(Directory / "controller-fingerprint", lr::Hex(Id.Fingerprint));
-        bool Saved = false;
+        std::atomic_bool Saved{false};
+        const bool StateOnly = Local == Loopback && fs::exists(Directory / "state-only");
+        std::atomic_uint StreamingChanges{0};
+        std::atomic_bool Ended{false};
         lr::viewer::Client Viewer({"LanRemote Linux fixture", std::move(Id), {},
             [&](const auto& Peers) { Saved = Peers.size() == 1; },
             [=](lr::IPv4 Address) -> std::optional<lr::IPv4>
             {
+                if (Local == Loopback) return Address == Loopback ? std::optional{Local} : std::nullopt;
                 if (!Address.IsLocalRange() || !Address.SharesPrefix(Local, Prefix) || Address == Local)
                     return {};
                 return Local;
             },
-            {}});
+            [&]
+            {
+                const auto PhaseNow = Viewer.ReadSnapshot().Phase;
+                if (PhaseNow == Phase::Streaming)
+                    ++StreamingChanges;
+                if (PhaseNow == Phase::Disconnected && StreamingChanges != 0)
+                    Ended = true;
+            },
+            !StateOnly});
         Await([&] { return fs::exists(Directory / "pair-once"); }, "host pairing window");
         const auto Code = lr::PairCode::Parse(Read(Directory / "pair-once"));
         if (!Code || Code->HubCertificate)
@@ -284,8 +304,9 @@ namespace
         try
         {
             Await([&] { return Viewer.ReadSnapshot().Peers.size() == 1; }, "Linux pairing");
-            const auto Peers = Viewer.ReadSnapshot().Peers;
-            if (!Saved || Peers.front().Fingerprint != Code->Fingerprint)
+            const auto Paired = Viewer.ReadSnapshot();
+            const auto& Peers = Paired.Peers;
+            if (!Saved || Paired.PeerRevision != 1 || Peers.front().Fingerprint != Code->Fingerprint)
                 throw std::runtime_error("Linux trust did not commit");
             Viewer.Connect(Peers.front().Fingerprint, Peers.front().Address, lr::Balanced);
             Await(
@@ -295,12 +316,29 @@ namespace
                     return State.Phase == Phase::Streaming && State.Video.Frames >= 10;
                 },
                 "Linux decoded frames");
+            if (Local == Loopback)
+            {
+                const auto First = Viewer.ReadSnapshot();
+                Await([&] { return Viewer.ReadSnapshot().Video.Frames > First.Video.Frames; },
+                    "heartbeat stats advanced");
+                Await([&] { return StreamingChanges >= (StateOnly ? 1u : 2u); }, "stream notification");
+            }
             const auto State = Viewer.ReadSnapshot();
+            if (State.PeerRevision != Paired.PeerRevision || State.Peers.size() != 1 ||
+                State.Peers.front().Fingerprint != Peers.front().Fingerprint)
+                throw std::runtime_error("unexpected trust change during streaming");
             std::cout << "Linux received " << State.Video.Frames << " frames " << State.Video.Width << 'x'
                       << State.Video.Height << " via " << State.Video.Backend << '\n';
             Viewer.SendInputEvent({lr::InputKind::Move, 24500, 43500}, State.Generation);
             Await([&] { return fs::exists(Directory / "input-seen"); }, "host input observation");
             Await([&] { return Viewer.ReadSnapshot().Phase == Phase::Disconnected; }, "revoked session");
+            if (Local == Loopback)
+            {
+                Await([&] { return Ended.load(); }, "terminal notification");
+                if (StateOnly && StreamingChanges != 1)
+                    throw std::runtime_error("redundant streaming notification");
+                std::cout << "Streaming notifications " << StreamingChanges << ", state only " << StateOnly << '\n';
+            }
             std::cout << "Linux stopped after the host revoked the session\n";
         }
         catch (const std::exception&)
@@ -321,8 +359,8 @@ int main(int Count, char** Args)
         if (Count == 4 && std::string_view(Args[1]) == "--synthetic-host")
         {
             const auto Address = lr::IPv4::Parse(Args[3]);
-            if (!Address || !Address->IsLocalRange())
-                throw std::runtime_error("fixture requires a private IP");
+            if (!Address || (!Address->IsLocalRange() && *Address != Loopback))
+                throw std::runtime_error("fixture requires a private IP or loopback");
             RunSynthetic(fs::canonical(Args[2]), *Address);
             return 0;
         }
@@ -334,7 +372,13 @@ int main(int Count, char** Args)
         const auto Local = lr::IPv4::Parse(Args[2]);
         const auto Prefix = std::stoul(Args[3]);
         const auto Index = std::stoul(Args[4]);
-        if (!Local || !Local->IsLocalRange() || Prefix == 0 || Prefix > 31 || !Index)
+        const bool Private = Local && Local->IsLocalRange();
+#ifndef _WIN32
+        const bool Synthetic = Local == Loopback;
+#else
+        constexpr bool Synthetic = false;
+#endif
+        if ((!Private && !Synthetic) || Prefix == 0 || Prefix > 31 || !Index)
             throw std::runtime_error("expected an isolated private IPv4 interface");
         Run(Directory, *Local, Prefix, Index);
         return 0;

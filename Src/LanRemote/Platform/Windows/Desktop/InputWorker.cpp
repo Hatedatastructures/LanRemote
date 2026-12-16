@@ -363,53 +363,39 @@ namespace lr::windows
     auto InputInjector::InputWorker::Enqueue(Input Event, Rect Screen)
         -> void
     {
+        std::unique_lock Lock(Mutex);
+        if (Stop)
         {
-            std::scoped_lock Lock(Mutex);
-            if (Stop)
+            return;
+        }
+        const bool Empty = Queue.empty();
+        const bool CanMerge = Event.Kind == InputKind::Move || Event.Kind == InputKind::RawRelativeMove;
+        if (!Empty && CanMerge && MergePointerMove(Queue.back().Event, Event))
+        {
+            Queue.back().Screen = Screen;
+            return;
+        }
+        if (Queue.size() >= 512)
+        {
+            // 满队时只淘汰最旧的移动，保留按下、释放等离散状态边沿。
+            const auto Motion = std::ranges::find_if(Queue, [](const QueuedInput& Item)
             {
-                return;
-            }
-            // 连续高频绝对移动与游戏相对移动自动合并，消除点击/高刷拖动与 FPS 视角旋转的排队延迟。
-            if (Event.Kind == InputKind::Move && !Queue.empty() &&
-                Queue.back().Event.Kind == InputKind::Move)
+                const auto Kind = Item.Event.Kind;
+                return Kind == InputKind::Move || Kind == InputKind::RelativeMove ||
+                       Kind == InputKind::RawRelativeMove;
+            });
+            if (Motion != Queue.end())
             {
-                Queue.back() = {Event, Screen};
-            }
-            else if (Event.Kind == InputKind::RawRelativeMove && !Queue.empty() &&
-                Queue.back().Event.Kind == InputKind::RawRelativeMove)
-            {
-                const int SumX = std::clamp(
-                    static_cast<int>(static_cast<std::int16_t>(Queue.back().Event.A)) +
-                        static_cast<int>(static_cast<std::int16_t>(Event.A)),
-                    -32767, 32767);
-                const int SumY = std::clamp(
-                    static_cast<int>(static_cast<std::int16_t>(Queue.back().Event.B)) +
-                        static_cast<int>(static_cast<std::int16_t>(Event.B)),
-                    -32767, 32767);
-                Queue.back().Event.A = static_cast<std::uint16_t>(static_cast<std::int16_t>(SumX));
-                Queue.back().Event.B = static_cast<std::uint16_t>(static_cast<std::int16_t>(SumY));
-            }
-            else
-            {
-                if (Queue.size() >= 512)
-                {
-                    // 满队保护仅淘汰最旧的可合并移动事件，绝不丢弃 Button/Key/Release 离散状态边沿。
-                    const auto MotionIt = std::find_if(Queue.begin(), Queue.end(),
-                        [](const QueuedInput& Item)
-                        {
-                            return Item.Event.Kind == InputKind::Move ||
-                                Item.Event.Kind == InputKind::RelativeMove ||
-                                Item.Event.Kind == InputKind::RawRelativeMove;
-                        });
-                    if (MotionIt != Queue.end())
-                    {
-                        Queue.erase(MotionIt);
-                    }
-                }
-                Queue.push_back({Event, Screen});
+                Queue.erase(Motion);
             }
         }
-        Wake.notify_one();
+        Queue.push_back({Event, Screen});
+        Lock.unlock();
+        // 唯一消费者在同一把锁下检查队列。非空时已有唤醒，或消费者正在处理上一条。
+        if (Empty)
+        {
+            Wake.notify_one();
+        }
     }
 
     auto InputInjector::InputWorker::Run(std::function<void()> Fn)

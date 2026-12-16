@@ -3,7 +3,7 @@ part of 'desktop_page.dart';
 extension _DesktopInputLayer on _MobileDesktopPageState {
   void _SendNativeInput(int Kind, [int A = 0, int B = 0]) {
     if (!_CanInput || !_UsingNative) return;
-    final Packet = Uint8List(5);
+    final Packet = _NativeInputPacket;
     Packet[0] = Kind & 0xFF;
     Packet[1] = (A >> 8) & 0xFF;
     Packet[2] = A & 0xFF;
@@ -18,7 +18,7 @@ extension _DesktopInputLayer on _MobileDesktopPageState {
     _SendNativeInput(12, A, B);
   }
 
-  /// 发送手写笔原血压感与倾角事件（InputKind::PenPressure=14, InputKind::Pen=13 -> Windows POINTER_PEN_INFO）。
+  /// 发送手写笔压感与倾角事件（InputKind::PenPressure=14, InputKind::Pen=13 -> Windows POINTER_PEN_INFO）。
   void _SendNativePen(int Phase, PointerEvent E, int X12, int Y12) {
     if (Phase == 1 || Phase == 2) {
       final PMax = E.pressureMax > E.pressureMin
@@ -41,73 +41,35 @@ extension _DesktopInputLayer on _MobileDesktopPageState {
     _SendNativeInput(13, A, B);
   }
 
+  void _StopTouchKeepalive() {
+    _NativeTouchKeepalive?.cancel();
+    _NativeTouchKeepalive = null;
+  }
+
   void _SyncTouchKeepalive() {
-    if (_NativeTouchSlots.isEmpty) {
-      _NativeTouchKeepalive?.cancel();
-      _NativeTouchKeepalive = null;
-      return;
-    }
+    if (!_Contacts.Touching) return _StopTouchKeepalive();
     _NativeTouchKeepalive ??= Timer.periodic(
       const Duration(milliseconds: 200),
       (_) {
-        if (!mounted ||
-            !_CanInput ||
-            !_UsingNative ||
-            _NativeTouchSlots.isEmpty) {
-          _NativeTouchKeepalive?.cancel();
-          _NativeTouchKeepalive = null;
-          return;
-        }
-        final NowMs = DateTime.now().millisecondsSinceEpoch;
-        final Stale = <int>[];
-        for (final Entry in _NativeTouchSlots.entries) {
-          if (NowMs - Entry.value.LastMs > 15000) {
-            Stale.add(Entry.key);
-          } else {
-            _SendNativeTouch(
-              2,
-              Entry.value.Slot,
-              Entry.value.X12,
-              Entry.value.Y12,
-            );
-          }
-        }
-        for (final Key in Stale) {
-          final Removed = _NativeTouchSlots.remove(Key);
-          _NativePointers.remove(Key);
-          if (Removed != null) {
-            _SendNativeTouch(4, Removed.Slot, Removed.X12, Removed.Y12);
-          }
-        }
-        if (_NativeTouchSlots.isEmpty) {
-          _NativeTouchKeepalive?.cancel();
-          _NativeTouchKeepalive = null;
-        }
+        if (!mounted || !_CanInput || !_UsingNative)
+          return _StopTouchKeepalive();
+        _Contacts.KeepAlive(_ContactClock.elapsedMilliseconds);
+        if (!_Contacts.Touching) _StopTouchKeepalive();
       },
     );
   }
 
   void _CancelAllNativeTouches() {
-    _NativeTouchKeepalive?.cancel();
-    _NativeTouchKeepalive = null;
-    if (_NativeTouchSlots.isEmpty) return;
-    final Active = Map<int, ({int Slot, int X12, int Y12, int LastMs})>.from(
-      _NativeTouchSlots,
-    );
-    _NativeTouchSlots.clear();
-    for (final Entry in Active.values) {
-      _SendNativeTouch(4, Entry.Slot, Entry.X12, Entry.Y12);
-    }
+    _StopTouchKeepalive();
+    _Contacts.CancelTouches();
   }
 
   void _ReleaseNativeInput() {
     _NativeHoldTimer?.cancel();
-    _CancelAllNativeTouches();
-    _NativePointers.clear();
-    _NativeMany = false;
+    _StopTouchKeepalive();
+    _Contacts.Clear();
     _NativeDrag = false;
     _NativeLongPress = false;
-    _NativePinching = false;
     if (_UsingNative && _CanInput) {
       _SendNativeInput(6);
       for (final Slot in _ActivePads) {
@@ -169,122 +131,74 @@ extension _DesktopInputLayer on _MobileDesktopPageState {
         final FitCover = _DocumentMode == 'cover';
         final FitPixel = _DocumentMode == 'pixel';
         final BaseScale = FitPixel
-            ? (1.0 / Dpr)
+            ? 1.0 / Dpr
             : FitCover
-            ? (ViewW / VideoW > ViewH / VideoH
-                  ? ViewW / VideoW
-                  : ViewH / VideoH)
-            : (ViewW / VideoW < ViewH / VideoH
-                  ? ViewW / VideoW
-                  : ViewH / VideoH);
+            ? math.max(ViewW / VideoW, ViewH / VideoH)
+            : math.min(ViewW / VideoW, ViewH / VideoH);
         final DrawW = VideoW * BaseScale;
         final DrawH = VideoH * BaseScale;
         final OffsetX = (ViewW - DrawW) * 0.5;
         final OffsetY = (ViewH - DrawH) * 0.5;
 
-        Offset ClampPan(Offset Candidate, double ZoomScale) {
-          final ScaledW = DrawW * ZoomScale;
-          final ScaledH = DrawH * ZoomScale;
-          final double PanX;
-          if (ScaledW <= ViewW) {
-            PanX = (ViewW - ViewW * ZoomScale) * 0.5;
-          } else {
-            final MinX = ViewW - (OffsetX + DrawW) * ZoomScale;
-            final MaxX = -OffsetX * ZoomScale;
-            PanX = Candidate.dx.clamp(MinX, MaxX);
-          }
-          final double PanY;
-          if (ScaledH <= ViewH) {
-            PanY = (ViewH - ViewH * ZoomScale) * 0.5;
-          } else {
-            final MinY = ViewH - (OffsetY + DrawH) * ZoomScale;
-            final MaxY = -OffsetY * ZoomScale;
-            PanY = Candidate.dy.clamp(MinY, MaxY);
-          }
-          return Offset(PanX, PanY);
-        }
-
-        ({int X12, int Y12}) MapTouch12(Offset LocalPos) {
-          final Tf = _NativeTransform.value;
-          final CurScale = Tf.Scale;
-          final BasePos = (LocalPos - Tf.Pan) / CurScale;
-          final U = ((BasePos.dx - OffsetX) / DrawW).clamp(0.0, 1.0);
-          final V = ((BasePos.dy - OffsetY) / DrawH).clamp(0.0, 1.0);
-          return (
-            X12: (U * 4095.0).round().clamp(0, 4095),
-            Y12: (V * 4095.0).round().clamp(0, 4095),
+        Offset ClampPan(Offset Candidate, double Scale) {
+          double Clamp(double Pos, double View, double Draw, double Origin) =>
+              Draw * Scale <= View
+              ? (View - View * Scale) * 0.5
+              : Pos.clamp(View - (Origin + Draw) * Scale, -Origin * Scale);
+          return Offset(
+            Clamp(Candidate.dx, ViewW, DrawW, OffsetX),
+            Clamp(Candidate.dy, ViewH, DrawH, OffsetY),
           );
         }
 
-        int? AllocTouchSlot(int PointerId, ({int X12, int Y12}) Pt, int NowMs) {
-          final Existing = _NativeTouchSlots[PointerId];
-          if (Existing != null) {
-            _NativeTouchSlots[PointerId] = (
-              Slot: Existing.Slot,
-              X12: Pt.X12,
-              Y12: Pt.Y12,
-              LastMs: NowMs,
-            );
-            _SyncTouchKeepalive();
-            return Existing.Slot;
-          }
-          final Used = {for (final V in _NativeTouchSlots.values) V.Slot};
-          for (var Slot = 0; Slot < 10; ++Slot) {
-            if (!Used.contains(Slot)) {
-              _NativeTouchSlots[PointerId] = (
-                Slot: Slot,
-                X12: Pt.X12,
-                Y12: Pt.Y12,
-                LastMs: NowMs,
-              );
-              _SyncTouchKeepalive();
-              return Slot;
-            }
-          }
-          return null;
+        TouchPoint MapTouch12(Offset Position) {
+          final Tf = _NativeTransform.value;
+          final Base = (Position - Tf.Pan) / Tf.Scale;
+          int Encode(double Value) => (Value.clamp(0.0, 1.0) * 4095).round();
+          return (
+            X12: Encode((Base.dx - OffsetX) / DrawW),
+            Y12: Encode((Base.dy - OffsetY) / DrawH),
+          );
         }
 
-        void UpdateCursor(Offset LocalPos, Offset? PrevPos) {
+        bool HandlePen(PointerEvent E, int Phase) {
+          if (E.kind != PointerDeviceKind.stylus &&
+              E.kind != PointerDeviceKind.invertedStylus)
+            return false;
+          final Point = MapTouch12(E.localPosition);
+          _SendNativePen(Phase, E, Point.X12, Point.Y12);
+          return true;
+        }
+
+        void UpdateTrackpadCursor(Offset Delta) {
           final Tf = _NativeTransform.value;
           final CurScale = Tf.Scale;
-          if (_Trackpad) {
-            if (PrevPos != null) {
-              final Step = (LocalPos - PrevPos).distance;
-              // 动态速度曲线：微移精准定位 (1.15x)，快速滑动顺畅跨屏 (最高 2.35x)
-              final Accel = (1.15 + (Step * 0.055)).clamp(1.15, 2.35);
-              final Gain = Accel / CurScale;
-              final Dx = (LocalPos.dx - PrevPos.dx) * Gain * 65535.0 / DrawW;
-              final Dy = (LocalPos.dy - PrevPos.dy) * Gain * 65535.0 / DrawH;
-              _NativeCursorX = (_NativeCursorX + Dx).round().clamp(0, 65535);
-              _NativeCursorY = (_NativeCursorY + Dy).round().clamp(0, 65535);
-              if (_Follow &&
-                  (DrawW * CurScale > ViewW || DrawH * CurScale > ViewH)) {
-                // Move the zoomed viewport only as the pointer reaches an edge.
-                final Cursor =
-                    Offset(
-                          OffsetX + DrawW * _NativeCursorX / 65535.0,
-                          OffsetY + DrawH * _NativeCursorY / 65535.0,
-                        ) *
-                        CurScale +
-                    Tf.Pan;
-                final Margin = math.min(24.0, math.min(ViewW, ViewH) * .1);
-                final Visible = Offset(
-                  Cursor.dx.clamp(Margin, ViewW - Margin),
-                  Cursor.dy.clamp(Margin, ViewH - Margin),
-                );
-                if (Visible != Cursor) {
-                  final Pan = ClampPan(Tf.Pan + (Visible - Cursor), CurScale);
-                  if (Pan != Tf.Pan)
-                    _NativeTransform.value = (Scale: CurScale, Pan: Pan);
-                }
-              }
+          final Gain =
+              (1.15 + Delta.distance * 0.055).clamp(1.15, 2.35) / CurScale;
+          final Dx = Delta.dx * Gain * 65535.0 / DrawW;
+          final Dy = Delta.dy * Gain * 65535.0 / DrawH;
+          _NativeCursorX = (_NativeCursorX + Dx).round().clamp(0, 65535);
+          _NativeCursorY = (_NativeCursorY + Dy).round().clamp(0, 65535);
+          if (_Follow &&
+              (DrawW * CurScale > ViewW || DrawH * CurScale > ViewH)) {
+            // Move the zoomed viewport only as the pointer reaches an edge.
+            final Cursor =
+                Offset(
+                      OffsetX + DrawW * _NativeCursorX / 65535.0,
+                      OffsetY + DrawH * _NativeCursorY / 65535.0,
+                    ) *
+                    CurScale +
+                Tf.Pan;
+            final Margin = math.min(24.0, math.min(ViewW, ViewH) * .1);
+            final Visible = Offset(
+              Cursor.dx.clamp(Margin, ViewW - Margin),
+              Cursor.dy.clamp(Margin, ViewH - Margin),
+            );
+            if (Visible != Cursor) {
+              final Pan = ClampPan(Tf.Pan + (Visible - Cursor), CurScale);
+              if (Pan != Tf.Pan)
+                _NativeTransform.value = (Scale: CurScale, Pan: Pan);
             }
-          } else {
-            final BasePos = (LocalPos - Tf.Pan) / CurScale;
-            final U = ((BasePos.dx - OffsetX) / DrawW).clamp(0.0, 1.0);
-            final V = ((BasePos.dy - OffsetY) / DrawH).clamp(0.0, 1.0);
-            _NativeCursorX = (U * 65535.0).round().clamp(0, 65535);
-            _NativeCursorY = (V * 65535.0).round().clamp(0, 65535);
           }
           _SendNativeInput(1, _NativeCursorX, _NativeCursorY);
         }
@@ -294,139 +208,73 @@ extension _DesktopInputLayer on _MobileDesktopPageState {
           children: [
             Listener(
               behavior: HitTestBehavior.opaque,
-              onPointerHover: (E) {
-                if (E.kind == PointerDeviceKind.stylus ||
-                    E.kind == PointerDeviceKind.invertedStylus) {
-                  final Pt = MapTouch12(E.localPosition);
-                  _SendNativePen(4, E, Pt.X12, Pt.Y12);
-                }
-              },
+              onPointerHover: (E) => HandlePen(E, 4),
               onPointerDown: (E) {
-                if (E.kind == PointerDeviceKind.stylus ||
-                    E.kind == PointerDeviceKind.invertedStylus) {
-                  final Pt = MapTouch12(E.localPosition);
-                  _SendNativePen(1, E, Pt.X12, Pt.Y12);
-                  return;
-                }
-                final NowMs = DateTime.now().millisecondsSinceEpoch;
-                // 清理被系统边缘手势/误触吞掉抬起事件的僵尸指针，防止双指状态永久锁死
-                final StalePointers = _NativePointers.entries
-                    .where((Item) => NowMs - Item.value.LastMs > 8000)
-                    .map((Item) => Item.key)
-                    .toList();
-                for (final StaleId in StalePointers) {
-                  _NativePointers.remove(StaleId);
-                  final StaleTouch = _NativeTouchSlots.remove(StaleId);
-                  if (StaleTouch != null) {
-                    _SendNativeTouch(
-                      4,
-                      StaleTouch.Slot,
-                      StaleTouch.X12,
-                      StaleTouch.Y12,
-                    );
-                  }
-                }
-                if (_NativePointers.isEmpty) {
-                  _NativeMany = false;
-                  _NativePinching = false;
-                  _NativeLongPress = false;
-                  _SyncTouchKeepalive();
-                }
-
-                final TouchMode = !_Trackpad;
-                _NativePointers[E.pointer] = (
-                  Pos: E.localPosition,
-                  Start: E.localPosition,
-                  Moved: false,
-                  Scroll: 0.0,
-                  LastMs: NowMs,
+                if (HandlePen(E, 1)) return;
+                final Entry = _Contacts.Down(
+                  E.pointer,
+                  E.localPosition,
+                  _ContactClock.elapsedMilliseconds,
                 );
-                if (_NativePointers.length > 1) {
-                  _NativeMany = true;
-                  _NativePinching = false;
-                  _NativeHoldTimer?.cancel();
-                  final List = _NativePointers.values.toList(growable: false);
-                  final A = List[0].Pos;
-                  final B = List[1].Pos;
-                  final Span = (A - B).distance;
-                  _NativeFirstSpan = Span < 1.0 ? 1.0 : Span;
-                  _NativeLastSpan = _NativeFirstSpan;
-                  _NativeLastCenter = (A + B) * 0.5;
-                  if (TouchMode) {
-                    if (_NativeTransform.value.Scale > 1.03 || FitPixel) {
-                      _CancelAllNativeTouches();
-                    } else {
-                      final Pt = MapTouch12(E.localPosition);
-                      final Slot = AllocTouchSlot(E.pointer, Pt, NowMs);
-                      if (Slot != null) {
-                        _SendNativeTouch(1, Slot, Pt.X12, Pt.Y12);
-                      }
-                    }
-                  } else if (_NativeDrag) {
-                    _SendNativeInput(2, 1, 0);
-                    _NativeDrag = false;
+                _NativeHoldTimer?.cancel();
+                if (_NativeDrag) {
+                  _SendNativeInput(2, 1, 0);
+                  _NativeDrag = false;
+                }
+                if (_Contacts.HasPair) {
+                  final Pair = _Contacts.Pair;
+                  _NativeLastSpan = _NativeFirstSpan = math.max(1.0, Pair.Span);
+                  _NativeLastCenter = Pair.Center;
+                  if (!_Trackpad &&
+                      (_NativeTransform.value.Scale > 1.03 || FitPixel)) {
+                    _CancelAllNativeTouches();
+                    return;
                   }
                 } else {
-                  if (TouchMode) {
-                    // Windows 原生多点触控：直接下发 Touch Down，滚动/点击/长按右键由 Windows 原生手势引擎无缝处理
-                    final Pt = MapTouch12(E.localPosition);
-                    final Slot = AllocTouchSlot(E.pointer, Pt, NowMs);
-                    if (Slot != null) {
-                      _SendNativeTouch(1, Slot, Pt.X12, Pt.Y12);
-                    }
-                  } else {
-                    // 触控板模式落手不强制把 PC 光标拉回中心，仅启动长按计时器
-                    _NativeHoldTimer?.cancel();
-                    _NativeHoldTimer = Timer(
-                      const Duration(milliseconds: 420),
-                      () {
-                        _NativeLongPress = true;
-                        if (_Ready) unawaited(HapticCue.Grab());
-                      },
-                    );
-                  }
+                  _NativeLongPress = false;
+                }
+                if (!_Trackpad) {
+                  _Contacts.Touch(
+                    Entry,
+                    MapTouch12(E.localPosition),
+                    Begin: true,
+                  );
+                  _SyncTouchKeepalive();
+                } else if (!_Contacts.HasPair) {
+                  _NativeHoldTimer = Timer(
+                    const Duration(milliseconds: 420),
+                    () {
+                      _NativeLongPress = true;
+                      if (_Ready) unawaited(HapticCue.Grab());
+                    },
+                  );
                 }
               },
               onPointerMove: (E) {
-                if (E.kind == PointerDeviceKind.stylus ||
-                    E.kind == PointerDeviceKind.invertedStylus) {
-                  final Pt = MapTouch12(E.localPosition);
-                  _SendNativePen(2, E, Pt.X12, Pt.Y12);
-                  return;
-                }
-                final Entry = _NativePointers[E.pointer];
+                if (HandlePen(E, 2)) return;
+                final Entry = _Contacts[E.pointer];
                 if (Entry == null) return;
-                final NowMs = DateTime.now().millisecondsSinceEpoch;
-                final TouchMode = !_Trackpad;
-                final Dist = (E.localPosition - Entry.Start).distance;
-                final Moved = Entry.Moved || Dist > 2.5;
-                if (_NativeMany && Moved) _NativeMultiMoved = true;
-                var Scroll = Entry.Scroll;
-                final PrevPos = Entry.Pos;
-                _NativePointers[E.pointer] = (
-                  Pos: E.localPosition,
-                  Start: Entry.Start,
-                  Moved: Moved,
-                  Scroll: Scroll,
-                  LastMs: NowMs,
+                final PrevPos = _Contacts.Move(
+                  Entry,
+                  E.localPosition,
+                  _ContactClock.elapsedMilliseconds,
                 );
-                if (_NativeMany && _NativePointers.length >= 2) {
-                  final List = _NativePointers.values.toList(growable: false);
-                  final A = List[0].Pos;
-                  final B = List[1].Pos;
-                  final Span = (A - B).distance.clamp(1.0, 10000.0);
-                  final Center = (A + B) * 0.5;
+                final TouchMode = !_Trackpad;
+                if (_Contacts.HasPair) {
+                  final Pair = _Contacts.Pair;
+                  final Span = Pair.Span.clamp(1.0, 10000.0);
+                  final Center = Pair.Center;
                   final PinchThreshold = _NativeTransform.value.Scale > 1.02
                       ? 0.06
                       : 0.13;
-                  if (!_NativePinching &&
+                  if (!_Contacts.Pinching &&
                       ((Span / _NativeFirstSpan) - 1.0).abs() >
                           PinchThreshold) {
-                    _NativePinching = true;
+                    _Contacts.Pinching = true;
                     if (TouchMode) _CancelAllNativeTouches();
                   }
                   final Tf = _NativeTransform.value;
-                  if (_NativePinching) {
+                  if (_Contacts.Pinching) {
                     final Factor = Span / _NativeLastSpan;
                     final NextScale = (Tf.Scale * Factor).clamp(1.0, 4.0);
                     final BaseFocal = (_NativeLastCenter - Tf.Pan) / Tf.Scale;
@@ -441,104 +289,70 @@ extension _DesktopInputLayer on _MobileDesktopPageState {
                       Pan: ClampPan(Tf.Pan + Delta, Tf.Scale),
                     );
                   } else if (TouchMode) {
-                    // 未进入画面捏合缩放时，直接透传双指原生 Windows 触控
-                    final TouchInfo = _NativeTouchSlots[E.pointer];
-                    if (TouchInfo != null) {
-                      final Pt = MapTouch12(E.localPosition);
-                      _NativeTouchSlots[E.pointer] = (
-                        Slot: TouchInfo.Slot,
-                        X12: Pt.X12,
-                        Y12: Pt.Y12,
-                        LastMs: NowMs,
-                      );
-                      _SendNativeTouch(2, TouchInfo.Slot, Pt.X12, Pt.Y12);
-                    }
+                    _Contacts.Touch(Entry, MapTouch12(E.localPosition));
                   } else {
                     final Dy = E.localPosition.dy - PrevPos.dy;
                     final Dx = E.localPosition.dx - PrevPos.dx;
                     if (Dy.abs() >= Dx.abs() * 0.5) {
-                      Scroll += Dy;
-                      final Steps = (Scroll / 6.0).truncate();
+                      Entry.Scroll += Dy;
+                      final Steps = (Entry.Scroll / 6.0).truncate();
                       if (Steps != 0) {
                         _SendNativeInput(3, (Steps * 60) & 0xFFFF, 0);
-                        Scroll -= Steps * 6.0;
+                        Entry.Scroll -= Steps * 6.0;
                       }
-                      _NativePointers[E.pointer] = (
-                        Pos: E.localPosition,
-                        Start: Entry.Start,
-                        Moved: Moved,
-                        Scroll: Scroll,
-                        LastMs: NowMs,
-                      );
                     }
                   }
                   _NativeLastSpan = Span;
                   _NativeLastCenter = Center;
                 } else if (TouchMode) {
-                  final TouchInfo = _NativeTouchSlots[E.pointer];
-                  if (TouchInfo != null) {
-                    final Pt = MapTouch12(E.localPosition);
-                    _NativeTouchSlots[E.pointer] = (
-                      Slot: TouchInfo.Slot,
-                      X12: Pt.X12,
-                      Y12: Pt.Y12,
-                      LastMs: NowMs,
-                    );
-                    _SendNativeTouch(2, TouchInfo.Slot, Pt.X12, Pt.Y12);
-                  }
-                } else if (!_NativeMany && Moved) {
+                  _Contacts.Touch(Entry, MapTouch12(E.localPosition));
+                } else if (!_Contacts.Many && Entry.Moved) {
                   _NativeHoldTimer?.cancel();
                   if (!_NativeDrag && _NativeLongPress) {
                     _SendNativeInput(2, 1, 1);
                     _NativeDrag = true;
                     if (_Ready) unawaited(HapticCue.Grab());
                   }
-                  UpdateCursor(E.localPosition, PrevPos);
+                  UpdateTrackpadCursor(E.localPosition - PrevPos);
                 }
               },
               onPointerUp: (E) {
-                if (E.kind == PointerDeviceKind.stylus ||
-                    E.kind == PointerDeviceKind.invertedStylus) {
-                  final Pt = MapTouch12(E.localPosition);
-                  _SendNativePen(3, E, Pt.X12, Pt.Y12);
-                  return;
-                }
-                final Entry = _NativePointers.remove(E.pointer);
-                final TouchInfo = _NativeTouchSlots.remove(E.pointer);
-                if (Entry == null && TouchInfo == null) return;
+                if (HandlePen(E, 3)) return;
+                final Entry = _Contacts.Up(E.pointer);
+                if (Entry == null) return;
                 _NativeHoldTimer?.cancel();
-                if (TouchInfo != null) {
+                final Slot = Entry.Slot;
+                if (Slot != null) {
                   final Pt = MapTouch12(E.localPosition);
-                  _SendNativeTouch(3, TouchInfo.Slot, Pt.X12, Pt.Y12);
+                  _SendNativeTouch(3, Slot, Pt.X12, Pt.Y12);
                   _SyncTouchKeepalive();
-                } else if (Entry != null && _Trackpad) {
+                } else if (_Trackpad) {
                   if (_NativeDrag) {
                     _SendNativeInput(2, 1, 0);
                     _NativeDrag = false;
-                  } else if (!_NativeMany && !Entry.Moved) {
+                  } else if (!_Contacts.Many && !Entry.Moved) {
                     final Btn = _NativeLongPress ? 2 : 1;
                     _SendNativeInput(2, Btn, 1);
                     _SendNativeInput(2, Btn, 0);
-                  } else if (_NativeMany &&
-                      !_NativePinching &&
-                      !_NativeMultiMoved &&
-                      _NativePointers.isEmpty &&
+                  } else if (_Contacts.Many &&
+                      !_Contacts.Pinching &&
+                      !_Contacts.MultiMoved &&
+                      _Contacts.IsEmpty &&
                       !Entry.Moved) {
                     // 双指轻点触发右键（任一手指移动过则视为滚动/缩放，绝不误触右键）
                     _SendNativeInput(2, 2, 1);
                     _SendNativeInput(2, 2, 0);
                   }
                 }
-                if (_NativePointers.isEmpty) {
-                  if (_NativePinching && _NativeTransform.value.Scale <= 1.04) {
+                if (_Contacts.IsEmpty) {
+                  if (_Contacts.Pinching &&
+                      _NativeTransform.value.Scale <= 1.04) {
                     _NativeTransform.value = (Scale: 1.0, Pan: Offset.zero);
                     HapticCue.Detent();
                   }
-                  _CancelAllNativeTouches();
-                  _NativeMany = false;
-                  _NativeMultiMoved = false;
+                  _StopTouchKeepalive();
+                  _Contacts.Clear();
                   _NativeLongPress = false;
-                  _NativePinching = false;
                 }
               },
               onPointerCancel: (_) => _ReleaseNativeInput(),

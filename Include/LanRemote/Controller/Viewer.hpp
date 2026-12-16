@@ -25,6 +25,8 @@ namespace lr::viewer
         std::function<std::optional<IPv4>(IPv4)> LocalAddress;
         // Called on the service thread after publication. Queue GTK work on its main loop.
         std::function<void()> Changed;
+        /** @brief 关闭时纯视频统计更新不触发 Changed。ReadSnapshot 仍能读到最新统计。 */
+        bool NotifyVideoStats = true;
     };
 
     struct Snapshot
@@ -37,6 +39,8 @@ namespace lr::viewer
         std::uint64_t Generation = 0;
         std::string Peer;
         media::Stats Video;
+        /** @brief 同一 Client 的配对列表版本。只有配对记录更新或撤销才推进，画面统计不推进。 */
+        std::uint64_t PeerRevision = 0;
     };
 
     class Client

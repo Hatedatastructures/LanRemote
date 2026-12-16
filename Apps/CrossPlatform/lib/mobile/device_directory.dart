@@ -40,15 +40,14 @@ class DeviceLabels {
     MacAddress: MacAddress,
     LastSeen: DateTime.now().millisecondsSinceEpoch,
   );
-  bool Matches(String Query, PairedDevice Peer, [String Status = '']) => [
-    Peer.Name,
-    Peer.Address,
-    Project,
-    Location,
-    Owner,
-    MacAddress,
-    Status,
-  ].any((V) => V.toLowerCase().contains(Query.trim().toLowerCase()));
+  bool _Matches(String Query, PairedDevice Peer, String Status) =>
+      Peer.Name.toLowerCase().contains(Query) ||
+      Peer.Address.toLowerCase().contains(Query) ||
+      Project.toLowerCase().contains(Query) ||
+      Location.toLowerCase().contains(Query) ||
+      Owner.toLowerCase().contains(Query) ||
+      MacAddress.toLowerCase().contains(Query) ||
+      Status.toLowerCase().contains(Query);
 }
 
 /// 受控主机真实硬件与系统规格（通过 WireKind.HostInfoReq 拉取并持久化缓存）。
@@ -113,7 +112,9 @@ class HostHardwareInfo {
 
 class DeviceDirectory {
   final Store = MobileStore();
-  final _Requests = <String, Object>{};
+  final _Requests = <(int, String), VoidCallback>{};
+  final _Queued = <String, Future<void>>{};
+  Future<void>? _Loading;
   bool _Disposed = false;
 
   String DisplayStatus(String Id) => switch (Status[Id]) {
@@ -121,6 +122,24 @@ class DeviceDirectory {
     '未确认能力，请核对接收端版本' => '能力未确认',
     final Value => Value,
   };
+
+  /// 只读取一次状态，组内保留设备的原顺序。空查询无需读取标签。
+  Map<String, List<PairedDevice>> Groups(
+    List<PairedDevice> Devices,
+    String Query, {
+    required bool Grouped,
+  }) {
+    final Search = Query.trim().toLowerCase();
+    final Result = <String, List<PairedDevice>>{};
+    for (final Peer in Devices) {
+      final State = DisplayStatus(Peer.Fingerprint);
+      if (Search.isNotEmpty && !For(Peer)._Matches(Search, Peer, State))
+        continue;
+      final Key = Grouped && State != '在线' ? '其他' : State;
+      (Result[Key] ??= []).add(Peer);
+    }
+    return Result;
+  }
 
   Map<String, DeviceLabels> Labels = {};
   final Status = <String, String>{};
@@ -130,8 +149,39 @@ class DeviceDirectory {
   final Thumbnails = <String, Uint8List>{};
   final HostSpecs = <String, HostHardwareInfo>{};
 
-  Future<void> Load() async {
-    final Value = await Store.Read('directory');
+  bool NeedsThumbnail(String Id) =>
+      !_Disposed &&
+      !Thumbnails.containsKey(Id) &&
+      !_Requests.containsKey((WireKind.PreviewSnapshotReq, Id));
+  bool NeedsSpecs(String Id) =>
+      !_Disposed &&
+      !HostSpecs.containsKey(Id) &&
+      !_Requests.containsKey((WireKind.HostInfoReq, Id));
+
+  Future<void> Load() => _Loading ??= _Load().whenComplete(() {
+    _Loading = null;
+  });
+
+  Future<void> _Load() async {
+    await Future.wait([
+      _LoadLabels(),
+      _LoadCache(
+        'wallpapers_v2',
+        Thumbnails,
+        (Value) =>
+            Value is String && Value.isNotEmpty ? base64Decode(Value) : null,
+      ),
+      _LoadCache('host_specs', HostSpecs, (Value) {
+        if (Value is! Map<String, dynamic>) return null;
+        final Info = HostHardwareInfo.FromJson(Value);
+        return Info.HasAny ? Info : null;
+      }),
+    ]);
+  }
+
+  Future<void> _LoadLabels() async {
+    final Value = await Store.ReadAfterWrites('directory');
+    if (_Disposed) return;
     final Data = Value == null
         ? <String, dynamic>{}
         : jsonDecode(Value) as Map<String, dynamic>;
@@ -139,46 +189,92 @@ class DeviceDirectory {
       (Key, V) =>
           MapEntry(Key, DeviceLabels.FromJson(V as Map<String, dynamic>)),
     );
+  }
+
+  Future<void> _LoadCache<T>(
+    String Key,
+    Map<String, T> Target,
+    T? Function(Object?) Decode,
+  ) async {
     try {
-      final RawThumbs = await Store.Read('wallpapers_v2');
-      if (RawThumbs != null && RawThumbs.isNotEmpty) {
-        final MapData = jsonDecode(RawThumbs) as Map<String, dynamic>;
-        for (final Entry in MapData.entries) {
-          if (Entry.value is String && (Entry.value as String).isNotEmpty) {
-            Thumbnails[Entry.key] = base64Decode(Entry.value as String);
-          }
-        }
-      }
-    } catch (_) {}
-    try {
-      final RawSpecs = await Store.Read('host_specs');
-      if (RawSpecs != null && RawSpecs.isNotEmpty) {
-        final MapData = jsonDecode(RawSpecs) as Map<String, dynamic>;
-        for (final Entry in MapData.entries) {
-          if (Entry.value is Map<String, dynamic>) {
-            final Parsed = HostHardwareInfo.FromJson(
-              Entry.value as Map<String, dynamic>,
-            );
-            if (Parsed.HasAny) HostSpecs[Entry.key] = Parsed;
-          }
+      final Raw = await Store.ReadAfterWrites(Key);
+      if (_Disposed || Raw == null || Raw.isEmpty) return;
+      final Data = jsonDecode(Raw) as Map<String, dynamic>;
+      for (final Entry in Data.entries) {
+        try {
+          final Item = Decode(Entry.value);
+          if (Item != null) Target[Entry.key] = Item;
+        } catch (_) {
+          // 一个设备的缓存损坏不影响其余项。
         }
       }
     } catch (_) {}
   }
 
-  /// 向受控主机拉取真实 CPU / GPU / RAM / 系统版本 / 主板 / 网卡 / 显示器规格并缓存。
+  // 写入开始前的变化共用同一份快照。写入过程中再次变化时，只排一次后续写入。
+  Future<void> _SaveCache(String Key, Object Function() Snapshot) =>
+      _Queued.putIfAbsent(
+        Key,
+        () => Store.WriteCurrent(Key, () {
+          _Queued.remove(Key);
+          return jsonEncode(Snapshot());
+        }).catchError((Object _) {}),
+      );
+
+  /// 同一设备的同类读取只保留最新一次。关闭已经建立的旧连接，迟到的连接不能发包。
+  Future<T> _Query<T>(
+    PairedDevice Peer,
+    DeviceIdentity Identity,
+    int Kind,
+    List<int> Body,
+    T Fallback,
+    T Function(LanFrame) Publish, {
+    void Function(Object)? Failed,
+  }) async {
+    if (_Disposed) return Fallback;
+    final Key = (Kind, Peer.Fingerprint);
+    LanLink? Opened;
+    void Cancel() {
+      final Link = Opened;
+      Opened = null;
+      Link?.Close();
+    }
+
+    _Requests[Key]?.call();
+    _Requests[Key] = Cancel;
+    bool Current() => identical(_Requests[Key], Cancel);
+    try {
+      final Link = await Peer.Open(Identity);
+      Opened = Link;
+      if (!Current()) return Fallback;
+      await Link.Send(Kind, Body);
+      if (!Current()) return Fallback;
+      final Reply = await Link.Read(
+        Kind == WireKind.ToolCapabilities
+            ? LanLink.SetupWait
+            : const Duration(seconds: 4),
+      );
+      return Current() ? Publish(Reply) : Fallback;
+    } catch (Error) {
+      if (Current()) Failed?.call(Error);
+      return Fallback;
+    } finally {
+      if (Current()) _Requests.remove(Key);
+      Cancel();
+    }
+  }
+
+  /// 查询当前设备的硬件规格。相同结果只更新缓存时间。
   Future<HostHardwareInfo?> FetchHostSpecs(
     PairedDevice Peer,
     DeviceIdentity Identity,
-  ) async {
-    final Key = "specs:${Peer.Fingerprint}";
-    final Request = _Requests[Key] = Object();
-    bool Current() => !_Disposed && identical(_Requests[Key], Request);
-    LanLink? Link;
-    try {
-      Link = await Peer.Open(Identity);
-      await Link.Send(WireKind.HostInfoReq);
-      final Reply = await Link.Read(const Duration(seconds: 4));
+  ) => _Query<HostHardwareInfo?>(
+    Peer,
+    Identity,
+    WireKind.HostInfoReq,
+    const [],
+    null,
+    (Reply) {
       if (Reply.Kind != WireKind.HostInfoReply || Reply.Body.isEmpty) {
         return null;
       }
@@ -189,7 +285,6 @@ class DeviceDirectory {
         'updatedAt': DateTime.now().millisecondsSinceEpoch,
       });
       if (!Info.HasAny) return null;
-      if (!Current()) return null;
       final Prev = HostSpecs[Peer.Fingerprint];
       final Same =
           Prev != null &&
@@ -205,67 +300,45 @@ class DeviceDirectory {
       HostSpecs[Peer.Fingerprint] = Info;
       unawaited(SaveHostSpecs());
       return Same ? null : Info;
-    } catch (_) {
-      return null;
-    } finally {
-      Link?.Close();
-    }
-  }
+    },
+  );
 
-  Future<void> SaveHostSpecs() async {
-    try {
-      final Encoded = <String, Map<String, Object>>{
-        for (final Entry in HostSpecs.entries) Entry.key: Entry.value.ToJson(),
-      };
-      await Store.Write('host_specs', jsonEncode(Encoded));
-    } catch (_) {}
-  }
+  Future<void> SaveHostSpecs() => _SaveCache(
+    'host_specs',
+    () => HostSpecs.map((Key, Value) => MapEntry(Key, Value.ToJson())),
+  );
 
-  /// 轻量拉取受控主机真实桌面壁纸（WireKind.PreviewSnapshotReq + [1]，非窗口截图），
-  /// 并缓存到本地供「可控设备」与「设备详情」卡片展示电脑壁纸。
+  /// 参数 1 只读桌面壁纸。缓存持有独立字节，后续通知按这份数组的身份比较。
   Future<Uint8List?> FetchThumbnail(
     PairedDevice Peer,
     DeviceIdentity Identity,
-  ) async {
-    final Key = "image:${Peer.Fingerprint}";
-    final Request = _Requests[Key] = Object();
-    bool Current() => !_Disposed && identical(_Requests[Key], Request);
-    LanLink? Link;
-    try {
-      Link = await Peer.Open(Identity);
-      await Link.Send(WireKind.PreviewSnapshotReq, const [1]);
-      final Reply = await Link.Read(const Duration(seconds: 4));
+  ) => _Query<Uint8List?>(
+    Peer,
+    Identity,
+    WireKind.PreviewSnapshotReq,
+    const [1],
+    null,
+    (Reply) {
       if (Reply.Kind != WireKind.PreviewSnapshotData ||
           Reply.Body.length <= 12) {
         return null;
       }
-      final Jpeg = Uint8List.fromList(Reply.Body.sublist(12));
-      if (Jpeg.isEmpty || Jpeg.length > 350 * 1024) return null;
-      if (!Current()) return null;
+      if (Reply.Body.length - 12 > 350 * 1024) return null;
+      final Bytes = Uint8List.sublistView(Reply.Body, 12);
       final Prev = Thumbnails[Peer.Fingerprint];
-      if (Prev != null && listEquals(Prev, Jpeg)) {
-        return null;
-      }
+      if (Prev != null && listEquals(Prev, Bytes)) return null;
+      final Jpeg = Uint8List.fromList(Bytes);
       Thumbnails[Peer.Fingerprint] = Jpeg;
       StatusRevision.value++;
       unawaited(SaveThumbnails());
       return Jpeg;
-    } catch (_) {
-      return null;
-    } finally {
-      Link?.Close();
-    }
-  }
+    },
+  );
 
-  Future<void> SaveThumbnails() async {
-    try {
-      final Encoded = <String, String>{
-        for (final Entry in Thumbnails.entries)
-          Entry.key: base64Encode(Entry.value),
-      };
-      await Store.Write('wallpapers_v2', jsonEncode(Encoded));
-    } catch (_) {}
-  }
+  Future<void> SaveThumbnails() => _SaveCache(
+    'wallpapers_v2',
+    () => Thumbnails.map((Key, Value) => MapEntry(Key, base64Encode(Value))),
+  );
 
   DeviceLabels For(PairedDevice Peer) =>
       Labels[Peer.Fingerprint] ?? const DeviceLabels();
@@ -278,21 +351,35 @@ class DeviceDirectory {
   }
 
   Future<void> RemoveDevice(String Fingerprint) async {
-    _Requests.removeWhere((Key, _) => Key.endsWith(':$Fingerprint'));
+    final Loading = _Loading;
+    if (Loading != null) await Loading;
+    for (final Kind in [
+      WireKind.HostInfoReq,
+      WireKind.PreviewSnapshotReq,
+      WireKind.ToolCapabilities,
+    ]) {
+      _Requests.remove((Kind, Fingerprint))?.call();
+    }
     Labels.remove(Fingerprint);
     Status.remove(Fingerprint);
     Capabilities.remove(Fingerprint);
     ExtendedCapabilities.remove(Fingerprint);
     final HadThumb = Thumbnails.remove(Fingerprint) != null;
     final HadSpecs = HostSpecs.remove(Fingerprint) != null;
-    StatusRevision.value++;
-    await Save(Labels);
-    if (HadThumb) await SaveThumbnails();
-    if (HadSpecs) await SaveHostSpecs();
+    if (!_Disposed) StatusRevision.value++;
+    await Future.wait([
+      Save(Labels),
+      if (HadThumb) SaveThumbnails(),
+      if (HadSpecs) SaveHostSpecs(),
+    ]);
   }
 
   void Dispose() {
     _Disposed = true;
+    for (final Cancel in _Requests.values) {
+      Cancel();
+    }
+    _Requests.clear();
     StatusRevision.dispose();
   }
 
@@ -301,9 +388,11 @@ class DeviceDirectory {
     return S != null && S != '在线' && S != '离线';
   }
 
-  bool SetOnline(String Fingerprint, bool Online) {
+  bool SetOnline(String Fingerprint, bool Online) =>
+      _SetStatus(Fingerprint, Online ? '在线' : '离线');
+
+  bool _SetStatus(String Fingerprint, String Next) {
     if (_Disposed) return false;
-    final Next = Online ? '在线' : '离线';
     if (Status[Fingerprint] == Next) return false;
     Status[Fingerprint] = Next;
     StatusRevision.value++;
@@ -333,60 +422,110 @@ class DeviceDirectory {
     }
   }
 
-  Future<bool> Probe(PairedDevice Peer, DeviceIdentity Identity) async {
-    if (Peer.Port == 45865) return false;
+  Future<void>? _Refresh;
+  bool get Refreshing => _Refresh != null;
+
+  /// 最多三台设备同时刷新。调用方只整表替换设备，保留的对象在一轮中只读取一次。
+  Future<void> Refresh(
+    List<PairedDevice> Function() Devices,
+    DeviceIdentity Identity,
+    PairedDevice Function(PairedDevice) Prepare,
+    VoidCallback Changed,
+  ) => _Refresh ??= _RefreshDevices(Devices, Identity, Prepare, Changed)
+      .whenComplete(() {
+        _Refresh = null;
+      });
+
+  Future<void> _RefreshDevices(
+    List<PairedDevice> Function() Devices,
+    DeviceIdentity Identity,
+    PairedDevice Function(PairedDevice) Prepare,
+    VoidCallback Changed,
+  ) async {
+    if (_Disposed) return;
+    var Snapshot = Devices();
+    var Next = 0;
+    final Started = Set<PairedDevice>.identity();
+    final Seen = Set<PairedDevice>.identity();
+
+    Future<void> Worker() async {
+      while (!_Disposed) {
+        final List = Devices();
+        if (!identical(Snapshot, List)) {
+          Snapshot = List;
+          Next = 0;
+        }
+        if (Next >= List.length) return;
+        final Peer = List[Next++];
+        if (!Started.add(Peer)) continue;
+        final Armed = Prepare(Peer);
+        final Id = Peer.Fingerprint;
+        final Before = Status[Id];
+        final Online = await Probe(Armed, Identity);
+        if (_Disposed ||
+            (!identical(List, Devices()) && !Devices().contains(Peer)))
+          continue;
+        if (Before != Status[Id]) Changed();
+        if (Online) {
+          Seen.add(Peer);
+          final Results = await Future.wait<Object?>([
+            FetchThumbnail(Armed, Identity),
+            FetchHostSpecs(Armed, Identity),
+          ]);
+          if (!_Disposed && Results.any((Item) => Item != null)) Changed();
+        }
+      }
+    }
+
+    await Future.wait([for (var I = 0; I < 3; I++) Worker()]);
+    if (!_Disposed && Seen.isNotEmpty) {
+      await Save({
+        ...Labels,
+        for (final Peer in Devices())
+          if (Seen.contains(Peer)) Peer.Fingerprint: For(Peer).SeenNow(),
+      });
+    }
+  }
+
+  bool IsProbing(String Id) =>
+      _Requests.containsKey((WireKind.ToolCapabilities, Id));
+
+  Future<bool> Probe(PairedDevice Peer, DeviceIdentity Identity) {
+    if (_Disposed || Peer.Port == 45865) return Future.value(false);
     final Id = Peer.Fingerprint;
     Capabilities.remove(Id);
-    final Key = "probe:${Peer.Fingerprint}";
-    final Request = _Requests[Key] = Object();
-    bool Current() => !_Disposed && identical(_Requests[Key], Request);
-    LanLink? Link;
-    try {
-      Link = await Peer.Open(Identity);
-      await Link.Send(WireKind.ToolCapabilities, const [2]);
-      final Reply = await Link.Read();
-      if (Reply.Kind != WireKind.ToolCapabilitiesReply ||
-          (Reply.Body.length != 1 && Reply.Body.length != 9)) {
-        throw const MobileIssue('版本不兼容');
-      }
-      if (!Current()) return false;
-      Capabilities[Id] = Reply.Body.first;
-      if (Reply.Body.length == 9) {
-        var Mask = 0;
-        for (var I = 1; I < 9; ++I) {
-          Mask = (Mask << 8) | Reply.Body[I];
+    ExtendedCapabilities.remove(Id);
+    return _Query(
+      Peer,
+      Identity,
+      WireKind.ToolCapabilities,
+      const [2],
+      false,
+      (Reply) {
+        if (Reply.Kind != WireKind.ToolCapabilitiesReply ||
+            (Reply.Body.length != 1 && Reply.Body.length != 9)) {
+          throw const MobileIssue('版本不兼容');
         }
-        ExtendedCapabilities[Id] = Mask;
-      } else {
-        ExtendedCapabilities.remove(Id);
-      }
-      SetOnline(Id, true);
-      return true;
-    } on PeerRejected catch (Error) {
-      if (!Current()) return false;
-      Status[Id] = Error.Code == 1 ? '未授权' : '主机拒绝请求';
-      StatusRevision.value++;
-    } on HandshakeException {
-      if (!Current()) return false;
-      Status[Id] = '身份核验未通过';
-      StatusRevision.value++;
-    } on SocketException {
-      if (!Current()) return false;
-      SetOnline(Id, false);
-    } on TimeoutException {
-      if (!Current()) return false;
-      SetOnline(Id, false);
-    } on LinkLost {
-      if (!Current()) return false;
-      Status[Id] = '未确认能力，请核对接收端版本';
-      StatusRevision.value++;
-    } catch (_) {
-      if (!Current()) return false;
-      SetOnline(Id, false);
-    } finally {
-      Link?.Close();
-    }
-    return false;
+        Capabilities[Id] = Reply.Body.first;
+        if (Reply.Body.length == 9) {
+          ExtendedCapabilities[Id] = ByteData.sublistView(
+            Reply.Body,
+          ).getUint64(1);
+        }
+        SetOnline(Id, true);
+        return true;
+      },
+      Failed: (Error) {
+        final Message = switch (Error) {
+          PeerRejected(Code: 1) => '未授权',
+          PeerRejected() => '主机拒绝请求',
+          HandshakeException() => '身份核验未通过',
+          LinkLost() => '未确认能力，请核对接收端版本',
+          _ => '离线',
+        };
+        _SetStatus(Id, Message);
+      },
+    );
   }
 }
 

@@ -66,16 +66,18 @@ class DevicesSliver extends StatelessWidget {
     builder: (_, Value, _) {
       final View = Model.View!;
       final Query = Value.text.trim().toLowerCase();
-      final Devices = View.Devices.where(
-        (Device) => Device.MatchesSearch(Query),
-      );
-      final Paired = Devices.where(
-        (Device) => Device.Trusted && !Device.Account,
-      ).toList();
-      final Account = Devices.where((Device) => Device.Account).toList();
-      final Nearby = Devices.where(
-        (Device) => !Device.Trusted && !Device.Account,
-      ).toList();
+      final Paired = <RemoteDevice>[];
+      final Account = <RemoteDevice>[];
+      final Nearby = <RemoteDevice>[];
+      for (final Device in View.Devices) {
+        if (!Device.MatchesSearch(Query)) continue;
+        final Group = Device.Account
+            ? Account
+            : Device.Trusted
+            ? Paired
+            : Nearby;
+        Group.add(Device);
+      }
       return SliverMainAxisGroup(
         slivers: [
           SliverToBoxAdapter(
@@ -344,18 +346,14 @@ class DevicesSliver extends StatelessWidget {
   ) {
     final ColorsValue = Theme.of(Context).colorScheme;
     final Scope = 'device-${Device.Id}';
-    final Connect =
-        View.CanConnect &&
-            !Model.Busy(Scope) &&
-            (!Device.Account || Device.CanOpen)
+    final Connect = Model.CanStartConnection(View, Device)
         ? () => Manage(Device, 'connect')
         : null;
-    final DirectReady = Device.TrustedLanDirect && Device.Nearby;
-    final Action = Device.Trusted || Device.Account
-        ? '连接'
-        : DirectReady
+    final Action = Device.NeedsPairing
+        ? '配对'
+        : !Device.Trusted && !Device.Account && Device.TrustedLanDirect
         ? '直连'
-        : '配对';
+        : '连接';
     if (Windowed) {
       final T = FluentTokens.FromContext(Context);
       final Online = Device.Nearby || Device.AccountOnline;
@@ -379,7 +377,7 @@ class DevicesSliver extends StatelessWidget {
                   excludeFromSemantics: true,
                   child: WinUiButton(
                     Label: Action,
-                    Accent: Device.Trusted || Device.Account || DirectReady,
+                    Accent: !Device.NeedsPairing,
                     OnPressed: Connect,
                   ),
                 ),

@@ -17,6 +17,23 @@ function Stop-ProductClient($Client) {
     }
 }
 
+function Read-ProductLog([string]$Path, [switch]$LastLine) {
+    $Share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+    $Reader = [IO.StreamReader]::new([IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, $Share))
+    try {
+        $Text = $Reader.ReadToEnd()
+        $End = $Text.LastIndexOf([char]10)
+        if ($End -lt 0) { return }
+        if ($LastLine) {
+            $Start = if ($End) { $Text.LastIndexOf([char]10, $End - 1) + 1 } else { 0 }
+            return $Text.Substring($Start, $End - $Start).TrimEnd([char]13)
+        }
+        $Text.Substring(0, $End).TrimEnd([char]13) -split '\r?\n'
+    } finally {
+        $Reader.Dispose()
+    }
+}
+
 function Start-ProductClient([string]$PackageRoot, [string]$ProfileRoot, [string]$WorkDirectory) {
     $Exe = Join-Path $PackageRoot 'LanRemote.exe'
     $Info = New-IsolatedStartInfo $Exe $ProfileRoot $WorkDirectory
@@ -56,7 +73,7 @@ function Start-ProductClient([string]$PackageRoot, [string]$ProfileRoot, [string
             if ([LanRemoteWorkspace.Window]::IsWindowEnabled($Client.Window) -and
                 (Test-Path -LiteralPath $Client.Log -PathType Leaf)) {
                 # Read plain strings so the journal cannot serialize PowerShell provider metadata.
-                $Line = [IO.File]::ReadLines($Client.Log) | Select-Object -Last 1
+                $Line = Read-ProductLog $Client.Log -LastLine
                 if ($Line -match '\breceiving=0 phase=0 host=0\b') { $Line }
             }
         } 45
@@ -147,6 +164,14 @@ function Save-StableProductWindow($Client, [string]$Directory, [string]$Name) {
         Start-Sleep -Milliseconds 300
     } while ($Clock.Elapsed.TotalSeconds -lt 15 -or $Captures -lt 4)
     throw "Window $Name did not produce two consecutive identical, nonblank captures in $Captures attempts."
+}
+
+function Get-MatchedIdleTrials($Trials) {
+    # Explicit property expressions keep ordered dictionaries working on Windows PowerShell 5.1.
+    $Trials | Group-Object { $_.round } | Where-Object {
+        $_.Count -eq 2 -and $_.Group[0].variant -ne $_.Group[1].variant -and
+            $_.Group[0].foreground -ne 'mixed' -and $_.Group[0].foreground -eq $_.Group[1].foreground
+    } | ForEach-Object { $_.Group }
 }
 
 function Get-ProductMedian([double[]]$Values) {
@@ -266,10 +291,7 @@ namespace FlutterProduct {
                 $Benchmark | ConvertTo-Json -Depth 9 | Set-Content -LiteralPath $Path -Encoding UTF8
             }
         }
-        $Matched = @($Trials | Group-Object { $_.round } | Where-Object {
-            $_.Count -eq 2 -and $_.Group[0].foreground -ne 'mixed' -and
-                $_.Group[0].foreground -eq $_.Group[1].foreground
-        } | ForEach-Object { $_.Group })
+        $Matched = @(Get-MatchedIdleTrials $Trials)
         $Benchmark.matchedIdlePairs = $Matched.Count / 2
         foreach ($Variant in 'candidate','legacy') {
             $Group = @($Trials | Where-Object { $_.variant -eq $Variant })

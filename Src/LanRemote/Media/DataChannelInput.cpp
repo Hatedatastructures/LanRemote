@@ -1,5 +1,6 @@
 #include <LanRemote/Media/Detail/EndpointState.hpp>
 #include <LanRemote/Media/Detail/GstHelpers.hpp>
+#include <LanRemote/Media/Detail/Sequence.hpp>
 
 #include <algorithm>
 #include <array>

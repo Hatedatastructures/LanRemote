@@ -111,7 +111,17 @@ namespace lr::windows::runtime
         return Info.Refresh >= 15 ? std::clamp(Info.Refresh, 30u, 240u) : 60u;
     }
 
-    auto LocalLinkSpeedKbps(IPv4 LocalIp)
+    auto LocalQualityPath(MediaRoute Route, bool ViaHub, bool Proxied, IPv4 Hub,
+        const std::optional<Interface>& TestNetwork) -> bool
+    {
+        if (Route == MediaRoute::Lan) return true;
+        if (Route != MediaRoute::TurnUdp || !ViaHub || Proxied || !Hub.IsLocalRange()) return false;
+        if (TestNetwork) return TestNetwork->Address == Hub || TestNetwork->Allows(Hub);
+        return RouteTo(Hub).has_value() ||
+            std::ranges::any_of(LanInterfaces(), [Hub](const Interface& Network) { return Network.Address == Hub; });
+    }
+
+    static auto LocalLinkSpeedKbps(IPv4 LocalIp)
         -> unsigned
     {
         if (LocalIp.Value == 0)
@@ -171,6 +181,14 @@ namespace lr::windows::runtime
             break;
         }
         return 0;
+    }
+
+    auto ResolveWindowQuality(VideoConfig Video, QualityPolicy Policy,
+        const SourceCapabilities& Source, bool Local, void* Window, IPv4 LocalIp) -> VideoConfig
+    {
+        const auto Refresh = Policy.FollowRefresh ? LocalMonitorRefresh(Window) : 0u;
+        const auto Link = Local && Policy.AdaptBitrate ? LocalLinkSpeedKbps(LocalIp) : 0u;
+        return ResolveSourceQuality(Video, Policy, Source, Local, Refresh, Link);
     }
 
     auto ResolveSourceQuality(VideoConfig Video, QualityPolicy Policy,

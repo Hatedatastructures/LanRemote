@@ -67,27 +67,42 @@ class DesktopSession {
   bool _PendingScaleQuery = false;
   int? _PendingScaleSet;
   int? _PendingSelectDisplay;
+  Completer<void>? _Idle;
   void Function(bool PrivacyActive, bool LockOnDisconnect)? OnPrivacyReply;
-  void Function(int Current, int Recommended, List<int> Values)? OnScreenScaleReply;
+  void Function(int Current, int Recommended, List<int> Values)?
+  OnScreenScaleReply;
+
+  void _Wake() {
+    _Idle?.complete();
+    _Idle = null;
+  }
 
   /// 原生直连会话内动态切换主机显示器（零断连）。
   void RequestSelectDisplay(int DisplayId) {
-    if (DisplayId > 0) _PendingSelectDisplay = DisplayId;
+    if (DisplayId <= 0) return;
+    _PendingSelectDisplay = DisplayId;
+    _Wake();
   }
 
   /// 请求主机开启/关闭实体隐私屏与断线自动锁屏（覆盖 O05）。
-  void RequestPrivacy({required bool BlankDisplay, required bool LockOnDisconnect}) {
+  void RequestPrivacy({
+    required bool BlankDisplay,
+    required bool LockOnDisconnect,
+  }) {
     _PendingPrivacyBits = (BlankDisplay ? 1 : 0) | (LockOnDisconnect ? 2 : 0);
+    _Wake();
   }
 
   /// 查询被控端当前显示器的 Windows DPI 缩放列表。
   void RequestScreenScaleQuery() {
     _PendingScaleQuery = true;
+    _Wake();
   }
 
   /// 实时修改被控端 Windows 显示器 DPI 缩放（如 100 / 125 / 150 / 175 / 200），无需重连，断开后主机自动还原。
   void RequestScreenScaleSet(int Percent) {
     _PendingScaleSet = Percent.clamp(100, 500);
+    _Wake();
   }
 
   void _ParseAndEmitScaleReply(Uint8List Body) {
@@ -110,11 +125,14 @@ class DesktopSession {
   }) async {
     final Wire = await Peer.Open(Identity, PreferRelay: UseTls);
     _Link = Wire;
+    Timer? Heartbeat;
     try {
       if (_Stopped) return;
       final Existing = Resume;
-      final EffectiveWidth = ((CustomWidth ?? Quality.Width).clamp(320, 3840)) & ~1;
-      final EffectiveHeight = ((CustomHeight ?? Quality.Height).clamp(180, 3840)) & ~1;
+      final EffectiveWidth =
+          ((CustomWidth ?? Quality.Width).clamp(320, 3840)) & ~1;
+      final EffectiveHeight =
+          ((CustomHeight ?? Quality.Height).clamp(180, 3840)) & ~1;
       final EffectiveFps = (TargetFps ?? Quality.Fps).clamp(15, 144);
       final Pixels = EffectiveWidth * EffectiveHeight;
       final BaseKbps = Pixels >= 3840 * 2160
@@ -155,6 +173,14 @@ class DesktopSession {
       }
       if (_Stopped) return;
       final RouteCode = _Turn?.Kind.Code ?? 0;
+      final HeaderSize = UseExtended ? 14 : 12;
+      final Body = Uint8List(HeaderSize + (Existing?.length ?? 0));
+      final Request = ByteData.sublistView(Body)
+        ..setUint8(0, UseExtended ? RouteCode | 0x80 : RouteCode)
+        ..setUint16(1, EffectiveWidth)
+        ..setUint16(3, EffectiveHeight)
+        ..setUint8(5, EffectiveFps)
+        ..setUint16(HeaderSize - 4, 20);
       if (UseExtended) {
         final DirectFlag = (NativeDirect && !Wire.ViaRelay) ? 8 : 0;
         final HevcFlag = (PreferHevc && DirectFlag != 0) ? 16 : 0;
@@ -167,34 +193,19 @@ class DesktopSession {
             HevcFlag |
             ExtendFlag |
             HdrFlag;
-        final Request = ByteData(13)
-          ..setUint16(0, EffectiveWidth)
-          ..setUint16(2, EffectiveHeight)
-          ..setUint8(4, EffectiveFps)
-          ..setUint32(5, EffectiveKbps)
-          ..setUint16(9, 20)
-          ..setUint8(11, Flags)
-          ..setUint8(12, Existing == null ? 0 : 1);
-        await Wire.Send(ViewOnly ? WireKind.MobileView : WireKind.MobileDesktop, [
-          RouteCode | 0x80,
-          ...Request.buffer.asUint8List(),
-          if (Existing != null) ...Existing,
-        ]);
+        Request.setUint32(6, EffectiveKbps);
+        Body[12] = Flags;
       } else {
-        final Request = ByteData(11)
-          ..setUint16(0, EffectiveWidth)
-          ..setUint16(2, EffectiveHeight)
-          ..setUint8(4, EffectiveFps)
-          ..setUint16(5, EffectiveKbps)
-          ..setUint16(7, 20)
-          ..setUint8(9, 0)
-          ..setUint8(10, Existing == null ? 0 : 1);
-        await Wire.Send(ViewOnly ? WireKind.MobileView : WireKind.MobileDesktop, [
-          RouteCode,
-          ...Request.buffer.asUint8List(),
-          if (Existing != null) ...Existing,
-        ]);
+        Request.setUint16(6, EffectiveKbps);
       }
+      if (Existing != null) {
+        Body[HeaderSize - 1] = 1;
+        Body.setAll(HeaderSize, Existing);
+      }
+      await Wire.Send(
+        ViewOnly ? WireKind.MobileView : WireKind.MobileDesktop,
+        Body,
+      );
       var Reply = await Wire.Read(const Duration(seconds: 14));
       if (Reply.Kind == WireKind.Pending && Reply.Body.isEmpty) {
         Status('请在电脑上批准桌面访问。');
@@ -229,10 +240,15 @@ class DesktopSession {
           _PendingPrivacyBits = null;
           await Wire.Send(WireKind.PrivacyControl, [PrivacyBits]);
           final PrivacyAck = await Wire.Read(const Duration(seconds: 6));
-          if (PrivacyAck.Kind == WireKind.PrivacyReply && PrivacyAck.Body.length >= 2) {
-            OnPrivacyReply?.call(PrivacyAck.Body[0] == 1, PrivacyAck.Body[1] == 1);
+          if (PrivacyAck.Kind == WireKind.PrivacyReply &&
+              PrivacyAck.Body.length >= 2) {
+            OnPrivacyReply?.call(
+              PrivacyAck.Body[0] == 1,
+              PrivacyAck.Body[1] == 1,
+            );
           }
         }
+        if (_Stopped) break;
         final DisplayTarget = _PendingSelectDisplay;
         if (DisplayTarget != null) {
           _PendingSelectDisplay = null;
@@ -241,42 +257,56 @@ class DesktopSession {
             DisplayTarget & 0xFF,
           ]);
         }
+        if (_Stopped) break;
         final ScaleTarget = _PendingScaleSet;
-        if (ScaleTarget != null) {
+        if (ScaleTarget != null || _PendingScaleQuery) {
           _PendingScaleSet = null;
           _PendingScaleQuery = false;
-          await Wire.Send(WireKind.ScreenScaleSet, [
-            (ScaleTarget >> 8) & 0xFF,
-            ScaleTarget & 0xFF,
-          ]);
+          if (ScaleTarget == null) {
+            await Wire.Send(WireKind.ScreenScaleGet);
+          } else {
+            await Wire.Send(WireKind.ScreenScaleSet, [
+              ScaleTarget >> 8,
+              ScaleTarget & 0xFF,
+            ]);
+          }
           final ScaleAck = await Wire.Read(const Duration(seconds: 6));
           if (ScaleAck.Kind == WireKind.ScreenScaleReply) {
             _ParseAndEmitScaleReply(ScaleAck.Body);
           }
-        } else if (_PendingScaleQuery) {
-          _PendingScaleQuery = false;
-          await Wire.Send(WireKind.ScreenScaleGet);
-          final ScaleAck = await Wire.Read(const Duration(seconds: 6));
-          if (ScaleAck.Kind == WireKind.ScreenScaleReply) {
-            _ParseAndEmitScaleReply(ScaleAck.Body);
+        }
+        if (!_Stopped && Heartbeat == null) {
+          await Wire.Send(WireKind.Ping);
+          final Pong = await Wire.Read(const Duration(seconds: 15));
+          if (Pong.Kind == WireKind.Close) {
+            Resume = null;
+            throw const MobileIssue('被控端已结束桌面会话。');
+          }
+          if (Pong.Kind != WireKind.Pong || Pong.Body.length != 16) {
+            throw const MobileIssue('桌面心跳不兼容。');
+          }
+          Heartbeat = Timer(const Duration(milliseconds: 550), () {
+            Heartbeat = null;
+            _Wake();
+          });
+          if (First) {
+            First = false;
+            Ready();
           }
         }
-        await Wire.Send(WireKind.Ping);
-        final Heartbeat = await Wire.Read(const Duration(seconds: 15));
-        if (Heartbeat.Kind == WireKind.Close) {
-          Resume = null;
-          throw const MobileIssue('被控端已结束桌面会话。');
+        // 同一 isolate 中检查待发项并进入等待。回调在读回复期间产生的新命令也必须处理。
+        if (!_Stopped &&
+            _PendingPrivacyBits == null &&
+            _PendingSelectDisplay == null &&
+            _PendingScaleSet == null &&
+            !_PendingScaleQuery) {
+          _Idle = Completer<void>();
+          await _Idle!.future;
         }
-        if (Heartbeat.Kind != WireKind.Pong || Heartbeat.Body.length != 16) {
-          throw const MobileIssue('桌面心跳不兼容。');
-        }
-        if (First) {
-          First = false;
-          Ready();
-        }
-        await Future<void>.delayed(const Duration(milliseconds: 550));
       }
     } finally {
+      Heartbeat?.cancel();
+      _Idle = null;
       Wire.Close();
       _Turn?.Close();
     }
@@ -284,6 +314,7 @@ class DesktopSession {
 
   void Close() {
     _Stopped = true;
+    _Wake();
     _Link?.Close();
     _Turn?.Close();
   }

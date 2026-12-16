@@ -27,6 +27,8 @@ namespace lr::media
         [[nodiscard]] bool UsesDxgiDirtyRects() const noexcept;
 
     private:
+        /** @brief 初始启动与换源均在帧池、会话和能力就绪后注册回调。 */
+        void StartWgc();
         struct CaptureState;
         std::shared_ptr<CaptureState> State;
         bool Apartment = false;

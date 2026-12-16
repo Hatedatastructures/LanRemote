@@ -4,7 +4,9 @@ import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart' show SvgAssetLoader, SvgPicture;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lanremote_workspace/features/devices/device_detail_pane.dart';
 import 'package:lanremote_workspace/main.dart' as Application;
+import 'package:lanremote_workspace/winui3_controls.dart' show FluentTokens;
 import 'package:lanremote_workspace/workspace.dart';
 import 'package:lanremote_workspace/workspace_widgets.dart';
 import 'package:material_ui/material_ui.dart';
@@ -136,6 +138,255 @@ Future<void> Fill(WidgetTester Tester, String Label, String Value) async {
 }
 
 void main() {
+  test('brightness and accent select independent immutable palettes', () {
+    for (var I = 0; I < 256; ++I) {
+      final Accent = Color.fromARGB(255, I, 255 - I, (I * 37) % 256);
+      final Day = FluentTokens.Of(Brightness.light, SystemAccent: Accent);
+      final Night = FluentTokens.Of(Brightness.dark, SystemAccent: Accent);
+      expect(
+        FluentTokens.Of(Brightness.light, SystemAccent: Accent),
+        same(Day),
+      );
+      expect(
+        FluentTokens.Of(Brightness.dark, SystemAccent: Accent),
+        same(Night),
+      );
+      expect(Day.MicaBase, FluentTokens.Light.MicaBase);
+      expect(Night.MicaBase, FluentTokens.Dark.MicaBase);
+      expect(Day.Ink, FluentTokens.Light.Ink);
+      expect(Night.Ink, FluentTokens.Dark.Ink);
+      expect(Day.Accent, isNot(Night.Accent));
+      for (final T in [Day, Night]) {
+        expect(
+          T.OnAccent,
+          T.Accent.computeLuminance() > 0.19
+              ? const Color(0xFF061325)
+              : const Color(0xFFFFFFFF),
+        );
+      }
+    }
+    expect(FluentTokens.Of(Brightness.light), same(FluentTokens.Light));
+    expect(FluentTokens.Of(Brightness.dark), same(FluentTokens.Dark));
+  });
+
+  test('phone sharing does not change pairing rules for desktops', () {
+    final Peer = (SnapshotValue()['devices'] as List<Snapshot>).single;
+    for (var Mask = 0; Mask < 256; Mask++) {
+      bool Flag(int Bit) => Mask & (1 << Bit) != 0;
+      final Device = RemoteDevice({
+        ...Peer,
+        'phoneHost': Flag(0),
+        'nearby': Flag(1),
+        'lanShare': Flag(2),
+        'trustedLanDirect': Flag(3),
+        'account': Flag(4),
+        'accountOnline': Flag(5),
+        'trusted': Flag(6),
+        'phoneReady': Flag(7),
+      });
+      final Shared = Flag(0) && Flag(1) && (Flag(2) || Flag(3) || Flag(4));
+      final Known = Flag(6) || Flag(4) || (Flag(3) && Flag(1));
+      expect(Device.NeedsPairing, !(Known || Shared), reason: 'mask $Mask');
+      expect(
+        Device.CanOpen,
+        Flag(6) || Flag(5) || (Flag(1) && (Flag(3) || Flag(4))) || Shared,
+        reason: 'mask $Mask',
+      );
+    }
+  });
+
+  testWidgets(
+    'a nearby shared phone can retry until its sharing announcement changes',
+    (Tester) async {
+      final Peer = (SnapshotValue()['devices'] as List<Snapshot>).single;
+      Snapshot Update(bool Shared, String Error) => Live({
+        'errorCode': Error,
+        'devices': [
+          {
+            ...Peer,
+            'name': '测试手机',
+            'system': 'Android',
+            'phoneHost': true,
+            'phoneReady': true,
+            'trusted': false,
+            'nearby': true,
+            'lanShare': Shared,
+          },
+        ],
+      });
+      final HostValue = Host(Update(true, 'ok'));
+      await HostValue.Start(Tester);
+      await Tap(Tester, find.byTooltip('连接 测试手机'));
+      await HostValue.Push(Tester, Update(true, 'network'));
+      await Tap(Tester, find.text('重试'));
+      expect(HostValue.Args('connect'), [
+        for (var I = 0; I < 2; I++)
+          {'id': Peer['id'], 'phoneDisplayName': '测试手机'},
+      ]);
+      await HostValue.Push(Tester, Update(false, 'network'));
+      expect(find.text('重试'), findsNothing);
+      expect(find.byTooltip('配对 测试手机'), findsOneWidget);
+      expect(HostValue.Args('pair'), isEmpty);
+      await HostValue.Stop(Tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
+  test('desktop search and online count belong to one snapshot', () {
+    final Peer = (SnapshotValue()['devices'] as List<Snapshot>).single;
+    for (var Round = 0; Round < 16; ++Round) {
+      final View = WorkspaceSnapshot(
+        Live({
+          'devices': [
+            for (var I = 0; I < 128; I++)
+              {
+                ...Peer,
+                'id': 'peer-$I',
+                'system': I.isOdd ? 'Windows' : 'Android',
+                'phoneHost': (I + Round) % 4 == 0,
+                'name': '测试 Desk-$Round-$I',
+                'phoneModel': 'TestModel-$I',
+                'nearby': (I + Round) % 3 == 0,
+                'accountOnline': I % 5 == 0,
+              },
+          ],
+        }),
+      );
+      expect(
+        View.OnlineDesktops,
+        View.Devices.where(
+          (D) => !D.IsMobile && (D.Nearby || D.AccountOnline),
+        ).length,
+      );
+      for (final Query in [
+        'desk-1',
+        'Android',
+        'TestModel-2',
+        '  ',
+        '测试',
+        '不存在',
+      ]) {
+        final Expected = View.Devices.where(
+          (D) => !D.IsMobile && D.MatchesSearch(Query.trim()),
+        );
+        final Result = View.SearchDesktops(Query);
+        expect(Result, orderedEquals(Expected));
+        expect(View.SearchDesktops('  ${Query.toUpperCase()} '), same(Result));
+      }
+    }
+  });
+
+  testWidgets(
+    'Windows directory builds visible rows and follows device identity on reorder',
+    (Tester) async {
+      const Count = 4096;
+      final Peer = (SnapshotValue()['devices'] as List<Snapshot>).single;
+      final Devices = List.generate(
+        Count,
+        (I) => {
+          ...Peer,
+          'id': 'node-$I',
+          'name': '测试工作站 $I',
+          'pinned': I == Count - 1,
+        },
+      );
+      final HostValue = Host(Live({'devices': Devices}));
+      await HostValue.Start(Tester);
+      await Tap(Tester, find.byKey(const ValueKey('all-devices')));
+      Finder Row(int I) => find.byKey(ValueKey('directory-node-$I'));
+      final Body = find.byKey(const ValueKey('workbench-directory'));
+      final Scroll = Tester.state<ScrollableState>(
+        find.descendant(of: Body, matching: find.byType(Scrollable)).first,
+      ).position;
+      expect(Row(0), findsOneWidget);
+      expect(Row(Count ~/ 2), findsNothing);
+      for (var Trial = 0; Trial < 3; ++Trial) {
+        Scroll.jumpTo(Scroll.maxScrollExtent);
+        await Tester.pumpAndSettle();
+      }
+      expect(Row(Count - 1), findsOneWidget);
+      expect(Row(0), findsNothing);
+      await HostValue.Push(
+        Tester,
+        Live({'devices': Devices.reversed.toList()}),
+      );
+      expect(Row(0), findsOneWidget);
+      Scroll.jumpTo(0);
+      await Tester.pumpAndSettle();
+      await Tap(Tester, find.text('置顶'));
+      expect(Row(Count - 1), findsOneWidget);
+      expect(Row(Count - 2), findsNothing);
+      await Tap(
+        Tester,
+        find.descendant(of: Row(Count - 1), matching: find.text('连接')),
+      );
+      expect(HostValue.Args('connect').single, {'id': 'node-${Count - 1}'});
+      expect(Tester.takeException(), isNull);
+      await HostValue.Stop(Tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  test('directory row keys remain unique after filtering and reordering', () {
+    final Peer = (SnapshotValue()['devices'] as List<Snapshot>).single;
+    for (var N = 1; N <= 96; N++) {
+      final Devices = [
+        for (var I = 0; I < N; ++I)
+          {...Peer, 'id': 'peer-${I % 5}', 'name': 'room-${I % 7}'},
+      ];
+      Set<Object> Keys(List<Snapshot> Rows) {
+        final View = WorkspaceSnapshot(Live({'devices': Rows}));
+        final All = View.DesktopDevices.map(View.DirectoryKey).toSet();
+        expect(All, hasLength(Rows.length));
+        if (Rows.length <= 5) expect(All, Rows.map((Row) => Row['id']).toSet());
+        for (final Device in View.SearchDesktops('room-3')) {
+          expect(All, contains(View.DirectoryKey(Device)));
+        }
+        return All;
+      }
+
+      expect(Keys(Devices), Keys(Devices.reversed.toList()));
+    }
+  });
+
+  testWidgets(
+    'Windows keeps different legacy entries at one address distinct',
+    (Tester) async {
+      final Peer = (SnapshotValue()['devices'] as List<Snapshot>).single;
+      final Devices = [
+        for (var I = 0; I < 3; ++I)
+          {
+            ...Peer,
+            'id': '192.0.2.11',
+            'name': '旧版工作站 $I',
+            'trusted': false,
+            'nearby': true,
+          },
+      ];
+      final HostValue = Host(Live({'devices': Devices}));
+      await HostValue.Start(Tester);
+      final Pane = find.byType(DeviceCenterpiecePane);
+      final Body = find.byKey(const ValueKey('workbench-directory'));
+      for (final I in [2, 0, 1]) {
+        await Tap(Tester, find.byKey(const ValueKey('all-devices')));
+        final Name = '旧版工作站 $I';
+        await Tap(Tester, find.descendant(of: Body, matching: find.text(Name)));
+        expect(Tester.widget<DeviceCenterpiecePane>(Pane).Device.Name, Name);
+        await HostValue.Push(
+          Tester,
+          Live({
+            'devices': [...Devices.skip(I), ...Devices.take(I)],
+          }),
+        );
+        expect(Tester.widget<DeviceCenterpiecePane>(Pane).Device.Name, Name);
+        expect(Tester.takeException(), isNull);
+      }
+      expect(HostValue.Args('connect'), isEmpty);
+      await HostValue.Stop(Tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
   test('Android names keep aliases and model numbers for matching', () {
     final Peer = (SnapshotValue()['devices'] as List<Snapshot>).single;
     RemoteDevice Phone(String Name, {bool Alias = false, String? Model}) =>
@@ -1725,7 +1976,29 @@ void main() {
       );
       await Tester.pumpAndSettle();
       await Tap(Tester, find.text('显示全部'));
-      expect(find.byKey(const ValueKey('directory-tablet')), findsOneWidget);
+      final Tablet = find.byKey(const ValueKey('directory-tablet'));
+      await Tester.scrollUntilVisible(
+        Tablet,
+        96,
+        scrollable: find
+            .descendant(
+              of: find.byKey(const ValueKey('workbench-directory')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await Tester.pumpAndSettle();
+      expect(Tablet, findsOneWidget);
+      await Tap(
+        Tester,
+        find.descendant(of: Tablet, matching: find.text('移动设备')),
+      );
+      expect(
+        Tester.widget<DeviceCenterpiecePane>(
+          find.byType(DeviceCenterpiecePane),
+        ).Device.Id,
+        'tablet',
+      );
       expect(Tester.takeException(), isNull);
       await HostValue.Stop(Tester);
     },
@@ -1967,17 +2240,31 @@ void main() {
       final HostValue = Host(Live({'accepting': true}));
       await HostValue.Start(Tester, SizeValue: const Size(848, 584));
       await Tap(Tester, find.byKey(const ValueKey(1)).hitTestable());
-      final Toggle = find.descendant(
-        of: find.byKey(const ValueKey('win-page-1')),
-        matching: find.byType(fluent.ToggleSwitch),
-      ).first;
+      final Toggle = find
+          .descendant(
+            of: find.byKey(const ValueKey('win-page-1')),
+            matching: find.byType(fluent.ToggleSwitch),
+          )
+          .first;
       expect(Tester.widget<fluent.ToggleSwitch>(Toggle).checked, isTrue);
-      final Reads = HostValue.Reads;
-      Tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-      Tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await Tester.pumpAndSettle();
-      expect(HostValue.Reads, greaterThan(Reads));
-      expect(Tester.widget<fluent.ToggleSwitch>(Toggle).checked, isTrue);
+      // 0903149 逐一覆盖三轮离开和恢复期间服务开关的全部状态序列。
+      for (var Mask = 0; Mask < 8; ++Mask) {
+        for (var Bit = 0; Bit < 3; ++Bit) {
+          final Reads = HostValue.Reads;
+          final Enabled = Mask & (1 << Bit) != 0;
+          Tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.inactive,
+          );
+          HostValue.StateValue = Live({'accepting': Enabled});
+          Tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+          await Tester.pumpAndSettle();
+          expect(HostValue.Reads, greaterThan(Reads));
+          expect(Tester.widget<fluent.ToggleSwitch>(Toggle).checked, Enabled);
+        }
+      }
+      expect(HostValue.Args('accept'), isEmpty);
       await Tap(Tester, Toggle);
       expect(HostValue.Args('accept'), [
         {'enabled': false, 'interface': '192.0.2.10'},

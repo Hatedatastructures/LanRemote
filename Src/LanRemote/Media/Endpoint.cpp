@@ -4,16 +4,87 @@
 #include <LanRemote/Media/Detail/GstHelpers.hpp>
 
 #ifdef _WIN32
+#include <LanRemote/Core/AsyncRuntime.hpp>
+#include <gst/d3d11/gstd3d11.h>
 #include <gst/video/videooverlay.h>
 #endif
 
 #include <algorithm>
+#include <mutex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace lr::media
 {
+#ifdef _WIN32
+    struct ReceiverDevice
+    {
+        std::mutex Mutex;
+        detail::GstObjectPtr<GstD3D11Device> Device;
+
+        void Attach(GstElement* Pipeline, GstElement* Decoder) noexcept
+        {
+            detail::GstObjectPtr<GstD3D11Device> Ready;
+            {
+                std::scoped_lock Guard(Mutex);
+                Ready = std::move(Device);
+            }
+            if (!Ready)
+                return;
+            const auto Adapter = detail::QueryAdapterLuid(Decoder);
+            gint64 Luid = 0;
+            g_object_get(Ready.get(), "adapter-luid", &Luid, nullptr);
+            auto* Native = gst_d3d11_device_get_device_handle(Ready.get());
+            if (!Adapter || *Adapter != Luid || !Native || FAILED(Native->GetDeviceRemovedReason()))
+                return;
+            if (auto* Context = gst_d3d11_context_new(Ready.get()))
+            {
+                gst_element_set_context(Pipeline, Context);
+                gst_context_unref(Context);
+            }
+        }
+    };
+
+    auto PrepareReceiverDevice(const VideoConfig& Video) noexcept -> std::shared_ptr<ReceiverDevice>
+    {
+        if (!detail::CanPrepareDevice(Video))
+            return {};
+        try
+        {
+            auto Result = std::make_shared<ReceiverDevice>();
+            boost::asio::post(AsyncRuntime::Shared().ComputePool(), [Weak = std::weak_ptr(Result), Video]
+                {
+                    if (Weak.expired())
+                        return;
+                    try
+                    {
+                        Initialize({});
+                        if (!std::string_view(detail::SelectReceiverVideoFactory(Video)).starts_with("d3d11"))
+                            return;
+                        auto Device = detail::Object(gst_d3d11_device_new(0, D3D11_CREATE_DEVICE_BGRA_SUPPORT));
+                        // 不持有会话或管线。请求已退出或交接已结束时，在本线程释放迟到的设备。
+                        if (auto Target = Weak.lock())
+                        {
+                            std::scoped_lock Guard(Target->Mutex);
+                            Target->Device = std::move(Device);
+                        }
+                    }
+                    catch (const std::exception&)
+                    {
+                        // 正式启动时会检查必需的插件并报告错误。
+                    }
+                });
+            return Result;
+        }
+        catch (const std::exception&)
+        {
+            return {};
+        }
+    }
+#endif
+
     Endpoint::EndpointState::EndpointState(media::Options Config)
         : Options(std::move(Config)), TargetKbps(Options.Video.Kbps), DesiredKbps(Options.Video.Kbps)
     {
@@ -23,6 +94,12 @@ namespace lr::media
     {
         Stopping = true;
 #ifdef _WIN32
+        // 本地 WebRTC 先唤醒等待媒体缓冲的任务，避免管道切到 NULL 时互等。
+        // 中继已通过 BeginClose 请求释放时保留其原有关闭路径。
+        if (Pipeline && Rtc && !CloseReply)
+        {
+            gst_element_send_event(Pipeline, gst_event_new_flush_start());
+        }
         StopDirectWorker();
         if (NativeCapture)
         {
@@ -115,8 +192,7 @@ namespace lr::media
                 detail::ElevateMediaThreadPriority();
 #endif
                 MarkFirst(Self.CaptureTick);
-                Self.CaptureFrameSize.store(Self.PendingCaptureSize, std::memory_order_relaxed);
-                Self.CaptureFrames.fetch_add(1, std::memory_order_release);
+                Self.CaptureFrames.Publish(Self.PendingCaptureSize);
                 return GST_PAD_PROBE_OK;
             },
             this, nullptr);
@@ -172,10 +248,9 @@ namespace lr::media
                 detail::ElevateMediaThreadPriority();
                 if (!Self.Options.Sending)
                 {
-                    Self.RecordActiveFrameTime(true);
-                    Self.ReceivedFrameSize.store(Self.PendingFrameSize, std::memory_order_relaxed);
                     MarkFirst(Self.FirstFrameTick);
-                    Self.Frames.fetch_add(1, std::memory_order_relaxed);
+                    Self.Frames.Publish(Self.PendingFrameSize);
+                    Self.RecordActiveFrameTime(true);
                     return GST_PAD_PROBE_OK;
                 }
 #endif
@@ -189,7 +264,7 @@ namespace lr::media
                         MarkFirst(Self.KeyframeTick);
                     }
                 }
-                Self.Frames.fetch_add(1, std::memory_order_relaxed);
+                Self.Frames.Publish();
                 return GST_PAD_PROBE_OK;
             },
             this, nullptr);
@@ -230,8 +305,7 @@ namespace lr::media
         gst_bin_add(GST_BIN(Pipeline), Video);
 
         auto Encoder = detail::BinElement(Video, "encoder");
-        detail::ConfigureLowLatencyEncoderProperties(
-            Encoder.get(), Options.Video, Plan.Hardware, Plan.Nvenc);
+        detail::ConfigureLowLatencyEncoderProperties(Encoder.get(), Options, Plan);
         const auto Capture = detail::BinElement(Video, "capture");
 #ifdef _WIN32
         const bool ShowInitialCursor = Options.PeerPorts == LanPorts::SystemAssigned;
@@ -253,7 +327,7 @@ namespace lr::media
         }
         if (Plan.NativeSource)
         {
-            const auto AdapterLuid = detail::QueryEncoderAdapterLuid(Encoder.get());
+            const auto AdapterLuid = detail::QueryAdapterLuid(Encoder.get());
             NativeCapture = std::make_unique<WgcCapture>(Capture.get(), Pipeline, Options.Monitor,
                 AdapterLuid, Options.Video,
                 Options.CaptureHdr ? std::optional(Options.SdrWhiteNits) : std::nullopt);
@@ -308,6 +382,12 @@ namespace lr::media
         Video = detail::ParseBin(Plan.Chain);
         gst_bin_add(GST_BIN(Pipeline), Video);
         MediaElement = gst_bin_get_by_name(GST_BIN(Video), "decoder");
+        if (auto Prepared = std::move(Options.PreparedDevice);
+            Prepared && detail::CanPrepareDevice(Options.Video) &&
+            std::string_view(Plan.Factory).starts_with("d3d11"))
+        {
+            Prepared->Attach(Pipeline, MediaElement);
+        }
         Sink = gst_bin_get_by_name(GST_BIN(Video), "render");
         if (Options.VideoWindow)
         {
@@ -626,10 +706,15 @@ namespace lr::media
 
     bool Endpoint::HasVideoFrame() const
     {
-        return State->Frames.load(std::memory_order_relaxed) != 0;
+        return State->Frames.Any();
     }
 
 #ifdef _WIN32
+    auto Endpoint::ReceivedFrame() const noexcept -> FrameSample
+    {
+        return State->Frames.Read();
+    }
+
     bool Endpoint::UsesDesktopDuplication() const
     {
         const auto& S = *State;
@@ -713,7 +798,8 @@ namespace lr::media
             Result.CaptureCursor = S.CursorCaptured;
         }
 #endif
-        Result.Frames = S.Frames;
+        const auto Video = S.Frames.Read();
+        Result.Frames = Video.Frames;
         Result.RtpBytes = S.RtpBytes;
         Result.AudioBuffers = S.AudioBuffers;
         Result.FirstFrame = detail::TickToTimePoint<Clock>(S.FirstFrameTick);
@@ -721,11 +807,11 @@ namespace lr::media
         Result.FirstKeyframe = detail::TickToTimePoint<Clock>(S.KeyframeTick);
         Result.FirstRtp = detail::TickToTimePoint<Clock>(S.RtpTick);
         Result.FirstDecode = detail::TickToTimePoint<Clock>(S.DecodeTick);
-        Result.CaptureFrames = S.CaptureFrames.load(std::memory_order_acquire);
+        const auto Capture = S.CaptureFrames.Read();
+        Result.CaptureFrames = Capture.Frames;
         Result.CodecFrames = S.CodecFrames.load(std::memory_order_relaxed);
-        const auto CaptureSize = S.CaptureFrameSize.load(std::memory_order_relaxed);
-        Result.CaptureWidth = CaptureSize >> 16;
-        Result.CaptureHeight = CaptureSize & 65535u;
+        Result.CaptureWidth = Capture.Width;
+        Result.CaptureHeight = Capture.Height;
 #ifndef _WIN32
         if (Result.FirstDecode && S.Backend.empty())
         {
@@ -755,16 +841,15 @@ namespace lr::media
 #ifdef _WIN32
         if (!S.Options.Sending)
         {
-            const auto FrameSize = S.ReceivedFrameSize.load(std::memory_order_relaxed);
-            Result.Width = FrameSize >> 16;
-            Result.Height = FrameSize & 65535u;
+            Result.Width = Video.Width;
+            Result.Height = Video.Height;
         }
 #endif
         Result.Dropped = detail::QuerySinkDroppedCount(S.Sink);
 #ifdef _WIN32
         Result.Dropped += S.DirectDropped.load(std::memory_order_relaxed);
 #endif
-        Result.ActiveFps = S.ComputeActiveFps();
+        Result.ActiveFps = S.Activity.Rate(S.FrameTime());
         return Result;
     }
 } // namespace lr::media

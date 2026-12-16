@@ -167,64 +167,51 @@ final class NativeDesktopBridge {
     return (TextureId: Id, Decoder: Reply?['decoder'] as String? ?? '');
   }
 
+  // 标准方法通道的最后一个字段是五字节输入包。前缀由当前 Flutter 编码器生成。
+  static final _InputTemplate = Uint8List.sublistView(
+    _Channel.codec.encodeMethodCall(
+      MethodCall('sendInput', {'packet': Uint8List(5)}),
+    ),
+  );
+
+  /// 同步复制到独立消息，返回后调用方可立即复用输入缓冲区。
+  static ByteData EncodeInput(Uint8List Packet) {
+    if (Packet.length != 5) throw ArgumentError.value(Packet.length);
+    final Bytes = Uint8List.fromList(_InputTemplate);
+    Bytes.setRange(Bytes.length - 5, Bytes.length, Packet);
+    return ByteData.sublistView(Bytes);
+  }
+
   static void SendInput(Uint8List Packet) {
     if (!Platform.isAndroid || Packet.length != 5) return;
-    unawaited(
-      _Channel.invokeMethod<bool>('sendInput', {
-        'packet': Packet,
-      }).catchError((Object _) => false),
-    );
+    _Channel.binaryMessenger.send(_Channel.name, EncodeInput(Packet))?.ignore();
+  }
+
+  static void _Send(String Method, Map<String, Object> Parameters) {
+    if (Platform.isAndroid)
+      _Channel.invokeMethod<bool>(Method, Parameters).ignore();
   }
 
   static void SetBitrate(int Kbps) {
-    if (!Platform.isAndroid || Kbps <= 0) return;
-    unawaited(
-      _Channel.invokeMethod<bool>('setBitrate', {
-        'kbps': Kbps,
-      }).catchError((Object _) => false),
-    );
+    if (Kbps > 0) _Send('setBitrate', {'kbps': Kbps});
   }
 
   static void SetStreamPerformance({
     required bool FullFps,
     required bool FullBitrate,
-  }) {
-    if (!Platform.isAndroid) return;
-    unawaited(
-      _Channel.invokeMethod<bool>('setStreamPerformance', {
-        'fullFps': FullFps,
-        'fullBitrate': FullBitrate,
-      }).catchError((Object _) => false),
-    );
-  }
+  }) => _Send('setStreamPerformance', {
+    'fullFps': FullFps,
+    'fullBitrate': FullBitrate,
+  });
 
-  static void SetAudioEnabled(bool Enabled) {
-    if (!Platform.isAndroid) return;
-    unawaited(
-      _Channel.invokeMethod<bool>('setAudioEnabled', {
-        'enabled': Enabled,
-      }).catchError((Object _) => false),
-    );
-  }
+  static void SetAudioEnabled(bool Enabled) =>
+      _Send('setAudioEnabled', {'enabled': Enabled});
 
-  static void SetMicEnabled(bool Enabled) {
-    if (!Platform.isAndroid) return;
-    unawaited(
-      _Channel.invokeMethod<bool>('setMicEnabled', {
-        'enabled': Enabled,
-      }).catchError((Object _) => false),
-    );
-  }
+  static void SetMicEnabled(bool Enabled) =>
+      _Send('setMicEnabled', {'enabled': Enabled});
 
-  static void SetGyroAim(bool Enabled, {double Sensitivity = 1.0}) {
-    if (!Platform.isAndroid) return;
-    unawaited(
-      _Channel.invokeMethod<bool>('setGyroAim', {
-        'enabled': Enabled,
-        'sensitivity': Sensitivity,
-      }).catchError((Object _) => false),
-    );
-  }
+  static void SetGyroAim(bool Enabled, {double Sensitivity = 1.0}) =>
+      _Send('setGyroAim', {'enabled': Enabled, 'sensitivity': Sensitivity});
 
   static Future<void> Stop({int? Generation}) async {
     if (!Platform.isAndroid) return;
@@ -237,24 +224,25 @@ final class NativeDesktopBridge {
   }
 }
 
+// 同一个通道只能注册一个平台消息处理器。多个页面共享广播，最后一个订阅离开时再取消。
+Stream<Map<String, dynamic>> _MapEvents(EventChannel Channel) =>
+    Channel.receiveBroadcastStream()
+        .where((Item) => Item is Map)
+        .map((Item) => Map<String, dynamic>.from(Item as Map))
+        .handleError((Object _) {});
+
 /// 监听 Android/iOS 网络状态切换事件（Wi-Fi / 蜂窝 / 离线）。
 final class NetworkBridge {
-  static const _Events = EventChannel('lanremote/network_events');
+  static final _Changes = const EventChannel('lanremote/network_events')
+      .receiveBroadcastStream()
+      .map(
+        (Event) => Event is Map && Event['network'] is String
+            ? Event['network'] as String
+            : 'unknown',
+      )
+      .handleError((Object _) {});
 
-  static Stream<String> StreamChanges() {
-    try {
-      return _Events.receiveBroadcastStream()
-          .map((Event) {
-            if (Event is Map && Event['network'] is String) {
-              return Event['network'] as String;
-            }
-            return 'unknown';
-          })
-          .handleError((Object _) {});
-    } catch (_) {
-      return const Stream<String>.empty();
-    }
-  }
+  static Stream<String> StreamChanges() => _Changes;
 }
 
 /// 系统实况通知平台能力快照（纯走官方系统接口）。
@@ -465,7 +453,9 @@ final class TaskNotificationBridge {
 /// 外接物理手柄（蓝牙 / USB）桥接，支持读取列表、事件流及震动降级。
 final class GamepadNativeBridge {
   static const _Method = MethodChannel('lanremote/gamepad');
-  static const _Events = EventChannel('lanremote/gamepad_events');
+  static final _Events = _MapEvents(
+    const EventChannel('lanremote/gamepad_events'),
+  );
 
   static Future<List<Map<String, dynamic>>> ListDevices() async {
     try {
@@ -479,16 +469,7 @@ final class GamepadNativeBridge {
     }
   }
 
-  static Stream<Map<String, dynamic>> Events() {
-    try {
-      return _Events.receiveBroadcastStream()
-          .where((Item) => Item is Map)
-          .map((Item) => Map<String, dynamic>.from(Item as Map))
-          .handleError((Object _) {});
-    } catch (_) {
-      return const Stream<Map<String, dynamic>>.empty();
-    }
-  }
+  static Stream<Map<String, dynamic>> Events() => _Events;
 
   static Future<bool> Rumble({int DurationMs = 80, int Strength = 128}) async {
     try {
@@ -506,7 +487,9 @@ final class GamepadNativeBridge {
 /// 远控会议音频与麦克风状态治理桥接（默认静音、按需申请权限、来电/拔耳机自动静音）。
 final class AudioNativeBridge {
   static const _Method = MethodChannel('lanremote/audio');
-  static const _Events = EventChannel('lanremote/audio_events');
+  static final _Events = _MapEvents(
+    const EventChannel('lanremote/audio_events'),
+  );
 
   static Future<({bool Muted, bool HasPermission, String Reason})>
   Status() async {
@@ -548,16 +531,7 @@ final class AudioNativeBridge {
     }
   }
 
-  static Stream<Map<String, dynamic>> Events() {
-    try {
-      return _Events.receiveBroadcastStream()
-          .where((Item) => Item is Map)
-          .map((Item) => Map<String, dynamic>.from(Item as Map))
-          .handleError((Object _) {});
-    } catch (_) {
-      return const Stream<Map<String, dynamic>>.empty();
-    }
-  }
+  static Stream<Map<String, dynamic>> Events() => _Events;
 }
 
 /// 局域网 Wake-on-LAN 102 字节魔术包构造与 UDP 广播发送（覆盖 O06）。

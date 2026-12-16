@@ -127,15 +127,15 @@ namespace lr::media::detail
         return std::clamp((BitrateKbps * 2u) / std::max(1u, Fps), 1500u, 16000u);
     }
 
-    auto QueryEncoderAdapterLuid(GstElement* Encoder) noexcept
+    auto QueryAdapterLuid(GstElement* Codec) noexcept
         -> std::optional<std::int64_t>
     {
-        if (!Encoder || !HasProperty(Encoder, "adapter-luid"))
+        if (!Codec || !HasProperty(Codec, "adapter-luid"))
         {
             return std::nullopt;
         }
         gint64 Luid = 0;
-        g_object_get(Encoder, "adapter-luid", &Luid, nullptr);
+        g_object_get(Codec, "adapter-luid", &Luid, nullptr);
         return Luid ? std::optional<std::int64_t>(Luid) : std::nullopt;
     }
 
@@ -250,8 +250,8 @@ namespace lr::media::detail
                                         : "video/x-h264,stream-format=avc";
     }
 
-    auto ConfigureLowLatencyEncoderProperties(GstElement* Encoder, const VideoConfig& Video,
-        bool Hardware, bool Nvenc) noexcept
+    auto ConfigureLowLatencyEncoderProperties(GstElement* Encoder, const Options& Config,
+        const SenderChainPlan& Plan) noexcept
         -> void
     {
         if (!Encoder)
@@ -268,29 +268,26 @@ namespace lr::media::detail
         }
         if (HasProperty(Encoder, "repeat-sequence-header"))
         {
-            g_object_set(Encoder, "repeat-sequence-header",
-                Video.Codec == VideoCodec::H264 ? FALSE : TRUE, nullptr);
+            // 直连 NVENC 没有 h264parse 补 SPS/PPS。协商端口前的首帧会丢弃，后续 IDR 必须可独立解码。
+            const bool Repeat = Config.Video.Codec != VideoCodec::H264 ||
+                (Plan.Nvenc && Config.DirectLanKey.has_value());
+            g_object_set(Encoder, "repeat-sequence-header", Repeat ? TRUE : FALSE, nullptr);
         }
 #ifdef _WIN32
-        if (Nvenc && HasProperty(Encoder, "gop-size"))
+        if (Plan.Nvenc && HasProperty(Encoder, "gop-size"))
         {
-            // 无线与局域网远控统一采用无限 GOP（依赖 RTCP PLI 按需恢复关键帧），避免周期性 IDR 突发尖峰拉低 1% Low 帧。
+            // NVENC 通过直连或 RTCP 请求按需恢复关键帧。
             g_object_set(Encoder, "gop-size", -1, nullptr);
-        }
-        else if (Hardware && HasProperty(Encoder, "gop-size"))
-        {
-            g_object_set(Encoder, "gop-size", static_cast<gint>(Video.Fps), nullptr);
-        }
-#else
-        (void)Nvenc;
-        if (Hardware && HasProperty(Encoder, "gop-size"))
-        {
-            g_object_set(Encoder, "gop-size", static_cast<gint>(Video.Fps), nullptr);
+            return;
         }
 #endif
-        if (!Hardware)
+        if (!Plan.Hardware)
         {
-            g_object_set(Encoder, "gop-size", Video.Fps, nullptr);
+            g_object_set(Encoder, "gop-size", Config.Video.Fps, nullptr);
+        }
+        else if (HasProperty(Encoder, "gop-size"))
+        {
+            g_object_set(Encoder, "gop-size", static_cast<gint>(Config.Video.Fps), nullptr);
         }
     }
 
@@ -374,7 +371,7 @@ namespace lr::media::detail
             Plan.Chain += std::string(Plan.Factory) +
                 " name=encoder preset=p1 tune=ultra-low-latency rc-mode=vbr multi-pass=disabled "
                 "spatial-aq=false temporal-aq=false strict-gop=true zerolatency=true gop-size=600" +
-                (Av1 ? "" : " repeat-sequence-header=true aud=false") +
+                (Av1 ? "" : " aud=false") +
                 " bitrate=" + std::to_string(Config.Video.Kbps) +
                 " max-bitrate=" + std::to_string(Config.Video.Kbps) +
                 " vbv-buffer-size=" + std::to_string(VbvKbits);
@@ -650,10 +647,9 @@ namespace lr::media
             : static_cast<guint>(std::clamp(Options.Video.JitterMs, 10u, 200u));
         g_object_set(Rtc, "bundle-policy", GST_WEBRTC_BUNDLE_POLICY_MAX_BUNDLE, "latency",
             EffectiveLatencyMs, nullptr);
-        // 深度调优 webrtcbin 内部 rtpjitterbuffer 与 nicesink：
-        // 局域网采用 mode=0 (none) + faststart=1 + latency=8ms 且关闭 drop-on-latency，公网启用快速 RTX 重传。
+        // 仅实时视频入口可省去额外的时钟等待，保留传输层节奏控制和接收端抖动缓冲。
         g_signal_connect(Rtc, "deep-element-added",
-            G_CALLBACK(+[](GstBin*, GstBin*, GstElement* Child, gpointer Data)
+            G_CALLBACK(+[](GstBin* Root, GstBin* Parent, GstElement* Child, gpointer Data)
                 {
                     auto& Self = *static_cast<EndpointState*>(Data);
                     auto* Factory = gst_element_get_factory(Child);
@@ -664,7 +660,12 @@ namespace lr::media
                     {
                         return;
                     }
-                    if (g_str_equal(Name, "rtpjitterbuffer"))
+                    if (Root == Parent && g_str_equal(Name, "clocksync") &&
+                        detail::SourcePacesVideo(Self.Options))
+                    {
+                        g_object_set(Child, "sync", FALSE, nullptr);
+                    }
+                    else if (g_str_equal(Name, "rtpjitterbuffer"))
                     {
                         if (Self.Options.Ice.Route == MediaRoute::Lan)
                         {

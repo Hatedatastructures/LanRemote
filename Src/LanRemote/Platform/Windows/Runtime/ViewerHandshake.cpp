@@ -144,10 +144,11 @@ namespace lr::windows
                 const auto Source =
                     ReadSourceCapabilities(SourceInfoMsg.Body, Wire->NativeSession());
                 Loop.StartupSource = Source;
-                const auto Preferred = runtime::ResolveSourceQuality(Loop.Quality,
-                    Current->QualityPolicy, Source, Current->Info.LocalQualityPath,
-                    runtime::LocalMonitorRefresh(Loop.Window),
-                    runtime::LocalLinkSpeedKbps(runtime::IpOf(Wire->Socket().local_endpoint())));
+                const auto Local = Current->Info.LocalQualityPath && Current->QualityPolicy.AdaptBitrate
+                    ? runtime::IpOf(Wire->Socket().local_endpoint())
+                    : IPv4{};
+                const auto Preferred = runtime::ResolveWindowQuality(Loop.Quality, Current->QualityPolicy,
+                    Source, Current->Info.LocalQualityPath, Loop.Window, Local);
                 if (Preferred.MaxWidth >= 64 && Preferred.MaxHeight >= 64)
                 {
                     Loop.Quality = Preferred;
@@ -194,6 +195,7 @@ namespace lr::windows
                                             : Kind::Connect,
             Attempt.Extended ? MakeAdvancedConnect(Request, Loop.Workspace) : MakeConnect(Request),
             runtime::WireWait);
+        auto PreparedDevice = media::PrepareReceiverDevice(Attempt.Selected);
         const auto PrepareWait = runtime::SetupWait +
             (Request.Display            ? runtime::DisplayCaptureWait
                     : Attempt.Extended  ? runtime::CaptureFrameWait
@@ -316,6 +318,7 @@ namespace lr::windows
             Loop.Window, 0, false, {}, {}, Attempt.Ice, AcceptedInfo.EncoderLimitKbps,
             Attempt.Extended, HdrSink, false, 80.f, AcceptedInfo.Audio, Current->Info.AudioMuted};
         ViewSetup.OnFrameActivity = Attempt.MakeFrameActivityWake();
+        ViewSetup.PreparedDevice = std::move(PreparedDevice);
         if (UseDirectVideo)
         {
             ViewSetup.DirectLanKey = DirectKey;
@@ -461,14 +464,8 @@ namespace lr::windows
                 Status = "connected but the updated address could not be saved";
             }
         }
-        SetPhase(Current, Phase::Streaming);
-        // 本地高频遥测协程：完全解耦于 Ping/Pong 与剪贴板轮询，新帧突增时 <=50ms 即时刷新 HUD 帧率，
-        // 静默桌面下每 200ms 平滑衰减并刷新码率/输入 RTT/并行副屏统计，绝不再出现点击后帧率延迟或漏更。
-        asio::co_spawn(Io,
-            RunViewerTelemetry(Current, &Attempt.Endpoint, &Attempt.Streams, Attempt.TelemetryWake,
-                Attempt.TelemetryAlive),
-            asio::detached);
-        if (AcceptedInfo.Clipboard && Options.DefaultClipboardShare)
+        // SetPhase 会同步发布第一份传输快照，必须先完成已协商的本地状态初始化。
+        if (!Current->Stopped && AcceptedInfo.Clipboard && Options.DefaultClipboardShare)
         {
             Current->Info.ClipboardSync = true;
             Current->LastClipboardSeq = ClipboardSequence();
@@ -485,5 +482,10 @@ namespace lr::windows
             Current->NextDisplayCommand = DisplayCommand{};
         }
         Loop.RetryUntil = {};
+        SetPhase(Current, Phase::Streaming);
+        asio::co_spawn(Io,
+            RunViewerTelemetry(Current, &Attempt.Endpoint, &Attempt.Streams, Attempt.TelemetryWake,
+                Attempt.TelemetryAlive),
+            asio::detached);
     }
 } // namespace lr::windows

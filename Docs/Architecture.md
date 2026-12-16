@@ -40,6 +40,8 @@ MSI 先设定 5 秒故障重启，服务启动时向 SCM 写入 1、5、15 秒�
 
 ## 自建公网服务
 
+[Hub](../Services/Hub/Hub.cpp) 在首条命令到达之前只保留连接自身的设备标识。读帧仍受控制超时约束，收齐后由原有协议处理器核对当前状态。周期复核继续覆盖已登记的活动会话。
+
 0.4.0 的可选自建服务使用常驻出站 TLS 注册和单次会合票据。管理员准入设备证书，`LR2` 添加码绑定设备指纹、服务指纹、服务地址和本机的一次性令牌。信令与文件分别接入服务配对的字节流，再在流内建立设备到设备的 TLS 1.3。接收开关、配对时限、本地确认和设备信任均在被控端检查。重配服务器或关闭接收会终止对应注册。局域网直连仍使用持久配对证书。含服务绑定的新信任记录可同时保存已有局域网设备。读取器接受 0.3 的旧记录。
 
 数字添加码只在同一已核验证书的自建中继上兑换。中继按设备、来源地址和全局窗口限制尝试次数，短码最多有效 120 秒，成功兑换一次即失效。配对窗口取消会关闭本机令牌并撤回中继记录。发起方继续在同一隧道内核对被控设备的 TLS 证书，被控端本机确认后才保存配对。客户端的服务登记与数字添加码是两个独立步骤。
@@ -51,6 +53,42 @@ MSI 先设定 5 秒故障重启，服务启动时向 SCM 写入 1、5、15 秒�
 代理模式把服务注册、连接、文件和 TURN TLS 交给所选代理。公网直连可通过 PCP 为已分配的媒体 UDP 端口申请租约，或公布用户配置的手动映射候选。端口映射失败时保留常规 ICE 路径。[PCP](https://www.rfc-editor.org/rfc/rfc6887)
 
 ## 视频和输入
+
+### 连接、输入和呈现
+
+- [输入队列](../Src/LanRemote/Platform/Windows/Runtime/InputPermit.cpp) 在同一把锁下检查代次、尝试非阻塞快通道和安排有序回退。点击与滚轮可以附带本屏最新的绝对位置。释放、相对移动、切屏和恢复都会清除待交接位置。
+
+- [后台预热](../Src/LanRemote/Platform/Windows/Runtime/Service.cpp) 与工作区快照共用锁。软件 H.264、4:2:0 会话正在准备时，后台线程等到当前连接开始传输、结束或改用其他格式，再继续加载可选硬件插件。停止令牌打断等待。D3D11 仍用于采集和合成画面。
+- Windows 的 [窗口队列](../Include/LanRemote/Platform/Windows/Detail/Desktop/Pointer.hpp) 只保留尚未投递的最新有效位置。同步按键冲刷保留已有窗口通知，失焦清空坐标并更新代次。[发送端](../Src/LanRemote/Media/FastInputSender.cpp) 分开处理高频移动和带确认的离散输入。快速通道不可用时仍能使用 WebRTC。
+- [可靠输入](../Include/LanRemote/Media/Detail/InputRetries.hpp) 的非阻塞首发与待确认登记使用同一把锁，确认不能先于登记完成。按最早截止时间唤醒，取出到期批次后在锁外重传。单包最多重试 12 次，待确认区满时沿用淘汰最早项的策略。可靠性有界，持续断网仍可导致交付失败。
+- [共享 DXGI 呈现](../Src/LanRemote/Media/DxgiSurface.cpp) 统一桌面与手机画面的交换链、纹理处理与提交路径。启用撕裂的回退、颜色转换、尺寸取整及帧延迟仍由各使用端配置。隐藏窗口测试能检查提交，不能判断物理显示器何时刷新。
+- [终端历史](../Include/LanRemote/Terminal/Detail/OutputHistory.hpp) 由 Windows ConPTY 和 Linux PTY 共用。读取时预留协议前缀，超出历史窗口的游标移至最早保留位置。移动端按返回偏移识别缺口，达到本次连接的水位后才允许输入。
+
+### 视频时钟与会话发布
+
+Windows 主控发出连接请求后，[主会话](../Src/LanRemote/Platform/Windows/Runtime/ViewerHandshake.cpp) 和[附加视频流](../Src/LanRemote/Platform/Windows/Runtime/ViewerStreams.cpp) 都可以利用等候对端的时间准备接收设备。[接收端](../Src/LanRemote/Media/Endpoint.cpp) 只为明确选择硬件、SDR、4:2:0 的请求投递任务。后台工作只持有弱引用，在写回准备结果时短暂取得所有权。每次请求独立，管线不等待后台创建完成。
+
+管线按最终协商配置重新判断，解码器必须为 D3D11，适配器 LUID 必须匹配，设备必须可用。取走的设备只供这条管线设置上下文。创建失败、到达过晚、切换硬件或撤销请求时，管线仍可按需创建设备。上下文由 GStreamer 接管，后台任务不持有窗口和会话。
+
+[DXGI 采集](../Src/LanRemote/Media/DxgiDuplicator.cpp) 在下一次取帧前等待，允许提前四分之一个帧周期。等待时释放采集互斥锁。帧率重置、切屏、请求重放与停止均可提前唤醒。这样不会为了限帧而消费静止前的最后一次变化。画面复制到输出缓冲后才推进时间，强制提前刷新的画面保留下一帧原来的时刻。WGC 回调和合成视频源各有自己的时钟。
+
+移动端读取视口偏好时可并行加载网页，两个前提完成后再检查网络并发起连接。Android 局域网原生连接延迟到回退时才构建 WebView。Linux 主控在协商与等待首帧时分别使用短时快速检查，持续连接的心跳间隔保持不变。
+
+Windows 原生局域网对端协商 [DirectLan](../Src/LanRemote/Media/DirectVideoBridge.cpp) 时，每个视频访问单元的分块由接收线程重排，整块移交给重组槽。分块收齐后按序写入一个连续的 [GStreamer 缓冲](../Include/LanRemote/Media/Detail/DirectBuffer.hpp)，跳过各块的头部。提交失败、帧号断开或等待队列积压时，请求关键帧恢复。Android 的 UDP 视频接收将纠错和解密排在同一个计算线程，最多等待四帧，新的关键帧可以替换尚未开始计算的旧帧。
+
+[直连分片](../Src/LanRemote/Core/DirectTransport.cpp) 按数据片编号写入连续存储，校验片到达时再分配校验区。集齐后优先交换输出缓冲，避免把上一个大帧的多余容量交给小帧。直连 NVENC H.264 在关键帧上重复发送 SPS/PPS，以便端口协商完成后才开始收包的接收端独立解码。软件上传的帧由共享 DXGI 呈现层确认暂存写入已提交，再交给视频处理器。
+
+局域网 WebRTC 发送端在无音轨且未使用 DirectLan 时依靠采集源控制视频帧间隔。[编码控制](../Src/LanRemote/Media/EncoderControl.cpp) 只关闭 `webrtcbin` 直接子元素 `clocksync` 的额外等待。传输层节奏控制和接收端抖动缓冲保持原样。音视频同步、公网和 TURN 会话保留原有时钟。
+
+[主控握手](../Src/LanRemote/Platform/Windows/Runtime/ViewerHandshake.cpp) 在进入 Streaming 前准备已协商的剪贴板本地状态和显示命令。进入该阶段时立即发布快照，订阅者可以在首次通知中读取协商结果。能否向远端传输仍由被控端按本次会话授权判断。
+
+### 设备列表与工作区
+
+Windows 侧栏和目录共享一份快照的搜索结果。[设备目录](../Apps/CrossPlatform/lib/features/devices/device_cards.dart) 只布局视口及其预取区。宽度、字体缩放和错误提示允许预知行高时，滚动到任意位置都能直接换算索引。旧广播可能给不同端口的条目提供相同 IP 标识。[工作区快照](../Apps/CrossPlatform/lib/workspace.dart) 对这类条目增加仅在界面使用的行键，平台命令仍传原始 Id。
+
+[Windows 原生列表](../Src/LanRemote/Platform/Windows/Runtime/DeviceList.cpp) 按指纹合并配对与账号记录，保留同地址的行号顺序。设备改址时同步更新地址索引，最后按置顶、可信或同账号、最近连接、附近状态稳定排序。工作区负责把结果编码为 Flutter 的值。连接命令独立校验最新的配对、账号与共享信息。[Linux 工作区](../Apps/CrossPlatform/linux/runner/WorkspaceValues.cpp) 按地址保留首条广播，先列出配对设备，再按发现顺序补充未展示地址。
+
+### 原有协议与版本说明
 
 主机的 WGC 源生成 D3D11 纹理，D3D11 转换缩放后由 Media Foundation 编码 H.264，经 RTP 送入 WebRTC。主控端 H.264 RTP 解包后用 D3D11/DXVA 解码，D3D11 视频 sink 绑定会话窗口。可用 OpenH264 软件编解码，并在界面展示实际后端。编码前和解码后队列有界。恢复时重建媒体链和密钥，等待可解码的关键帧。每次协商有新会话 generation，延迟到达的旧输入由 generation 检查挡住。
 

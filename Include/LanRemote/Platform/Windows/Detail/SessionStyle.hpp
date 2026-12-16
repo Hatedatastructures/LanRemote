@@ -7,7 +7,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
+#if defined(_M_X64) || defined(__SSE2__)
+#include <emmintrin.h>
+#endif
+#include <cstddef>
 
 namespace lr::windows::detail
 {
@@ -134,38 +137,38 @@ namespace lr::windows::detail
             int CapH = 0;
             bool InUse = false;
 
+            ScratchBuffer() = default;
+            ScratchBuffer(const ScratchBuffer&) = delete;
+            ScratchBuffer& operator=(const ScratchBuffer&) = delete;
+
             ~ScratchBuffer()
             {
-                if (MemDc)
-                {
-                    if (OldBitmap)
-                        SelectObject(MemDc, OldBitmap);
-                    DeleteDC(MemDc);
-                }
-                if (Bitmap)
-                    DeleteObject(Bitmap);
+                Reset();
             }
 
-            bool Ensure(HDC Target, int W, int H) noexcept
+            auto Reset() noexcept -> void
             {
-                if (MemDc && Bitmap && Pixels && CapW >= W && CapH >= H)
-                    return true;
                 if (MemDc)
                 {
                     if (OldBitmap)
                         SelectObject(MemDc, OldBitmap);
                     DeleteDC(MemDc);
-                    MemDc = nullptr;
-                    OldBitmap = nullptr;
                 }
                 if (Bitmap)
-                {
                     DeleteObject(Bitmap);
-                    Bitmap = nullptr;
-                    Pixels = nullptr;
-                }
-                CapW = std::max(std::max(W, CapW), 256);
-                CapH = std::max(std::max(H, CapH), 64);
+                MemDc = nullptr;
+                OldBitmap = nullptr;
+                Bitmap = nullptr;
+                Pixels = nullptr;
+            }
+
+            auto Ensure(HDC Target, int W, int H) noexcept -> bool
+            {
+                if (Pixels && CapW >= W && CapH >= H)
+                    return true;
+                Reset();
+                CapW = std::max(W, CapW);
+                CapH = std::max(H, CapH);
                 MemDc = CreateCompatibleDC(Target);
                 if (!MemDc)
                     return false;
@@ -178,14 +181,14 @@ namespace lr::windows::detail
                 Bmi.bmiHeader.biCompression = BI_RGB;
                 void* Bits = nullptr;
                 Bitmap = CreateDIBSection(Target, &Bmi, DIB_RGB_COLORS, &Bits, nullptr, 0);
-                if (!Bitmap || !Bits)
+                if (Bitmap && Bits)
+                    OldBitmap = SelectObject(MemDc, Bitmap);
+                if (!OldBitmap)
                 {
-                    DeleteDC(MemDc);
-                    MemDc = nullptr;
+                    Reset();
                     return false;
                 }
                 Pixels = static_cast<std::uint32_t*>(Bits);
-                OldBitmap = SelectObject(MemDc, Bitmap);
                 return true;
             }
         };
@@ -197,79 +200,35 @@ namespace lr::windows::detail
         }
 
         HDC MemDc = nullptr;
-        HBITMAP Bitmap = nullptr;
-        HGDIOBJ OldBitmap = nullptr;
         std::uint32_t* Pixels = nullptr;
         int Width = 0;
         int Height = 0;
         int Stride = 0;
         bool Glass = false;
-        bool Borrowed = false;
 
         GlassSurface(HDC Target, int W, int H, bool UseGlass, COLORREF OpaqueBg)
             : Width(std::max(1, W)), Height(std::max(1, H)), Glass(UseGlass)
         {
-            auto& Scratch = Pool();
-            if (!Scratch.InUse && Scratch.Ensure(Target, Width, Height))
-            {
-                Scratch.InUse = true;
-                Borrowed = true;
-                MemDc = Scratch.MemDc;
-                Pixels = Scratch.Pixels;
-                Stride = Scratch.CapW;
-            }
-            else
-            {
-                MemDc = CreateCompatibleDC(Target);
-                if (!MemDc)
-                    return;
-                BITMAPINFO Bmi{};
-                Bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-                Bmi.bmiHeader.biWidth = Width;
-                Bmi.bmiHeader.biHeight = -Height;
-                Bmi.bmiHeader.biPlanes = 1;
-                Bmi.bmiHeader.biBitCount = 32;
-                Bmi.bmiHeader.biCompression = BI_RGB;
-                void* Bits = nullptr;
-                Bitmap = CreateDIBSection(Target, &Bmi, DIB_RGB_COLORS, &Bits, nullptr, 0);
-                if (!Bitmap || !Bits)
-                {
-                    DeleteDC(MemDc);
-                    MemDc = nullptr;
-                    return;
-                }
-                Pixels = static_cast<std::uint32_t*>(Bits);
-                Stride = Width;
-                OldBitmap = SelectObject(MemDc, Bitmap);
-            }
-            if (Glass)
-            {
-                for (int Y = 0; Y < Height; ++Y)
-                    std::memset(Pixels + static_cast<std::size_t>(Y) * Stride, 0, static_cast<std::size_t>(Width) * 4u);
-            }
-            else
-            {
-                const std::uint32_t FillVal = Premul(OpaqueBg, 255);
-                for (int Y = 0; Y < Height; ++Y)
-                    std::fill_n(Pixels + static_cast<std::size_t>(Y) * Stride, Width, FillVal);
-            }
+            auto& Shared = Pool();
+            Borrowed_ = !Shared.InUse &&
+                Shared.Ensure(Target, std::max(256, Width), std::max(64, Height));
+            if (Borrowed_)
+                Shared.InUse = true;
+            else if (!Local_.Ensure(Target, Width, Height))
+                return;
+            auto& Surface = Borrowed_ ? Shared : Local_;
+            MemDc = Surface.MemDc;
+            Pixels = Surface.Pixels;
+            Stride = Surface.CapW;
+            const auto Background = Glass ? 0u : Premul(OpaqueBg, 255);
+            for (int Y = 0; Y < Height; ++Y)
+                std::fill_n(Pixels + static_cast<std::size_t>(Y) * Stride, Width, Background);
         }
 
         ~GlassSurface()
         {
-            if (Borrowed)
-            {
+            if (Borrowed_)
                 Pool().InUse = false;
-                return;
-            }
-            if (MemDc)
-            {
-                if (OldBitmap)
-                    SelectObject(MemDc, OldBitmap);
-                DeleteDC(MemDc);
-            }
-            if (Bitmap)
-                DeleteObject(Bitmap);
         }
 
         static constexpr std::uint32_t Premul(COLORREF C, std::uint8_t A) noexcept
@@ -282,56 +241,45 @@ namespace lr::windows::detail
 
         void BlendPixel(int X, int Y, COLORREF C, std::uint8_t A) noexcept
         {
-            if (!Pixels || X < 0 || Y < 0 || X >= Width || Y >= Height || A == 0)
+            if (!Pixels || X < 0 || Y < 0 || X >= Width || Y >= Height || !A)
                 return;
-            auto& Dst = Pixels[static_cast<std::size_t>(Y) * static_cast<std::size_t>(Stride) + X];
-            if (A == 255)
-            {
-                Dst = Premul(C, 255);
-                return;
-            }
-            const unsigned Inv = 255u - A;
-            const unsigned Da = (Dst >> 24) & 0xFFu;
-            const unsigned Dr = (Dst >> 16) & 0xFFu;
-            const unsigned Dg = (Dst >> 8) & 0xFFu;
-            const unsigned Db = Dst & 0xFFu;
-            const unsigned Sr = (GetRValue(C) * A + 127u) / 255u;
-            const unsigned Sg = (GetGValue(C) * A + 127u) / 255u;
-            const unsigned Sb = (GetBValue(C) * A + 127u) / 255u;
-            const unsigned OutA = std::min(255u, A + (Da * Inv + 127u) / 255u);
-            const unsigned OutR = std::min(255u, Sr + (Dr * Inv + 127u) / 255u);
-            const unsigned OutG = std::min(255u, Sg + (Dg * Inv + 127u) / 255u);
-            const unsigned OutB = std::min(255u, Sb + (Db * Inv + 127u) / 255u);
-            Dst = (OutA << 24) | (OutR << 16) | (OutG << 8) | OutB;
+            auto& Dst = Pixels[static_cast<std::size_t>(Y) * Stride + X];
+            Dst = A == 255 ? Premul(C, 255) : Composite(Dst, Premul(C, A), 255u - A);
         }
 
         void BlendSpan(int X0, int X1, int Y, COLORREF C, std::uint8_t A) noexcept
         {
-            if (X0 >= X1 || Y < 0 || Y >= Height || A == 0 || !Pixels)
+            X0 = std::max(0, X0);
+            X1 = std::min(Width, X1);
+            if (X0 >= X1 || Y < 0 || Y >= Height || !A || !Pixels)
                 return;
-            auto* Row = Pixels + static_cast<std::size_t>(Y) * static_cast<std::size_t>(Stride);
+            auto* Row = Pixels + static_cast<std::size_t>(Y) * Stride;
             if (A == 255)
             {
                 std::fill(Row + X0, Row + X1, Premul(C, 255));
                 return;
             }
-            const unsigned Inv = 255u - A;
-            const unsigned Sr = (GetRValue(C) * A + 127u) / 255u;
-            const unsigned Sg = (GetGValue(C) * A + 127u) / 255u;
-            const unsigned Sb = (GetBValue(C) * A + 127u) / 255u;
-            for (int X = X0; X < X1; ++X)
+            const auto Src = Premul(C, A);
+#if defined(_M_X64) || defined(__SSE2__)
+            // 每个半字的中间值不超过 65153。高半乘以 257 后恰好得到除以 255 的四舍五入结果。
+            const auto Foreground = _mm_set1_epi32(static_cast<int>(Src));
+            const auto Inverse = _mm_set1_epi16(static_cast<short>(255 - A));
+            const auto Scale = [Inverse](__m128i Values)
             {
-                const std::uint32_t Dst = Row[X];
-                const unsigned Da = (Dst >> 24) & 0xFFu;
-                const unsigned Dr = (Dst >> 16) & 0xFFu;
-                const unsigned Dg = (Dst >> 8) & 0xFFu;
-                const unsigned Db = Dst & 0xFFu;
-                const unsigned OutA = std::min(255u, A + (Da * Inv + 127u) / 255u);
-                const unsigned OutR = std::min(255u, Sr + (Dr * Inv + 127u) / 255u);
-                const unsigned OutG = std::min(255u, Sg + (Dg * Inv + 127u) / 255u);
-                const unsigned OutB = std::min(255u, Sb + (Db * Inv + 127u) / 255u);
-                Row[X] = (OutA << 24) | (OutR << 16) | (OutG << 8) | OutB;
+                const auto Product = _mm_mullo_epi16(Values, Inverse);
+                return _mm_mulhi_epu16(_mm_add_epi16(Product, _mm_set1_epi16(128)), _mm_set1_epi16(257));
+            };
+            for (; X1 - X0 >= 4; X0 += 4)
+            {
+                const auto Background = _mm_loadu_si128(reinterpret_cast<const __m128i*>(Row + X0));
+                const auto Low = Scale(_mm_unpacklo_epi8(Background, _mm_setzero_si128()));
+                const auto High = Scale(_mm_unpackhi_epi8(Background, _mm_setzero_si128()));
+                const auto Mixed = _mm_add_epi8(Foreground, _mm_packus_epi16(Low, High));
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(Row + X0), Mixed);
             }
+#endif
+            for (int X = X0; X < X1; ++X)
+                Row[X] = Composite(Row[X], Src, 255u - A);
         }
 
         void FillRoundRect(const RECT& R, float Radius, COLORREF C, std::uint8_t A) noexcept
@@ -342,7 +290,10 @@ namespace lr::windows::detail
             const int Y0 = std::max(0, static_cast<int>(R.top));
             const int X1 = std::min(Width, static_cast<int>(R.right));
             const int Y1 = std::min(Height, static_cast<int>(R.bottom));
-            const float Rad = std::min(Radius, std::min((R.right - R.left) * 0.5f, (R.bottom - R.top) * 0.5f));
+            if (X0 >= X1 || Y0 >= Y1)
+                return;
+            const auto Diameter = std::min(R.right - R.left, R.bottom - R.top);
+            const float Rad = std::clamp(Radius, 0.0f, Diameter * 0.5f);
             const int CeilRad = static_cast<int>(std::ceil(Rad));
             const int InnerX0 = std::clamp(static_cast<int>(R.left) + CeilRad, X0, X1);
             const int InnerX1 = std::clamp(static_cast<int>(R.right) - CeilRad, InnerX0, X1);
@@ -359,24 +310,26 @@ namespace lr::windows::detail
                                                   : 0.0f;
                 const float DySq = Dy * Dy;
                 BlendSpan(InnerX0, InnerX1, Y, C, A);
+                const auto Edge = [&](int X, float Dx)
+                {
+                    if (Dx <= 0)
+                    {
+                        BlendPixel(X, Y, C, A);
+                        return;
+                    }
+                    const auto Distance = std::sqrt(Dx * Dx + DySq);
+                    if (Distance <= Rad - 0.5f)
+                        BlendPixel(X, Y, C, A);
+                    else if (Distance < Rad + 0.5f)
+                    {
+                        const auto Alpha = std::clamp((Rad + 0.5f - Distance) * A, 0.0f, 255.0f);
+                        BlendPixel(X, Y, C, static_cast<std::uint8_t>(Alpha));
+                    }
+                };
                 for (int X = X0; X < InnerX0; ++X)
-                {
-                    const float Dx = (R.left + Rad) - (static_cast<float>(X) + 0.5f);
-                    if (Dx <= 0.0f) { BlendPixel(X, Y, C, A); continue; }
-                    const float Dist = std::sqrt(Dx * Dx + DySq);
-                    if (Dist <= Rad - 0.5f) BlendPixel(X, Y, C, A);
-                    else if (Dist < Rad + 0.5f)
-                        BlendPixel(X, Y, C, static_cast<std::uint8_t>(std::clamp((Rad + 0.5f - Dist) * A, 0.0f, 255.0f)));
-                }
+                    Edge(X, (R.left + Rad) - (static_cast<float>(X) + 0.5f));
                 for (int X = InnerX1; X < X1; ++X)
-                {
-                    const float Dx = (static_cast<float>(X) + 0.5f) - (R.right - Rad);
-                    if (Dx <= 0.0f) { BlendPixel(X, Y, C, A); continue; }
-                    const float Dist = std::sqrt(Dx * Dx + DySq);
-                    if (Dist <= Rad - 0.5f) BlendPixel(X, Y, C, A);
-                    else if (Dist < Rad + 0.5f)
-                        BlendPixel(X, Y, C, static_cast<std::uint8_t>(std::clamp((Rad + 0.5f - Dist) * A, 0.0f, 255.0f)));
-                }
+                    Edge(X, (static_cast<float>(X) + 0.5f) - (R.right - Rad));
             };
             for (int Y = Y0; Y < InnerY0; ++Y) FillCornerRow(Y);
             for (int Y = InnerY1; Y < Y1; ++Y) FillCornerRow(Y);
@@ -476,18 +429,22 @@ namespace lr::windows::detail
                         Opts.dwSize = sizeof(Opts);
                         Opts.dwFlags = DTT_COMPOSITED | DTT_TEXTCOLOR;
                         Opts.crText = Color;
-                        DrawTextUx(Cached.Handle, MemDc, 0, 0, Text, -1, Flags, &Bounds, &Opts);
-                        if (PrevFont)
-                            SelectObject(MemDc, PrevFont);
-                        return;
+                        if (SUCCEEDED(DrawTextUx(Cached.Handle, MemDc, 0, 0, Text, -1, Flags, &Bounds, &Opts)))
+                        {
+                            if (PrevFont)
+                                SelectObject(MemDc, PrevFont);
+                            return;
+                        }
                     }
                 }
             }
             SetBkMode(MemDc, TRANSPARENT);
             SetTextColor(MemDc, Color);
             ::DrawTextW(MemDc, Text, -1, &Bounds, Flags);
-            if (Glass && Pixels)
+            // GDI 会将绘制过的 32 位 DIB 文字像素的 alpha 清零。先等本线程完成绘制再补齐。
+            if (Pixels)
             {
+                GdiFlush();
                 const int X0 = std::max(0, static_cast<int>(Bounds.left));
                 const int Y0 = std::max(0, static_cast<int>(Bounds.top));
                 const int X1 = std::min(Width, static_cast<int>(Bounds.right));
@@ -495,6 +452,12 @@ namespace lr::windows::detail
                 for (int Y = Y0; Y < Y1; ++Y)
                 {
                     auto* Row = Pixels + static_cast<std::size_t>(Y) * static_cast<std::size_t>(Stride);
+                    if (!Glass)
+                    {
+                        for (int X = X0; X < X1; ++X)
+                            Row[X] |= 0xff000000u;
+                        continue;
+                    }
                     for (int X = X0; X < X1; ++X)
                     {
                         const std::uint32_t Px = Row[X];
@@ -512,6 +475,23 @@ namespace lr::windows::detail
             if (MemDc)
                 BitBlt(Target, DestX, DestY, Width, Height, MemDc, 0, 0, SRCCOPY);
         }
+
+    private:
+        // 各 16 位半字分别计算一个颜色通道，等价于 (通道 * Inv + 127) / 255。
+        static constexpr auto Composite(std::uint32_t Dst, std::uint32_t Src, unsigned Inv) noexcept
+            -> std::uint32_t
+        {
+            const auto Scale = [Inv](std::uint32_t Channels)
+            {
+                constexpr std::uint32_t Mask = 0x00ff00ffu;
+                const auto Pairs = (Channels & Mask) * Inv + 0x00800080u;
+                return ((Pairs + ((Pairs >> 8) & Mask)) >> 8) & Mask;
+            };
+            return Src + Scale(Dst) + (Scale(Dst >> 8) << 8);
+        }
+
+        ScratchBuffer Local_;
+        bool Borrowed_ = false;
     };
 
     inline void ApplyWin11PopupMaterial(HWND Popup, bool Dark, bool Transparent, COLORREF EdgeColor) noexcept

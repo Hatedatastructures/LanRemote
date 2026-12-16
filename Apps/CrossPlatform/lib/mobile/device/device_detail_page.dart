@@ -14,8 +14,7 @@ part 'device_actions_panel.dart';
 part 'device_hero_header.dart';
 part 'device_specs_section.dart';
 
-/// 克制简洁的「设备详情」页（对齐 UU 远程结构）：
-/// 顶部大壁纸设备主块 + 立即远控与常用模式 + 仅保留必要连接信息，硬件规格与指纹默认折叠按需展开。
+/// 手机详情页与平板抽屉共用。先显示连接信息，硬件规格和指纹在展开时构建。
 class DeviceDetailPage extends StatefulWidget {
   const DeviceDetailPage({
     super.key,
@@ -58,22 +57,47 @@ class DeviceDetailPage extends StatefulWidget {
   State<DeviceDetailPage> createState() => _DeviceDetailPageState();
 }
 
+typedef _DeviceView = ({bool Online, String Status, Uint8List? Thumbnail});
+
 class _DeviceDetailPageState extends State<DeviceDetailPage> {
-  late DeviceLabels _Labels = widget.Labels;
-  late bool _Online = widget.Online;
+  late DeviceLabels _Labels;
+  late _DeviceView _View;
   HostHardwareInfo? _Specs;
   bool _LoadingSpecs = false;
   bool _DetailsExpanded = false;
   bool _Copied = false;
+  Timer? _CopyReset;
+  int _Visit = 0;
+
+  bool get _Online => _View.Online;
+  bool _Current(int Visit) => mounted && Visit == _Visit;
+
+  _DeviceView _ReadView(bool Fallback) {
+    final Online = widget.ReadOnline?.call() ?? Fallback;
+    return (
+      Online: Online,
+      Status: widget.ReadStatus?.call() ?? (Online ? '在线' : '离线'),
+      Thumbnail: widget.ReadThumbnail == null
+          ? widget.Thumbnail
+          : widget.ReadThumbnail!(),
+    );
+  }
+
+  void _SelectPeer() {
+    _Visit++;
+    _CopyReset?.cancel();
+    _Labels = widget.Labels;
+    _View = _ReadView(widget.Online);
+    _Specs = widget.Specs;
+    _LoadingSpecs = _DetailsExpanded = _Copied = false;
+    if (_Online) unawaited(_RefreshSpecs(Silent: true));
+  }
 
   @override
   void initState() {
     super.initState();
-    _Specs = widget.Specs;
+    _SelectPeer();
     widget.StatusRevision?.addListener(_SyncLiveOnline);
-    if (_Online && widget.OnRefreshSpecs != null) {
-      _RefreshSpecs(Silent: _Specs != null && _Specs!.HasAny);
-    }
   }
 
   @override
@@ -84,25 +108,21 @@ class _DeviceDetailPageState extends State<DeviceDetailPage> {
       widget.StatusRevision?.addListener(_SyncLiveOnline);
     }
     if (Old.Peer.Fingerprint != widget.Peer.Fingerprint) {
-      _Labels = widget.Labels;
-      _Online = widget.Online;
-      _Specs = widget.Specs;
-      _LoadingSpecs = false;
-      _DetailsExpanded = false;
-      _Copied = false;
-      if (_Online && widget.OnRefreshSpecs != null) {
-        unawaited(_RefreshSpecs(Silent: _Specs != null && _Specs!.HasAny));
-      }
-    } else {
-      _Labels = widget.Labels;
-      if (widget.Specs != null && (_Specs == null || !_Specs!.HasAny)) {
-        _Specs = widget.Specs;
-      }
+      _SelectPeer();
+      return;
+    }
+    _Labels = widget.Labels;
+    if (!(_Specs?.HasAny ?? false)) _Specs = widget.Specs ?? _Specs;
+    final WasOnline = _Online;
+    _View = _ReadView(Old.Online == widget.Online ? WasOnline : widget.Online);
+    if (!WasOnline && _Online && !(_Specs?.HasAny ?? false)) {
+      unawaited(_RefreshSpecs(Silent: true));
     }
   }
 
   @override
   void dispose() {
+    _CopyReset?.cancel();
     widget.StatusRevision?.removeListener(_SyncLiveOnline);
     super.dispose();
   }
@@ -116,63 +136,61 @@ class _DeviceDetailPageState extends State<DeviceDetailPage> {
   }
 
   void _SyncLiveOnline() {
-    final Read = widget.ReadOnline;
-    if (Read == null || !mounted) return;
-    final Next = Read();
-    if (Next == _Online) setState(() {});
-    if (Next != _Online) {
-      setState(() => _Online = Next);
-      if (Next && (_Specs == null || !_Specs!.HasAny)) {
-        unawaited(_RefreshSpecs(Silent: true));
-      }
-    }
+    if (!mounted) return;
+    final Next = _ReadView(_Online);
+    // 目录级通知可能只影响其他设备。缩略图按发布的字节数组身份比较。
+    if (Next == _View) return;
+    final Refresh = Next.Online && !_Online && !(_Specs?.HasAny ?? false);
+    setState(() => _View = Next);
+    if (Refresh) unawaited(_RefreshSpecs(Silent: true));
   }
 
   Future<void> _RefreshSpecs({bool Silent = false}) async {
     final Fetch = widget.OnRefreshSpecs;
     if (Fetch == null || _LoadingSpecs) return;
-    if (!Silent && mounted) {
-      setState(() => _LoadingSpecs = true);
-    } else {
-      _LoadingSpecs = true;
-    }
+    final Visit = _Visit;
+    _LoadingSpecs = true;
+    if (!Silent) setState(() {});
     try {
       final Result = await Fetch();
-      if (!mounted) return;
-      setState(() {
-        if (Result != null && Result.HasAny) {
-          _Specs = Result;
-          _Online = widget.ReadOnline?.call() ?? true;
-        }
-        _LoadingSpecs = false;
-      });
+      if (!_Current(Visit)) return;
+      if (Result != null && Result.HasAny) {
+        _Specs = Result;
+        _View = _ReadView(true);
+      }
     } catch (_) {
-      if (mounted) setState(() => _LoadingSpecs = false);
+      // 保留已有规格，允许当前设备下次刷新。
+    } finally {
+      if (_Current(Visit)) setState(() => _LoadingSpecs = false);
     }
   }
 
+  void _ToggleDetails() {
+    HapticCue.Detent();
+    setState(() => _DetailsExpanded = !_DetailsExpanded);
+  }
+
   Future<void> _CopyFingerprint() async {
+    final Visit = _Visit;
     await Clipboard.setData(ClipboardData(text: widget.Peer.Fingerprint));
+    if (!_Current(Visit)) return;
     HapticCue.Confirm();
-    if (!mounted) return;
+    _CopyReset?.cancel();
     setState(() => _Copied = true);
-    Future<void>.delayed(const Duration(seconds: 2), () {
-      if (mounted) setState(() => _Copied = false);
+    _CopyReset = Timer(const Duration(seconds: 2), () {
+      if (_Current(Visit)) setState(() => _Copied = false);
     });
   }
 
   Future<void> _Edit() async {
+    final Visit = _Visit;
     final Updated = await widget.OnEditLabels();
-    if (Updated != null && mounted) {
-      setState(() => _Labels = Updated);
-    }
+    if (Updated != null && _Current(Visit)) setState(() => _Labels = Updated);
   }
 
   Future<void> _Remove() async {
-    final Removed = await widget.OnRemove();
-    if (Removed && mounted) {
-      _Dismiss();
-    }
+    final Visit = _Visit;
+    if (await widget.OnRemove() && _Current(Visit)) _Dismiss();
   }
 
   Future<void> _ShowMoreSheet() => _ShowDeviceMoreSheet(
@@ -191,23 +209,6 @@ class _DeviceDetailPageState extends State<DeviceDetailPage> {
     final Subtle = ColorOsPalette.SurfaceSubtle(Dark);
     final Ink = ColorOsPalette.Ink(Dark);
     final Muted = ColorOsPalette.Muted(Dark);
-    final Hairline = ColorOsPalette.Hairline(Dark);
-    final Green = ColorOsPalette.AccentMint(Dark);
-
-    final NoteParts = [
-      if (_Labels.Project.isNotEmpty) _Labels.Project,
-      if (_Labels.Location.isNotEmpty) _Labels.Location,
-      if (_Labels.Owner.isNotEmpty) _Labels.Owner,
-    ];
-
-    final SpecRows = <(String, String)>[
-      if (_Specs != null && _Specs!.Os.isNotEmpty) ('系统版本', _Specs!.Os),
-      if (_Specs != null && _Specs!.Cpu.isNotEmpty) ('处理器', _Specs!.Cpu),
-      if (_Specs != null && _Specs!.Gpu.isNotEmpty) ('显卡', _Specs!.Gpu),
-      if (_Specs != null && _Specs!.Ram.isNotEmpty) ('内存', _Specs!.Ram),
-      if (_Specs != null && _Specs!.Board.isNotEmpty) ('主板', _Specs!.Board),
-      if (_Specs != null && _Specs!.Nic.isNotEmpty) ('网卡', _Specs!.Nic),
-    ];
 
     final HeroSubtitle = (_Specs?.Os.isNotEmpty ?? false)
         ? _Specs!.Os
@@ -237,11 +238,8 @@ class _DeviceDetailPageState extends State<DeviceDetailPage> {
               PeerName: widget.Peer.Name,
               HeroSubtitle: HeroSubtitle,
               Online: _Online,
-              Dark: Dark,
-              Status: widget.ReadStatus?.call() ?? (_Online ? '在线' : '离线'),
-              Thumbnail: widget.ReadThumbnail == null
-                  ? widget.Thumbnail
-                  : widget.ReadThumbnail!(),
+              Status: _View.Status,
+              Thumbnail: _View.Thumbnail,
               OnTapPreview: !_Online
                   ? null
                   : () {
@@ -264,37 +262,7 @@ class _DeviceDetailPageState extends State<DeviceDetailPage> {
         ),
       ),
     );
-    final Info = <Widget>[
-      _DeviceConnectionCard(
-        Peer: widget.Peer,
-        Ink: Ink,
-        Muted: Muted,
-        Hairline: Hairline,
-      ),
-      const SizedBox(height: 12),
-      _DeviceSpecsSection(
-        Peer: widget.Peer,
-        Online: _Online,
-        DetailsExpanded: _DetailsExpanded,
-        LoadingSpecs: _LoadingSpecs,
-        Copied: _Copied,
-        SpecRows: SpecRows,
-        NoteParts: NoteParts,
-        Ink: Ink,
-        Muted: Muted,
-        Accent: Accent,
-        Green: Green,
-        Hairline: Hairline,
-        OnToggleExpand: () {
-          HapticCue.Detent();
-          setState(() => _DetailsExpanded = !_DetailsExpanded);
-        },
-        OnRefreshSpecs: widget.OnRefreshSpecs != null
-            ? () => _RefreshSpecs()
-            : null,
-        OnCopyFingerprint: _CopyFingerprint,
-      ),
-    ];
+    final Info = _InfoCards(Dark);
     final Window = MediaQuery.sizeOf(Context);
     final Compact =
         !widget.Embedded && Window.width >= 600 && Window.height < 460;
@@ -362,18 +330,11 @@ class _DeviceDetailPageState extends State<DeviceDetailPage> {
     return ColorOsBackdrop(
       Child: Scaffold(
         backgroundColor: Colors.transparent,
-        appBar: AppBar(
-          leading: Padding(
-            padding: const EdgeInsets.all(8),
-            child: GlassCircleAction(
-              Glyph: ColorOsGlyph.Back,
-              TooltipText: '返回',
-              OnPressed: _Dismiss,
-            ),
-          ),
-          centerTitle: true,
-          title: const Text('设备详情'),
-          actions: [
+        appBar: MobilePageBar(
+          Context,
+          const Text('设备详情'),
+          OnBack: _Dismiss,
+          Actions: [
             Padding(
               padding: const EdgeInsets.only(right: 10),
               child: IconButton(

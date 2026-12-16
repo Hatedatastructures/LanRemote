@@ -3,8 +3,13 @@
  */
 #include <LanRemote/Platform/Windows/Runtime.hpp>
 
-#include <fstream>
+#include <windows.h>
+
+#include <algorithm>
+#include <array>
 #include <atomic>
+#include <cstdlib>
+#include <fstream>
 #include <future>
 #include <iostream>
 #include <thread>
@@ -12,6 +17,41 @@
 namespace
 {
     using namespace std::chrono_literals;
+
+    // 仍经过正式 WIC 缩放和 JPEG 编码路径。只把本进程查询的壁纸路径换成测试图。
+    std::wstring Wallpaper;
+
+    void PrepareWallpaper(const std::filesystem::path& Directory)
+    {
+        Wallpaper = std::filesystem::absolute(Directory / L"fixture.bmp").wstring();
+        BITMAPINFOHEADER Info{};
+        Info.biSize = sizeof(Info);
+        Info.biWidth = 32;
+        Info.biHeight = 24;
+        Info.biPlanes = 1;
+        Info.biBitCount = 32;
+        std::array<DWORD, 32 * 24> Pixels{};
+        for (unsigned I = 0; I < Pixels.size(); ++I)
+            Pixels[I] = 0xff000000u | (I * 0x2137u);
+        constexpr DWORD Offset = sizeof(BITMAPFILEHEADER) + sizeof(Info);
+        const BITMAPFILEHEADER Header{0x4d42, Offset + sizeof(Pixels), 0, 0, Offset};
+        std::ofstream File(std::filesystem::path(Wallpaper), std::ios::binary);
+        File.exceptions(std::ios::failbit | std::ios::badbit);
+        File.write(reinterpret_cast<const char*>(&Header), sizeof(Header));
+        File.write(reinterpret_cast<const char*>(&Info), sizeof(Info));
+        File.write(reinterpret_cast<const char*>(Pixels.data()), sizeof(Pixels));
+        File.close();
+    }
+
+    BOOL WINAPI WallpaperPath(UINT Query, UINT Size, PVOID Output, UINT)
+    {
+        if (Query != SPI_GETDESKWALLPAPER)
+            return FALSE;
+        if (Wallpaper.empty() || !Output || Size <= Wallpaper.size() || !std::filesystem::is_regular_file(Wallpaper))
+            std::_Exit(78);
+        std::copy_n(Wallpaper.c_str(), Wallpaper.size() + 1, static_cast<wchar_t*>(Output));
+        return TRUE;
+    }
 
     auto TestPorts()
         -> std::pair<std::uint16_t, std::uint16_t>
@@ -42,11 +82,14 @@ namespace
         const bool TestMultiRes = Mode == "--multi-res";
         const bool TestDesktop = Mode == "--desktop" || TestView || TestMultiRes || Mode == "--relay-desktop";
         const bool TestRelay = Mode == "--relay" || Mode == "--relay-desktop";
+        if (TestDesktop)
+            PrepareWallpaper(Directory);
         if (TestMultiRes)
         {
             Options.AutoDirectNewPeers = true;
             Options.AutoApproveDirectSessions = true;
-            Options.AllowVirtualDisplay = true;
+            // 只验证被拒绝后退回合成源，绝不进入真实显示器管理分支。
+            Options.AllowVirtualDisplay = false;
         }
         lr::Bytes TestClipboard = lr::ToBytes("initial");
         Options.TestReadClipboard = [&]
@@ -187,6 +230,11 @@ namespace
         }
         throw std::runtime_error("mobile interop timeout");
     }
+}
+
+extern "C"
+{
+    decltype(&::SystemParametersInfoW) __imp_SystemParametersInfoW = WallpaperPath;
 }
 
 int main(int Count, char** Arguments)

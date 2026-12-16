@@ -37,8 +37,8 @@ namespace lr::terminal
         /** @brief 修改当前伪终端的字符尺寸。 */
         auto Resize(unsigned Columns, unsigned Rows)
             -> void;
-        /** @brief 从已确认位置读取增量。历史截断时报告首个可读取位置。 */
-        [[nodiscard]] auto Read(std::uint64_t Offset) const
+        /** @brief 从已确认位置读取增量。截断时报告首个可读位置。Data 前 Prefix 字节留给调用方填包头，不计入水位。 */
+        [[nodiscard]] auto Read(std::uint64_t Offset, std::uint8_t Prefix = 0) const
             -> TerminalOutput;
         /** @brief 返回此次 shell 进程的系统 PID。 */
         [[nodiscard]] auto ProcessId() const

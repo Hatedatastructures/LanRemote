@@ -365,6 +365,102 @@ class MobileContent extends StatelessWidget {
   );
 }
 
+/// 提示悬浮在底部，不挤动正在操作的设置列表。
+void ShowMobileNotice(BuildContext Context, String Message, int DurationMs) {
+  final Messenger = ScaffoldMessenger.maybeOf(Context);
+  if (Messenger == null) return;
+  Messenger.clearSnackBars();
+  Messenger.showSnackBar(
+    SnackBar(
+      content: Text(Message),
+      behavior: SnackBarBehavior.floating,
+      duration: Duration(milliseconds: DurationMs),
+      margin: const EdgeInsets.fromLTRB(18, 0, 18, 18),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+    ),
+  );
+}
+
+/// 移动端二级页面共用的居中标题和返回操作。设备详情可在返回前关闭面板。
+AppBar MobilePageBar(
+  BuildContext Context,
+  Widget Title, {
+  List<Widget>? Actions,
+  VoidCallback? OnBack,
+}) => AppBar(
+  leading: Padding(
+    padding: const EdgeInsets.all(8),
+    child: GlassCircleAction(
+      Glyph: ColorOsGlyph.Back,
+      TooltipText: '返回',
+      OnPressed: OnBack ?? () => Navigator.maybePop(Context),
+    ),
+  ),
+  centerTitle: true,
+  title: Title,
+  actions: Actions,
+);
+
+/// 设置、账号、中继与指纹页。平板嵌入时标题随列表滚动，外层负责导航。
+Widget MobileSettingsList(
+  BuildContext Context, {
+  required bool Embedded,
+  required String Title,
+  required List<Widget> Children,
+  String? EmbeddedTitle,
+  double Top = 12,
+  List<Widget>? Actions,
+}) {
+  final Content = ListView(
+    padding: Embedded
+        ? const EdgeInsets.fromLTRB(0, 18, 0, 32)
+        : EdgeInsets.fromLTRB(16, Top, 16, 32),
+    children: Embedded
+        ? [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 0, 4, 18),
+              child: Text(
+                EmbeddedTitle ?? Title,
+                style: TextStyle(
+                  fontSize: 28,
+                  fontWeight: FontWeight.w700,
+                  color: ColorOsPalette.Ink(
+                    Theme.of(Context).brightness == Brightness.dark,
+                  ),
+                  letterSpacing: -0.4,
+                ),
+              ),
+            ),
+            ...Children,
+          ]
+        : Children,
+  );
+  if (Embedded) {
+    return Align(
+      alignment: Alignment.topCenter,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 540),
+        child: Content,
+      ),
+    );
+  }
+
+  return ColorOsBackdrop(
+    Child: Scaffold(
+      backgroundColor: Colors.transparent,
+      appBar: MobilePageBar(Context, Text(Title), Actions: Actions),
+      body: MobileContent(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 640),
+            child: Content,
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
 /// ColorOS 17 实底纯白圆角卡片（带真实弹簧按压反馈，无冗余灰投影）。
 class LuminousGlassCard extends StatelessWidget {
   const LuminousGlassCard({

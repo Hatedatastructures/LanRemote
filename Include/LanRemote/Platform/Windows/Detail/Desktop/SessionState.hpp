@@ -5,6 +5,7 @@
  */
 
 #include <LanRemote/Platform/Windows/Desktop.hpp>
+#include <LanRemote/Platform/Windows/Detail/Desktop/Pointer.hpp>
 #include <LanRemote/Platform/Windows/Detail/Desktop/SessionIds.hpp>
 #include <LanRemote/Platform/Windows/Detail/SessionPerformancePanel.hpp>
 #include <LanRemote/Platform/Windows/Detail/SessionStyle.hpp>
@@ -119,8 +120,7 @@ namespace lr::windows
         std::vector<ScreenSize> SortedModes;
 
         // ---- 输入捕获、触控与快捷键状态 ----
-        std::optional<Input> PendingMove;
-        Clock::time_point LastMoveEmit{};
+        detail::PointerMoves Moves;
         Clock::time_point LastChartUpdate{};
         TouchGesture Touch;
         bool Trackpad = false;
@@ -130,7 +130,6 @@ namespace lr::windows
         bool LastInputTouch = false;
         std::optional<bool> CaptureCursorVisible;
         UINT_PTR InputEpoch = 1;
-        bool MovePosted = false;
         bool InputTouched = false;
         std::bitset<6> Captured;
         std::bitset<256> PressedKeys;
@@ -430,10 +429,6 @@ namespace lr::windows
             -> void;
         auto FlushMove()
             -> void;
-        auto ScheduleMove()
-            -> void;
-        auto OnMoveMessage(UINT_PTR Epoch)
-            -> void;
         auto SendOrdered(Input Event)
             -> void;
         auto FocusLocal(HWND Target) const
@@ -448,8 +443,6 @@ namespace lr::windows
             -> void;
 
         // ---- 输入消息转换、触控与快捷键（InputEvents.cpp） ----
-        [[nodiscard]] static auto TouchMouseMessage()
-            -> bool;
         [[nodiscard]] auto IgnoreMouseMessage()
             -> bool;
         [[nodiscard]] auto Position(int X, int Y, bool ClampToVideo = false) const

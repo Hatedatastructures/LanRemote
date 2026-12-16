@@ -117,7 +117,7 @@ namespace
                 std::uniform_int_distribution<unsigned> VidDist(16, 7680);
                 const Rect Viewport{OriginDist(Rng), OriginDist(Rng), DimDist(Rng), DimDist(Rng)};
                 const auto Fitted = FitVideo(Viewport, VidDist(Rng), VidDist(Rng));
-                Runner.Require(Fitted.Width >= 0 && Fitted.Height >= 0, "non-negative fitted size");
+                Runner.Require(Fitted.Width > 0 && Fitted.Height > 0, "positive fitted size");
                 Runner.Require(Fitted.X >= Viewport.X && Fitted.Y >= Viewport.Y &&
                         Fitted.X + Fitted.Width <= Viewport.X + Viewport.Width &&
                         Fitted.Y + Fitted.Height <= Viewport.Y + Viewport.Height,
@@ -262,33 +262,37 @@ namespace
         Runner.ForAll("AdaptiveQuality recovers after presentation overload without bandwidth sample", 200,
             [&](std::mt19937_64& Rng, std::size_t)
             {
-                const auto Base = Clock::now();
-                AdaptiveQuality Quality(AutomaticVideo, {VideoSizeMode::Viewport, true, true, true});
-                // 模拟 AvailableKbps=0（无 TWCC 样本）但发生持续呈现丢帧触发降档。
-                const QualitySample Overload{0, 40, 10, true};
-                std::optional<QualityChange> Dropped;
-                for (int T = 0; T < 5; ++T)
+                using namespace std::chrono_literals;
+                auto Now = Clock::time_point{} + std::chrono::seconds(Rng() % 7200);
+                auto Initial = AutomaticVideo;
+                Initial.Fps = std::array{60u, 90u, 120u, 144u, 165u, 240u}[Rng() % 6];
+                AdaptiveQuality Quality(Initial, {VideoSizeMode::Viewport, true, true, true});
+                const auto N = 3 + Rng() % 120;
+                const QualitySample Overload{0, 20 * N, N + 1, true};
+                const QualitySample Healthy{0, 20 * N, Rng() % (N + 1), true};
+                for (unsigned I = 0; I < 2; ++I)
                 {
-                    if (auto Change = Quality.Sample(Overload, Base + std::chrono::seconds(T)))
-                    {
-                        Dropped = Change;
-                    }
+                    Runner.Require(!Quality.Sample(Overload, Now), "early quality drop");
+                    Runner.Require(!Quality.Sample(Overload, Now + 999ms), "counted sub-second sample");
+                    Now += std::chrono::seconds(1 + Rng() % 3);
                 }
-                Runner.Require(Dropped.has_value() && Dropped->Reason == QualityChange::Presentation,
-                    "sustained drops must trigger presentation downgrade");
-                // 随后在 AvailableKbps 仍为 0 的健康状态下持续 25 秒，必须能够恢复（修复原饥饿死锁 Bug）。
-                const QualitySample HealthyNoTwcc{0, 60, 0, true};
-                std::optional<QualityChange> Restored;
-                for (int T = 5; T <= 30; ++T)
-                {
-                    if (auto Change = Quality.Sample(HealthyNoTwcc, Base + std::chrono::seconds(T)))
-                    {
-                        Restored = Change;
-                    }
-                }
-                Runner.Require(Restored.has_value() && Restored->Reason == QualityChange::Restored,
-                    "AdaptiveQuality must not starve recovery when AvailableKbps == 0");
-                (void)Rng;
+                const auto Drop = Quality.Sample(Overload, Now);
+                Runner.Require(Drop && Drop->Reason == QualityChange::Presentation &&
+                        Drop->Video.Fps < Initial.Fps, "presentation overload did not lower fps");
+                // 未满恢复窗口时，停发或采样中断都必须重新计时。
+                const auto Short = 1 + Rng() % 19;
+                for (unsigned I = 0; I < Short; ++I)
+                    Runner.Require(!Quality.Sample(Healthy, Now += 1s), "premature recovery");
+                if (Rng() % 2)
+                    Runner.Require(!Quality.Sample({}, Now += 1s), "recovered while idle");
+                else
+                    Now += 3s;
+                for (unsigned I = 0; I < 20; ++I)
+                    Runner.Require(!Quality.Sample(Healthy, Now += 1s), "recovery ignored interruption");
+                const auto Restored = Quality.Sample(Healthy, Now + 1s);
+                Runner.Require(Restored && Restored->Reason == QualityChange::Restored &&
+                        Restored->Video.Fps == Initial.Fps && Restored->Video.Kbps == Initial.Kbps,
+                    "missing bandwidth samples prevented restoration");
             });
     }
 
@@ -757,20 +761,29 @@ namespace
                 DirectFragmenter Frag;
                 DirectVideoReassembler Reasm;
                 AssembledVideoFrame Out;
-                std::vector<std::uint8_t> SlicePayload(10 * 1024, 0x33u);
-                for (std::uint8_t Slice = 0; Slice < 4; ++Slice)
+                std::array<std::uint8_t, 4> Order{0, 1, 2, 3};
+                std::ranges::shuffle(Order, Rng);
+                const auto Frame = static_cast<std::uint32_t>(Rng()) & ~3u;
+                std::vector<std::uint8_t> SlicePayload(2 * 1024 + Rng() % (16 * 1024));
+                std::ranges::generate(SlicePayload, [&] { return static_cast<std::uint8_t>(Rng()); });
+                for (const auto Slice : Order)
                 {
                     SlicePayload[0] = Slice;
                     const auto Flags = PackSliceFlags(Slice == 0, Slice, 4);
-                    const std::uint32_t WireId = (10u << 2) | Slice;
+                    const std::uint32_t WireId = Frame | Slice;
                     const auto Count = Frag.Fragment(WireId, SlicePayload, Slice == 0, 4166u + Slice * 400u,
                         20, DirectLanShardPayload, Flags);
                     Runner.Require(Count > 0, "4-slice fragmentation must succeed");
                     bool Got = false;
-                    // 故意丢弃分片 0，验证子帧级 RS-FEC 瞬时独立恢复。
-                    for (std::size_t I = 1; I < Count; ++I)
+                    const auto Header = DecodeDirectShardHeader(Frag.PacketAt(0));
+                    Runner.Require(Header && Header->DataShards > 0, "missing shard header");
+                    const auto Lost = Rng() % Header->DataShards;
+                    std::vector<std::size_t> Shards(Count);
+                    std::iota(Shards.begin(), Shards.end(), 0);
+                    std::ranges::shuffle(Shards, Rng);
+                    for (const auto I : Shards)
                     {
-                        if (Reasm.PushShardInto(Frag.PacketAt(I), Out))
+                        if (I != Lost && Reasm.PushShardInto(Frag.PacketAt(I), Out))
                         {
                             Got = true;
                             break;
@@ -780,7 +793,6 @@ namespace
                             Out.RecoveredByFec && Out.Payload == SlicePayload,
                         "4-slice sub-frame must independently recover with exact slice metadata");
                 }
-                (void)Rng;
             });
     }
 } // namespace

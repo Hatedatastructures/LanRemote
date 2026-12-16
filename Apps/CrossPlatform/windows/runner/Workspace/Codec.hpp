@@ -6,6 +6,7 @@
 #pragma once
 
 #include <LanRemote/Platform/Windows/Desktop.hpp>
+#include <LanRemote/Platform/Windows/Detail/Runtime/DeviceList.hpp>
 #include <LanRemote/Platform/Windows/Runtime.hpp>
 
 #include <flutter/encodable_value.h>
@@ -14,11 +15,14 @@
 #include <shobjidl.h>
 #include <wrl/client.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace workspace
@@ -28,32 +32,37 @@ namespace workspace
     using Map = flutter::EncodableMap;
     using List = flutter::EncodableList;
 
-    /** @brief 工作区设备目录中的单行设备聚合视图。 */
-    struct DeviceRow
+    /** @brief 借用字段名至 EncodeMap 返回。容器和字符串直接在最终类型上构造。 */
+    struct EncodedField
     {
-        std::string Id;
-        std::string Name;
-        std::string System;
-        lr::Address Address;
-        bool Trusted = false;
-        bool Nearby = false;
-        bool Hub = false;
-        bool Pinned = false;
-        bool Direct = false;
-        std::int64_t LastConnected = 0;
-        bool Account = false;
-        bool AccountOnline = false;
-        bool TrustedLanDirect = false;
-        bool PhoneHost = false;
-        bool LanShare = false;
-        bool PhoneReady = false;
-        std::string PhoneModel{};
-        bool HasAlias = false;
+        const char* Key;
+        Value Data;
 
-        /** @brief 编码为 Flutter 设备列表元素。 */
-        [[nodiscard]] auto Encode() const
-            -> Value;
+        template<class T>
+        EncodedField(const char* Name, T&& Item) : Key(Name)
+        {
+            using Type = std::remove_cvref_t<T>;
+            if constexpr (std::is_same_v<Type, std::string> || std::is_same_v<Type, List> ||
+                          std::is_same_v<Type, Map>)
+                Data.emplace<Type>(std::forward<T>(Item));
+            else
+                Data = std::forward<T>(Item);
+        }
     };
+
+    /** @brief 只消费本次调用的字段数组，避免 initializer_list 复制嵌套列表与映射。 */
+    template<std::size_t Count>
+    [[nodiscard]] auto EncodeMap(EncodedField (&&Fields)[Count]) -> Value
+    {
+        Value Result;
+        auto& Entries = Result.emplace<Map>();
+        for (auto& Item : Fields)
+            Entries.emplace(Item.Key, std::move(Item.Data));
+        return Result;
+    }
+
+    /** @brief 消费已合并的设备行，编码为 Flutter 设备列表元素。 */
+    [[nodiscard]] auto EncodeDevice(lr::windows::runtime::DeviceRow&& Row) -> Value;
 
     /** @brief 随包携带的虚拟显示驱动安装脚本与驱动目录。 */
     struct VirtualDriverFiles
